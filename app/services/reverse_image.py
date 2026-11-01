@@ -697,13 +697,15 @@ class GoogleLensReverseSearchService:
 
                     image_id = upload_json.get("image_id")
 
-                    # 2. Truy vấn kết quả Google Lens với Geolocation Việt Nam (gl=vn)
+                    # 2. Truy vấn kết quả Google Lens với Geolocation Việt Nam (gl=vn, location=Vietnam, google_domain=google.com.vn)
                     search_params = {
                         "engine": "google_lens",
                         "image_id": image_id,
                         "api_key": current_key,
                         "hl": "vi",
                         "gl": "vn",
+                        "google_domain": "google.com.vn",
+                        "location": "Vietnam",
                     }
                     try:
                         search_resp = client.get(self.search_url, params=search_params)
@@ -920,21 +922,31 @@ class GoogleLensReverseSearchService:
 
         # 3. Thuật toán trích xuất TÊN MẪU THIẾT KẾ (Fashion Model Extraction)
         # Sử dụng độ tương đồng hình ảnh thị giác (position) kết hợp tín hiệu trang sản phẩm
+        # Ưu tiên danh sách visual_matches đã được Re-rank (ưu tiên nguồn Việt Nam, Lookbook, shop thiết kế VN)
+        matches_for_model = visual_matches if visual_matches else raw_visual_matches
         candidates: Dict[str, float] = {}
-        for idx, m in enumerate(raw_visual_matches):
+        for idx, m in enumerate(matches_for_model):
             t = m.get("title", "").strip()
             l = m.get("link", "").strip()
             s = (m.get("source") or "").strip().lower()
-            pos = m.get("position", idx + 1)
+            pos = idx + 1
             cand = extract_model_from_title(t, brand=brand) or extract_model_from_url(l)
             if cand and not is_invalid_model_name(cand):
                 cand_score = max(0.0, 100.0 - pos * 3.0)
-                if any(p in l for p in ["/products/", "/product/", "/p/"]):
-                    cand_score += 25.0
+                # Link sản phẩm thương mại điện tử thực sự (phân biệt với post Instagram / Facebook / TikTok)
+                is_social_post = any(sm in l or sm in s for sm in ["instagram.com", "facebook.com", "tiktok.com", "threads.net"])
+                if any(p in l for p in ["/products/", "/product/", "/item/"]) or ("/p/" in l and not is_social_post):
+                    cand_score += 35.0
                 if "pinterest" in l.lower() or "pinterest" in s:
                     cand_score -= 50.0
-                if len(cand.split()) <= 4:
+                # Nếu có thông tin giá niêm yết (tín hiệu trang bán hàng chính hãng)
+                if m.get("price"):
+                    cand_score += 25.0
+                # Ưu tiên các ứng viên có tên riêng tiếng Anh/Pháp hoặc Proper Nouns
+                if any(c.isupper() for c in cand):
                     cand_score += 15.0
+                if len(cand.split()) <= 5:
+                    cand_score += 10.0
                 if cand not in candidates or cand_score > candidates[cand]:
                     candidates[cand] = cand_score
 

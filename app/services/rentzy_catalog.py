@@ -417,6 +417,18 @@ class RentzyCatalogService:
                         candidates[pid]["has_model_match"] = True
 
         if not candidates:
+            # Chỉ kích hoạt Phase 2 khi chưa rõ thương hiệu hoặc có định danh tên mẫu cụ thể
+            if image_bytes and (not is_known_brand or (clean_model and len(clean_model) >= 3)):
+                logger.info("  ├── [RentzyGrounding:Phase2] Vòng 1 không tìm thấy ứng viên -> Kích hoạt Phase 2 Visual Attribute Search...")
+                fallback_res = self._fallback_visual_attribute_search(
+                    analysis_data=analysis_data,
+                    image_bytes=image_bytes,
+                    user_message=user_message,
+                    existing_candidates={},
+                    previous_best_score=0.0,
+                )
+                if fallback_res:
+                    return fallback_res
             logger.info("  └── [RentzyGrounding:Done] Không tìm thấy sản phẩm ứng viên nào tương thích trên kho Rentzy")
             return None
 
@@ -519,6 +531,16 @@ class RentzyCatalogService:
                                 raw_brand,
                                 score_val,
                             )
+                            if image_bytes and (clean_model and len(clean_model) >= 3):
+                                fallback_res = self._fallback_visual_attribute_search(
+                                    analysis_data=analysis_data,
+                                    image_bytes=image_bytes,
+                                    user_message=user_message,
+                                    existing_candidates=candidates,
+                                    previous_best_score=score_val,
+                                )
+                                if fallback_res:
+                                    return fallback_res
                             return None
                         else:
                             logger.info(
@@ -537,6 +559,21 @@ class RentzyCatalogService:
                     )
                     min_score = 0.65 if (is_known_brand and is_brand_compat) else 0.80
                     is_confident = (score_val >= min_score if score_val <= 1.0 else score_val >= min_score * 100.0)
+
+                    # Phase 2 Trigger: Nếu điểm Rerank vòng 1 < 0.85 và có tên mẫu cụ thể, thử mở rộng tìm kiếm theo thuộc tính thị giác
+                    # để đảm bảo không bỏ sót sản phẩm chuẩn xác hơn từ thương hiệu thực sự
+                    if image_bytes and score_val < 0.85 and (not is_known_brand or (clean_model and len(clean_model) >= 3)):
+                        logger.info("  ├── [RentzyGrounding:Phase2] Điểm Rerank vòng 1 là %.2f < 0.85 -> Thử tìm kiếm mở rộng theo thuộc tính thị giác (Phase 2)...", score_val)
+                        fallback_res = self._fallback_visual_attribute_search(
+                            analysis_data=analysis_data,
+                            image_bytes=image_bytes,
+                            user_message=user_message,
+                            existing_candidates=candidates,
+                            previous_best_score=score_val,
+                        )
+                        if fallback_res:
+                            return fallback_res
+
                     if is_confident:
                         return {
                             "product_id": best.get("product_id"),
@@ -583,6 +620,156 @@ class RentzyCatalogService:
                     "confidence_score": best_cand["rule_score"],
                     "matched_queries": best_cand["matches"],
                 }
+
+        return None
+
+    def _fallback_visual_attribute_search(
+        self,
+        analysis_data: Dict[str, Any],
+        image_bytes: bytes,
+        user_message: Optional[str] = None,
+        existing_candidates: Optional[Dict[int, Any]] = None,
+        previous_best_score: float = 0.0,
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Phase 2 Fallback: Mở rộng tìm kiếm theo các đặc trưng thị giác cốt lõi (Visual Attributes)
+        trên toàn bộ kho Rentzy mà không bị ràng buộc bởi Brand Protection Guardrail.
+        Chỉ chấp nhận sản phẩm nếu Gemini Multimodal Reranker chấm điểm xuất sắc (>= 0.85).
+        """
+        color = str(analysis_data.get("main_color") or "").lower()
+        mat = str(analysis_data.get("material") or "").lower()
+        details_list = analysis_data.get("standout_details") or []
+        details_str = (" ".join(details_list) if isinstance(details_list, list) else str(details_list)).lower()
+        keywords = analysis_data.get("search_keywords") or []
+
+        # Sinh các truy vấn thị giác cốt lõi
+        v_queries = []
+        fashion_details = ["corset", "cúp ngực", "xẻ tà", "ren", "lụa", "cổ yếm", "đính hoa", "trễ vai", "hai dây", "xếp ly", "dạ hội"]
+        matched_details = [d for d in fashion_details if d in details_str or d in mat]
+
+        fashion_colors = ["kem", "trắng", "nâu", "đen", "đỏ", "xanh", "vàng", "hồng", "be", "tím", "cam"]
+        matched_colors = [c for c in fashion_colors if c in color]
+
+        # 1. Chi tiết + Màu (VD: "corset kem", "xẻ tà kem", "cúp ngực kem")
+        for d in matched_details[:3]:
+            for c in matched_colors[:2]:
+                v_queries.append(f"{d} {c}")
+                v_queries.append(f"đầm {d} {c}")
+            v_queries.append(f"đầm {d}")
+            v_queries.append(d)
+
+        # 2. Chi tiết + Chi tiết (VD: "corset xẻ tà", "ren cúp ngực")
+        if len(matched_details) >= 2:
+            v_queries.append(f"{matched_details[0]} {matched_details[1]}")
+            v_queries.append(f"đầm {matched_details[0]} {matched_details[1]}")
+
+        # 3. Các search_keywords từ Gemini Vision (tiếng Việt)
+        for k in keywords:
+            if isinstance(k, str) and len(k.split()) >= 2 and any(ord(ch) > 127 for ch in k):
+                v_queries.append(k)
+
+        # Khử trùng lặp
+        seen = set()
+        deduped_v_queries = []
+        for q in v_queries:
+            qc = " ".join(q.split())
+            if qc and qc.lower() not in seen:
+                seen.add(qc.lower())
+                deduped_v_queries.append(qc)
+
+        if not deduped_v_queries:
+            return None
+
+        logger.info("  ├── [VisualFallback:Queries] Tìm kiếm thị giác mở rộng với %d queries: %s", len(deduped_v_queries), deduped_v_queries[:5])
+
+        fb_candidates: Dict[int, Dict[str, Any]] = {}
+        existing_pids = set(existing_candidates.keys()) if existing_candidates else set()
+
+        for q in deduped_v_queries[:8]:
+            items = self.search_products(q, page=1, page_size=8)
+            for it in items:
+                pid = it["product_id"]
+                if pid in existing_pids:
+                    continue
+                if pid not in fb_candidates:
+                    fb_candidates[pid] = {
+                        "item": it,
+                        "matches": [q],
+                        "rule_score": 0.0,
+                    }
+                else:
+                    fb_candidates[pid]["matches"].append(q)
+
+        if not fb_candidates:
+            return None
+
+        # Chấm điểm rule cho ứng viên fallback
+        fb_list = []
+        for pid, cand in fb_candidates.items():
+            it = cand["item"]
+            full_text = f"{it.get('name', '')} {it.get('description', '')}".lower()
+            score = 15.0 * len(cand["matches"])
+
+            for c in matched_colors:
+                if c in full_text:
+                    score += 30.0
+            for d in matched_details:
+                if d in full_text:
+                    score += 25.0
+
+            cand["rule_score"] = score
+            it["similarity_score"] = score
+            fb_list.append(it)
+
+        fb_list = sorted(fb_list, key=lambda x: x.get("similarity_score", 0.0), reverse=True)
+        top_fb_candidates = fb_list[:5]
+
+        # Rerank bằng Gemini Multimodal Reranker
+        try:
+            reranked = visual_product_reranker.rerank_products(
+                image_bytes=image_bytes,
+                candidates=top_fb_candidates,
+                user_message=user_message,
+                top_k=3,
+            )
+            if reranked:
+                best = reranked[0]
+                raw_rerank = best.get("rerank_score")
+                score_val = float(raw_rerank) if raw_rerank is not None else 0.0
+
+                logger.info(
+                    "  ├── [VisualFallback:Reranked] Ứng viên thị giác tốt nhất: [%s] %s | Brand: %s | Điểm Rerank: %.2f",
+                    best.get("product_id"),
+                    best.get("name"),
+                    best.get("brand_name"),
+                    score_val,
+                )
+
+                # Chỉ chấp nhận nếu điểm Rerank >= 0.85 (chứng minh khớp thị giác hoàn toàn)
+                # và điểm phải vượt trội hơn điểm vòng 1
+                if score_val >= 0.85 and score_val > previous_best_score:
+                    logger.info(
+                        "  ├── [VisualFallback:Accepted] Phase 2 Visual Search cứu lại thành công sản phẩm: [%s] %s | Brand: %s (%.2f > %.2f)",
+                        best.get("product_id"),
+                        best.get("name"),
+                        best.get("brand_name"),
+                        score_val,
+                        previous_best_score,
+                    )
+                    return {
+                        "product_id": best.get("product_id"),
+                        "name": best.get("name"),
+                        "brand": best.get("brand_name"),
+                        "brand_id": best.get("brand_id"),
+                        "primary_image_url": best.get("primary_image_url"),
+                        "detail_url": best.get("detail_url"),
+                        "rental_price": best.get("rental_price"),
+                        "sale_price": best.get("sale_price"),
+                        "confidence_score": score_val,
+                        "matched_queries": fb_candidates[best["product_id"]]["matches"],
+                    }
+        except Exception as e:
+            logger.warning("[VisualFallback:Warning] Lỗi khi Rerank ứng viên Fallback: %s", e)
 
         return None
 
