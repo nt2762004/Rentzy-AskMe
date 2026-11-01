@@ -63,7 +63,7 @@
      CSS INJECTION (LINK + INLINE CRITICAL FALLBACK)
      ============================================================ */
 
-  const cssHref = `${assetBaseUrl}/static/css/rentzy-widget.css?v=7.2`;
+  const cssHref = `${assetBaseUrl}/static/css/rentzy-widget.css?v=7.3`;
 
   if (!document.querySelector(`link[data-rentzy-widget-css="true"]`) && !document.querySelector(`link[href*="rentzy-widget.css"]`)) {
     const link = document.createElement("link");
@@ -718,22 +718,96 @@
   }
 
   /* ============================================================
-     SESSION
+     SESSION & USER PROFILE (LOCALSTORAGE + REDIS TTL 24H)
      ============================================================ */
 
+  const STORAGE_KEY_SESSION = "rentzy_askme_session_id";
+  const STORAGE_KEY_PROFILE = "rentzy_user_profile";
+
   function getOrCreateSessionId() {
-    const key = "rentzy_askme_session_id";
-    let id = localStorage.getItem(key);
+    let id = localStorage.getItem(STORAGE_KEY_SESSION);
 
     if (!id) {
       id = "rz_" + Math.random().toString(36).slice(2, 10) + "_" + Date.now();
-      localStorage.setItem(key, id);
+      localStorage.setItem(STORAGE_KEY_SESSION, id);
     }
 
     return id;
   }
 
   let SESSION_ID = getOrCreateSessionId();
+
+  function getUserProfile() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY_PROFILE);
+      return raw ? JSON.parse(raw) : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function saveUserProfile(profile) {
+    if (!profile) {
+      localStorage.removeItem(STORAGE_KEY_PROFILE);
+    } else {
+      localStorage.setItem(STORAGE_KEY_PROFILE, JSON.stringify(profile));
+    }
+  }
+
+  function isRegisteredUser() {
+    const p = getUserProfile();
+    return !!(p && !p.is_guest && p.phone && p.full_name);
+  }
+
+  function isGuestUser() {
+    const p = getUserProfile();
+    return !!(p && p.is_guest);
+  }
+
+  function cleanPhone(phone) {
+    if (!phone) return "";
+    return String(phone).replace(/[\s.\-_()]/g, "");
+  }
+
+  function validatePhone(phone) {
+    const c = cleanPhone(phone);
+    return /^0[0-9]{9}$/.test(c);
+  }
+
+  function getPhoneValidationError(phone) {
+    if (!phone) return "";
+    const raw = String(phone).trim();
+    if (!raw) return "";
+
+    const cleaned = cleanPhone(raw);
+    if (!cleaned) return "";
+
+    if (/[^\d]/.test(cleaned)) {
+      return "Số điện thoại chỉ được chứa các chữ số.";
+    }
+
+    if (!cleaned.startsWith("0")) {
+      return "Số điện thoại phải bắt đầu bằng số 0.";
+    }
+
+    if (cleaned.length < 10) {
+      return `Số điện thoại cần đủ 10 số (hiện có ${cleaned.length}/10 số).`;
+    }
+
+    if (cleaned.length > 10) {
+      return `Số điện thoại chỉ gồm 10 chữ số (đang có ${cleaned.length} số).`;
+    }
+
+    return "";
+  }
+
+  function validateEmail(email) {
+    if (!email) return true;
+    const re = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    return re.test(String(email).trim());
+  }
+
+  let historyLoaded = false;
 
   /* ============================================================
      STATE
@@ -1012,6 +1086,8 @@
      ============================================================ */
 
   function buildWelcomeHTML() {
+    const profile = getUserProfile();
+    const displayName = (profile && !profile.is_guest && profile.full_name) ? ` ${esc(profile.full_name)}` : "";
     return `
       <div class="rw-welcome-area" id="rw-welcome-card" aria-label="Lời chào Rentzy">
         <div class="rw-msg rw-msg-bot">
@@ -1019,7 +1095,7 @@
           <div class="rw-msg-content">
             <div class="rw-msg-bubble">
               <div class="rw-welcome-text">
-                Chào Nàng! Nàng đã chọn được mẫu đầm ưng ý chưa ạ? Nàng chỉ cần gửi ảnh mẫu đầm Nàng thích để Rentzy tìm đồ và báo giá ngay nhé! Hoặc Nàng cũng có thể yêu cầu Chat với Sale bất cứ lúc nào ạ.
+                Chào Nàng${displayName}! Nàng đã chọn được mẫu đầm ưng ý chưa ạ? Nàng chỉ cần gửi ảnh mẫu đầm Nàng thích để Rentzy tìm đồ và báo giá ngay nhé! Hoặc Nàng cũng có thể yêu cầu Chat với Sale bất cứ lúc nào ạ.
               </div>
             </div>
             <span class="rw-msg-time">${now()}</span>
@@ -1082,7 +1158,7 @@
             </div>
           </div>
           <div class="rw-header-actions">
-            <button id="rw-btn-reset" type="button" title="Làm mới cuộc trò chuyện" aria-label="Làm mới cuộc trò chuyện">
+            <button id="rw-btn-reset" type="button" title="Đổi thông tin &amp; Bắt đầu phiên mới" aria-label="Đổi thông tin và bắt đầu phiên mới">
               <svg viewBox="0 0 24 24" aria-hidden="true">
                 <path d="M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/>
               </svg>
@@ -1094,6 +1170,58 @@
             </button>
           </div>
         </header>
+
+        <!-- ONBOARDING OVERLAY & PII-SAFE FORM -->
+        <div class="rw-onboarding-overlay" id="rw-onboarding-overlay" role="dialog" aria-modal="true" aria-label="Nhập thông tin tư vấn">
+          <div class="rw-onboarding-card" id="rw-onboarding-card">
+            <div class="rw-ob-badge-wrap">
+              <span class="rw-ob-badge">Trợ lý Thời trang AI</span>
+              <button class="rw-ob-close-btn" id="rw-ob-close-btn" type="button" aria-label="Đóng form">&times;</button>
+            </div>
+            <h3 class="rw-ob-title" id="rw-ob-title">Chào mừng Nàng đến với Rentzy!</h3>
+            <p class="rw-ob-desc" id="rw-ob-desc">
+              Để Rentzy lưu trữ lịch sử tư vấn và hỗ trợ phục vụ chu đáo nhất trong 24h, Nàng vui lòng chia sẻ thông tin nhé:
+            </p>
+            <div class="rw-ob-gate-alert" id="rw-ob-gate-alert">
+              Để hỗ trợ giữ mẫu đầm hoặc gặp chuyên viên CSKH, Nàng vui lòng để lại Tên và Số điện thoại nhé ạ!
+            </div>
+
+            <div class="rw-ob-form-group">
+              <label class="rw-ob-label" for="rw-ob-name">
+                <span>Họ và tên <span class="rw-req">*</span></span>
+              </label>
+              <input type="text" id="rw-ob-name" class="rw-ob-input" placeholder="Ví dụ: Minh Thư" autocomplete="name" />
+            </div>
+
+            <div class="rw-ob-form-group">
+              <label class="rw-ob-label" for="rw-ob-phone">
+                <span>Số điện thoại <span class="rw-req">*</span></span>
+              </label>
+              <input type="tel" id="rw-ob-phone" class="rw-ob-input" placeholder="Ví dụ: 0912 345 678" autocomplete="tel" />
+              <div class="rw-ob-field-error" id="rw-ob-phone-error"></div>
+            </div>
+
+            <div class="rw-ob-form-group">
+              <label class="rw-ob-label" for="rw-ob-email">
+                <span>Email <span class="rw-opt">(Tùy chọn)</span></span>
+              </label>
+              <input type="email" id="rw-ob-email" class="rw-ob-input" placeholder="Ví dụ: minhthu@gmail.com" autocomplete="email" />
+            </div>
+
+            <div class="rw-ob-error" id="rw-ob-error"></div>
+
+            <button type="button" class="rw-ob-submit-btn" id="rw-ob-submit-btn" disabled>
+              Bắt đầu trò chuyện
+            </button>
+            <button type="button" class="rw-ob-skip-btn" id="rw-ob-skip-btn">
+              Bỏ qua &amp; Hỏi nhanh
+            </button>
+
+            <div class="rw-ob-privacy">
+              <span>Thông tin được bảo mật và mã hóa an toàn theo tiêu chuẩn PII.</span>
+            </div>
+          </div>
+        </div>
 
         <!-- PERSISTENT QUICK MENU SUB-BAR & ACCORDION -->
         <div class="rw-quick-menu-wrapper" id="rw-quick-menu-wrapper">
@@ -1193,6 +1321,310 @@
   }
 
   /* ============================================================
+     ONBOARDING CONTROLLER (MODAL, PERSISTENCE & HISTORY RESTORE)
+     ============================================================ */
+
+  let isLazyGateActive = false;
+
+  function updateSubmitButtonState() {
+    const nameInput = document.getElementById("rw-ob-name");
+    const phoneInput = document.getElementById("rw-ob-phone");
+    const emailInput = document.getElementById("rw-ob-email");
+    const submitBtn = document.getElementById("rw-ob-submit-btn");
+
+    if (!submitBtn) return;
+
+    const name = nameInput ? nameInput.value.trim() : "";
+    const phone = phoneInput ? phoneInput.value.trim() : "";
+    const email = emailInput ? emailInput.value.trim() : "";
+
+    const isNameValid = name.length >= 2;
+    const isPhoneValid = validatePhone(phone);
+    const isEmailValid = !email || validateEmail(email);
+
+    const isValid = isNameValid && isPhoneValid && isEmailValid;
+    submitBtn.disabled = !isValid;
+  }
+
+  function showOnboardingForm(isLazyGate = false) {
+    isLazyGateActive = !!isLazyGate;
+    const overlay = document.getElementById("rw-onboarding-overlay");
+    const gateAlert = document.getElementById("rw-ob-gate-alert");
+    const title = document.getElementById("rw-ob-title");
+    const desc = document.getElementById("rw-ob-desc");
+    const skipBtn = document.getElementById("rw-ob-skip-btn");
+    const errorEl = document.getElementById("rw-ob-error");
+    const nameInput = document.getElementById("rw-ob-name");
+    const phoneInput = document.getElementById("rw-ob-phone");
+    const emailInput = document.getElementById("rw-ob-email");
+
+    if (!overlay) return;
+
+    if (errorEl) {
+      errorEl.textContent = "";
+      errorEl.style.display = "none";
+    }
+
+    const phoneErrEl = document.getElementById("rw-ob-phone-error");
+    if (phoneErrEl) {
+      phoneErrEl.textContent = "";
+      phoneErrEl.style.display = "none";
+    }
+
+    [nameInput, phoneInput, emailInput].forEach((el) => {
+      if (el) el.classList.remove("rw-ob-input-error");
+    });
+
+    const profile = getUserProfile();
+    if (nameInput && profile && profile.full_name && profile.full_name !== "Khách vãng lai") {
+      nameInput.value = profile.full_name;
+    }
+    if (phoneInput && profile && profile.phone) {
+      phoneInput.value = profile.phone;
+    }
+    if (emailInput && profile && profile.email) {
+      emailInput.value = profile.email;
+    }
+
+    if (isLazyGateActive) {
+      if (gateAlert) gateAlert.style.display = "block";
+      if (title) title.textContent = "Bổ sung thông tin liên hệ";
+      if (desc) desc.textContent = "Nàng vui lòng để lại thông tin để Rentzy tiến hành xử lý yêu cầu giữ đồ / đặt lịch / gặp tư vấn nhé:";
+      if (skipBtn) skipBtn.style.display = "none";
+      overlay.classList.add("rw-can-dismiss");
+    } else {
+      if (gateAlert) gateAlert.style.display = "none";
+      if (title) title.textContent = "Chào mừng Nàng đến với Rentzy!";
+      if (desc) desc.textContent = "Để Rentzy lưu trữ lịch sử tư vấn và hỗ trợ phục vụ chu đáo nhất trong 24h, Nàng vui lòng chia sẻ thông tin nhé:";
+      if (skipBtn) skipBtn.style.display = "block";
+      overlay.classList.remove("rw-can-dismiss");
+    }
+
+    overlay.classList.add("rw-active");
+    updateSubmitButtonState();
+
+    setTimeout(() => {
+      if (nameInput && !nameInput.value) {
+        nameInput.focus();
+      } else if (phoneInput) {
+        phoneInput.focus();
+      }
+    }, 150);
+  }
+
+  function hideOnboardingForm() {
+    const overlay = document.getElementById("rw-onboarding-overlay");
+    if (overlay) {
+      overlay.classList.remove("rw-active");
+    }
+  }
+
+  function handleOnboardingSubmit() {
+    const nameInput = document.getElementById("rw-ob-name");
+    const phoneInput = document.getElementById("rw-ob-phone");
+    const emailInput = document.getElementById("rw-ob-email");
+    const errorEl = document.getElementById("rw-ob-error");
+    const submitBtn = document.getElementById("rw-ob-submit-btn");
+
+    if (submitBtn && submitBtn.disabled) {
+      return;
+    }
+
+    const name = nameInput ? nameInput.value.trim() : "";
+    const phone = phoneInput ? phoneInput.value.trim() : "";
+    const email = emailInput ? emailInput.value.trim() : "";
+
+    // Clear previous input error styles
+    [nameInput, phoneInput, emailInput].forEach((el) => {
+      if (el) el.classList.remove("rw-ob-input-error");
+    });
+
+    function setFieldError(inputEl, msg) {
+      if (errorEl) {
+        errorEl.textContent = msg;
+        errorEl.style.display = "block";
+      }
+      if (inputEl) {
+        inputEl.classList.add("rw-ob-input-error");
+        inputEl.focus();
+      }
+    }
+
+    // 1. Validate Họ và tên (Bắt buộc, tối thiểu 2 ký tự)
+    if (!name) {
+      setFieldError(nameInput, "Vui lòng nhập họ và tên của Nàng.");
+      return;
+    }
+    if (name.length < 2) {
+      setFieldError(nameInput, "Họ và tên cần có ít nhất 2 ký tự.");
+      return;
+    }
+
+    // 2. Validate Số điện thoại (Bắt buộc, 10 số di động VN)
+    const phoneErrEl = document.getElementById("rw-ob-phone-error");
+    if (!phone) {
+      setFieldError(phoneInput, "Vui lòng nhập số điện thoại để Rentzy liên hệ.");
+      if (phoneErrEl) {
+        phoneErrEl.textContent = "Vui lòng nhập số điện thoại để Rentzy liên hệ.";
+        phoneErrEl.style.display = "block";
+      }
+      return;
+    }
+    const phoneErr = getPhoneValidationError(phone);
+    if (phoneErr) {
+      setFieldError(phoneInput, phoneErr);
+      if (phoneErrEl) {
+        phoneErrEl.textContent = phoneErr;
+        phoneErrEl.style.display = "block";
+      }
+      return;
+    }
+
+    // 3. Validate Email (Tùy chọn, nhưng nếu có nhập phải đúng định dạng)
+    if (email && !validateEmail(email)) {
+      setFieldError(emailInput, "Địa chỉ email không đúng định dạng (ví dụ: minhthu@gmail.com).");
+      return;
+    }
+
+    if (errorEl) {
+      errorEl.textContent = "";
+      errorEl.style.display = "none";
+    }
+
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = "Đang lưu thông tin...";
+    }
+
+    fetch(`${apiBaseUrl}/api/v1/chat/init`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json"
+      },
+      body: JSON.stringify({
+        session_id: SESSION_ID,
+        name: name,
+        phone: cleanPhone(phone),
+        email: email || null,
+        is_guest: false
+      })
+    })
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json();
+      })
+      .then((data) => {
+        saveUserProfile({
+          full_name: name,
+          phone: cleanPhone(phone),
+          email: email || null,
+          is_guest: false
+        });
+
+        if (data.session_id && data.session_id !== SESSION_ID) {
+          SESSION_ID = data.session_id;
+          localStorage.setItem(STORAGE_KEY_SESSION, SESSION_ID);
+        }
+
+        hideOnboardingForm();
+
+        // Nếu khôi phục từ phiên cũ và có tin nhắn
+        if (data.restored_from_history && Array.isArray(data.chat_history) && data.chat_history.length > 0) {
+          renderChatHistoryMessages(data.chat_history);
+          appendBotResponse({
+            reply_message: `Dạ Rentzy xin chào Nàng **${esc(name)}**! Rentzy đã khôi phục lại toàn bộ lịch sử tư vấn trước đó của Nàng trong 24h qua ạ. Nàng cần Rentzy hỗ trợ thêm gì hôm nay không ạ? 💕`
+          });
+        } else {
+          // Phiên mới hoàn toàn
+          const messages = document.getElementById("rw-messages");
+          if (messages && messages.children.length <= 1) {
+            messages.innerHTML = buildWelcomeHTML();
+          }
+        }
+
+        const input = document.getElementById("rw-input");
+        if (input) input.focus();
+      })
+      .catch((err) => {
+        showError("Không thể lưu thông tin vào hệ thống. Nàng vui lòng thử lại nhé!");
+      })
+      .finally(() => {
+        if (submitBtn) {
+          submitBtn.textContent = "Bắt đầu trò chuyện";
+          updateSubmitButtonState();
+        }
+      });
+  }
+
+  function handleOnboardingSkip() {
+    saveUserProfile({
+      full_name: "",
+      phone: "",
+      email: "",
+      is_guest: true
+    });
+
+    fetch(`${apiBaseUrl}/api/v1/chat/init`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json"
+      },
+      body: JSON.stringify({
+        session_id: SESSION_ID,
+        name: "",
+        phone: "",
+        email: "",
+        is_guest: true
+      })
+    }).catch(() => {});
+
+    hideOnboardingForm();
+
+    const input = document.getElementById("rw-input");
+    if (input) input.focus();
+  }
+
+  function renderChatHistoryMessages(historyList) {
+    const container = document.getElementById("rw-messages");
+    if (!container || !Array.isArray(historyList) || historyList.length === 0) return;
+
+    container.innerHTML = "";
+
+    historyList.forEach((msg) => {
+      if (msg.role === "user") {
+        appendUserMessage(msg.content);
+      } else if (msg.role === "assistant") {
+        appendBotResponse({
+          reply_message: msg.content,
+          suggested_options: msg.suggested_options || [],
+          products: msg.products || []
+        });
+      }
+    });
+
+    scrollToBottom();
+  }
+
+  function loadChatHistoryIfNeeded() {
+    if (historyLoaded) return;
+    historyLoaded = true;
+
+    fetch(`${apiBaseUrl}/api/v1/chat/history/${SESSION_ID}`)
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json();
+      })
+      .then((data) => {
+        if (data.chat_history && Array.isArray(data.chat_history) && data.chat_history.length > 0) {
+          renderChatHistoryMessages(data.chat_history);
+        }
+      })
+      .catch(() => {});
+  }
+
+  /* ============================================================
      EVENT LISTENERS SETUP
      ============================================================ */
 
@@ -1209,6 +1641,99 @@
     const tooltipClose = document.getElementById("rw-tooltip-close");
     const quickToggleBtn = document.getElementById("rw-quick-menu-toggle");
     const starterMenu = document.getElementById("rw-starter-menu");
+
+    const obSubmitBtn = document.getElementById("rw-ob-submit-btn");
+    const obSkipBtn = document.getElementById("rw-ob-skip-btn");
+    const obCloseBtn = document.getElementById("rw-ob-close-btn");
+    const obNameInput = document.getElementById("rw-ob-name");
+    const obPhoneInput = document.getElementById("rw-ob-phone");
+    const obEmailInput = document.getElementById("rw-ob-email");
+
+    if (obSubmitBtn) obSubmitBtn.addEventListener("click", handleOnboardingSubmit);
+    if (obSkipBtn) obSkipBtn.addEventListener("click", handleOnboardingSkip);
+    if (obCloseBtn) obCloseBtn.addEventListener("click", hideOnboardingForm);
+
+    function handlePhoneValidationRealtime() {
+      if (!obPhoneInput) return;
+      const phoneErrEl = document.getElementById("rw-ob-phone-error");
+      const generalErrEl = document.getElementById("rw-ob-error");
+      const val = obPhoneInput.value.trim();
+
+      if (generalErrEl) {
+        generalErrEl.textContent = "";
+        generalErrEl.style.display = "none";
+      }
+
+      if (!val) {
+        obPhoneInput.classList.remove("rw-ob-input-error");
+        if (phoneErrEl) {
+          phoneErrEl.textContent = "";
+          phoneErrEl.style.display = "none";
+        }
+        updateSubmitButtonState();
+        return;
+      }
+
+      const phoneErr = getPhoneValidationError(val);
+      if (phoneErr) {
+        obPhoneInput.classList.add("rw-ob-input-error");
+        if (phoneErrEl) {
+          phoneErrEl.textContent = phoneErr;
+          phoneErrEl.style.display = "block";
+        }
+      } else {
+        obPhoneInput.classList.remove("rw-ob-input-error");
+        if (phoneErrEl) {
+          phoneErrEl.textContent = "";
+          phoneErrEl.style.display = "none";
+        }
+      }
+
+      updateSubmitButtonState();
+    }
+
+    if (obPhoneInput) {
+      obPhoneInput.addEventListener("input", handlePhoneValidationRealtime);
+      obPhoneInput.addEventListener("blur", () => {
+        const phoneErrEl = document.getElementById("rw-ob-phone-error");
+        const val = obPhoneInput.value.trim();
+        if (!val) {
+          obPhoneInput.classList.add("rw-ob-input-error");
+          if (phoneErrEl) {
+            phoneErrEl.textContent = "Vui lòng nhập số điện thoại để Rentzy liên hệ.";
+            phoneErrEl.style.display = "block";
+          }
+        }
+      });
+    }
+
+    [obNameInput, obEmailInput].forEach((el) => {
+      if (el) {
+        el.addEventListener("input", () => {
+          el.classList.remove("rw-ob-input-error");
+          const errorEl = document.getElementById("rw-ob-error");
+          if (errorEl) {
+            errorEl.textContent = "";
+            errorEl.style.display = "none";
+          }
+          updateSubmitButtonState();
+        });
+      }
+    });
+
+    [obNameInput, obPhoneInput, obEmailInput].forEach((el) => {
+      if (el) {
+        el.addEventListener("keydown", (e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            const submitBtn = document.getElementById("rw-ob-submit-btn");
+            if (submitBtn && !submitBtn.disabled) {
+              handleOnboardingSubmit();
+            }
+          }
+        });
+      }
+    });
 
     if (launcher) launcher.addEventListener("click", toggleChat);
     if (closeBtn) closeBtn.addEventListener("click", closeChat);
@@ -1357,7 +1882,7 @@
   function handleFindOutfitAction() {
     appendUserMessage("Tìm trang phục");
     appendBotResponse({
-      reply_message: "Chào Nàng! Nàng có thể mô tả trang phục cần tìm (như màu sắc, kiểu dáng, ngân sách hoặc dịp tiệc) hoặc chọn nhanh các danh mục đặc trưng của Rentzy dưới đây nhé:",
+      reply_message: "Nàng có thể mô tả trang phục cần tìm (như màu sắc, kiểu dáng, ngân sách hoặc dịp tiệc) hoặc chọn nhanh các danh mục đặc trưng của Rentzy dưới đây nhé:",
       suggested_options: [
         "👗 Đầm dạ hội sang trọng",
         "✨ Đầm maxi / Dáng dài",
@@ -1523,10 +2048,15 @@
 
     hideTooltip();
 
-    window.setTimeout(() => {
-      const input = document.getElementById("rw-input");
-      if (input) input.focus();
-    }, 180);
+    if (!isRegisteredUser() && !isGuestUser()) {
+      showOnboardingForm(false);
+    } else {
+      loadChatHistoryIfNeeded();
+      window.setTimeout(() => {
+        const input = document.getElementById("rw-input");
+        if (input) input.focus();
+      }, 180);
+    }
   }
 
   function closeChat() {
@@ -1557,11 +2087,29 @@
     updateQuickMenuUI();
     updateStarterMenuUI();
 
-    // Làm mới Session ID để xóa sạch ngữ cảnh và bắt đầu phiên mới
-    const newSessionId = "rz_" + Math.random().toString(36).slice(2, 10) + "_" + Date.now();
-    localStorage.setItem("rentzy_askme_session_id", newSessionId);
-    SESSION_ID = newSessionId;
+    // 1. Xóa thông tin cá nhân hiện tại để cho phép người dùng nhập lại thông tin mới
+    saveUserProfile(null);
 
+    // 2. Làm mới Session ID để bắt đầu phiên hoàn toàn mới
+    const newSessionId = "rz_" + Math.random().toString(36).slice(2, 10) + "_" + Date.now();
+    localStorage.setItem(STORAGE_KEY_SESSION, newSessionId);
+    SESSION_ID = newSessionId;
+    historyLoaded = false;
+
+    // 3. Xóa trắng form Onboarding
+    const nameInput = document.getElementById("rw-ob-name");
+    const phoneInput = document.getElementById("rw-ob-phone");
+    const emailInput = document.getElementById("rw-ob-email");
+    const errorEl = document.getElementById("rw-ob-error");
+    if (nameInput) nameInput.value = "";
+    if (phoneInput) phoneInput.value = "";
+    if (emailInput) emailInput.value = "";
+    if (errorEl) {
+      errorEl.textContent = "";
+      errorEl.style.display = "none";
+    }
+
+    // 4. Làm mới giao diện hội thoại
     const messages = document.getElementById("rw-messages");
     if (messages) {
       messages.innerHTML = buildWelcomeHTML();
@@ -1571,8 +2119,10 @@
     if (input) {
       input.value = "";
       input.style.height = "36px";
-      requestAnimationFrame(() => input.focus());
     }
+
+    // 5. Hiển thị lại Onboarding Form để người dùng nhập thông tin cho session mới
+    showOnboardingForm(false);
   }
 
   /* ============================================================
@@ -1770,6 +2320,12 @@
 
     container.appendChild(element);
     scrollToBottom();
+
+    if (data.require_contact_info) {
+      setTimeout(() => {
+        showOnboardingForm(true);
+      }, 500);
+    }
   }
 
   /* ============================================================
@@ -1787,6 +2343,13 @@
     appendUserMessage(text);
     showTyping();
 
+    const profile = getUserProfile();
+    const reqProfile = (profile && !profile.is_guest && profile.phone) ? {
+      name: profile.full_name,
+      phone: profile.phone,
+      email: profile.email || null
+    } : null;
+
     fetch(`${apiBaseUrl}/api/v1/chat`, {
       method: "POST",
       headers: {
@@ -1795,7 +2358,8 @@
       },
       body: JSON.stringify({
         session_id: SESSION_ID,
-        message: text
+        message: text,
+        user_profile: reqProfile
       })
     })
       .then((response) => {

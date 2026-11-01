@@ -490,7 +490,7 @@ def generate_product_response_node(state: ProductAgentState) -> Dict[str, Any]:
         else "Rentzy sở hữu bộ sưu tập đa dạng các mẫu đầm dạ hội, váy tiệc thiết kế và trang phục cưới cao cấp."
     )
 
-    is_first_turn = state.get("is_first_turn", True)
+    is_first_turn = state.get("is_first_turn", False)
     sub_intent = state.get("sub_intent", "general")
     prompt = build_product_prompt(
         context_str=context_str,

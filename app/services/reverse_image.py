@@ -9,7 +9,7 @@ import re
 import time
 import hashlib
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 from PIL import Image
 import httpx
 import unicodedata
@@ -560,6 +560,41 @@ class GoogleLensReverseSearchService:
         # In-memory cache lưu kết quả theo image hash (TTL: 2 giờ)
         self._cache: Dict[str, Dict[str, Any]] = {}
         self._cache_ttl = 7200
+        # Multi-Key Rotation Pool
+        self._current_key_idx: int = 0
+        self._exhausted_keys: Set[str] = set()
+
+    def _get_api_keys(self) -> List[str]:
+        """Lấy danh sách các API key từ cấu hình settings.SERPAPI_KEY (hỗ trợ phân tách dấu phẩy)."""
+        raw_keys = getattr(settings, "SERPAPI_KEY", "") or ""
+        if not raw_keys:
+            return []
+        keys = [k.strip() for k in str(raw_keys).split(",") if k.strip()]
+        return keys
+
+    def _is_quota_exhausted_error(self, status_code: int, response_text: str, json_data: Optional[Dict[str, Any]] = None) -> bool:
+        """Kiểm tra phản hồi có phải là lỗi hết quota hoặc bị rate limit không."""
+        if status_code == 429:
+            return True
+        
+        err_msg = ""
+        if json_data and isinstance(json_data, dict):
+            err_msg = str(json_data.get("error", "")).lower()
+        if not err_msg and response_text:
+            err_msg = response_text.lower()
+
+        exhaustion_indicators = [
+            "run out of searches",
+            "search limit reached",
+            "monthly search limit",
+            "your account has run out",
+            "quota exceeded",
+            "rate limit",
+            "invalid api key",
+            "forbidden",
+            "unauthorized"
+        ]
+        return any(ind in err_msg for ind in exhaustion_indicators)
 
     def _get_image_hash(self, image_bytes: bytes) -> str:
         return hashlib.sha256(image_bytes).hexdigest()
@@ -590,16 +625,21 @@ class GoogleLensReverseSearchService:
     def search_by_image(self, image_bytes: bytes) -> Optional[Dict[str, Any]]:
         """
         Gửi ảnh lên Google Lens qua SerpApi.
-        Trả về dict chứa:
-        - brand: Tên thương hiệu / Nhà thiết kế
-        - model_name: Tên mẫu váy / BST
-        - articles: Danh sách link và tiêu đề từ visual_matches
-        - raw_visual_matches: Dữ liệu thô từ Google Lens
+        Hỗ trợ xoay vòng đa key (Multi-Key Rotation Pool):
+        - Nếu key hiện tại hết hạn quota (429 hoặc out of searches), tự động chuyển sang key tiếp theo.
+        - Nếu toàn bộ key đều cạn kiệt, âm thầm fallback sang Gemini Vision.
         """
-        api_key = getattr(settings, "SERPAPI_KEY", None)
-        if not api_key:
+        api_keys = self._get_api_keys()
+        if not api_keys:
             logger.info("  ├── [GoogleLens:Info] Chưa cấu hình SERPAPI_KEY trong .env -> Bỏ qua Reverse Search")
             return None
+
+        # Lọc danh sách key còn khả dụng
+        available_keys = [k for k in api_keys if k not in self._exhausted_keys]
+        if not available_keys:
+            logger.warning("  ├── [GoogleLens:Warning] Toàn bộ %d API key đã bị đánh dấu hết quota! Thử reset danh sách...", len(api_keys))
+            self._exhausted_keys.clear()
+            available_keys = api_keys
 
         img_hash = self._get_image_hash(image_bytes)
         now = time.time()
@@ -609,55 +649,115 @@ class GoogleLensReverseSearchService:
             return cached.get("data")
 
         try:
-            logger.info("  ├── [GoogleLens:Start] Bắt đầu quét ảnh ngược qua Google Lens Engine...")
+            logger.info("  ├── [GoogleLens:Start] Bắt đầu quét ảnh ngược qua Google Lens Engine (%d keys cấu hình)...", len(api_keys))
             prepared_bytes = self._prepare_image_for_upload(image_bytes)
 
             with httpx.Client(timeout=self.timeout) as client:
-                # 1. Upload ảnh lấy image_id
-                upload_resp = client.post(
-                    self.upload_url,
-                    files={"image": ("dress.jpg", prepared_bytes, "image/jpeg")},
-                    data={"api_key": api_key},
-                )
-                if upload_resp.status_code != 200:
-                    logger.warning("  └── [GoogleLens:Warning] Upload ảnh thất bại HTTP %d: %s", upload_resp.status_code, upload_resp.text[:120])
-                    return None
+                total_avail = len(available_keys)
+                start_offset = self._current_key_idx % total_avail
+                ordered_keys = available_keys[start_offset:] + available_keys[:start_offset]
 
-                upload_data = upload_resp.json()
-                image_id = upload_data.get("image_id")
-                if not image_id:
-                    logger.warning("  └── [GoogleLens:Warning] Không nhận được image_id từ SerpApi")
-                    return None
+                for idx, current_key in enumerate(ordered_keys, 1):
+                    masked_key = f"{current_key[:6]}...{current_key[-4:]}" if len(current_key) > 10 else "***"
+                    logger.info("  ├── [GoogleLens:Key] Đang dùng Key %d/%d (%s)...", idx, len(ordered_keys), masked_key)
 
-                # 2. Truy vấn kết quả Google Lens với Geolocation Việt Nam (gl=vn)
-                search_params = {
-                    "engine": "google_lens",
-                    "image_id": image_id,
-                    "api_key": api_key,
-                    "hl": "vi",
-                    "gl": "vn",
-                }
-                search_resp = client.get(self.search_url, params=search_params)
-                if search_resp.status_code != 200:
-                    logger.warning("  └── [GoogleLens:Warning] Query Lens thất bại HTTP %d: %s", search_resp.status_code, search_resp.text[:120])
-                    return None
+                    # 1. Upload ảnh lấy image_id
+                    try:
+                        upload_resp = client.post(
+                            self.upload_url,
+                            files={"image": ("dress.jpg", prepared_bytes, "image/jpeg")},
+                            data={"api_key": current_key},
+                        )
+                    except Exception as upload_err:
+                        logger.warning("  ├── [GoogleLens:NetworkError] Lỗi kết nối khi upload ảnh: %s", upload_err)
+                        continue
 
-                results = search_resp.json()
+                    upload_json = None
+                    try:
+                        upload_json = upload_resp.json()
+                    except Exception:
+                        pass
 
-            # 3. Phân tích bóc tách thực thể thương hiệu & mẫu váy
-            parsed_result = self._parse_lens_results(results)
-            
-            # Lưu cache
-            if parsed_result:
-                self._cache[img_hash] = {"data": parsed_result, "timestamp": now}
-                logger.info(
-                    "  └── [GoogleLens:Done] Nhận diện thành công: Brand='%s', Model='%s', Matches=%d",
-                    parsed_result.get("brand"),
-                    parsed_result.get("model_name"),
-                    len(parsed_result.get("articles", [])),
-                )
+                    if upload_resp.status_code != 200 or not upload_json or not upload_json.get("image_id"):
+                        if self._is_quota_exhausted_error(upload_resp.status_code, upload_resp.text, upload_json):
+                            logger.warning(
+                                "  ├── [GoogleLens:KeyExhausted] Key %s đã hết lượt tìm kiếm (HTTP %d). Tự động xoay vòng sang key tiếp theo!",
+                                masked_key,
+                                upload_resp.status_code
+                            )
+                            self._exhausted_keys.add(current_key)
+                            continue
+                        else:
+                            logger.warning(
+                                "  └── [GoogleLens:Warning] Upload ảnh thất bại HTTP %d: %s",
+                                upload_resp.status_code,
+                                upload_resp.text[:120]
+                            )
+                            continue
 
-            return parsed_result
+                    image_id = upload_json.get("image_id")
+
+                    # 2. Truy vấn kết quả Google Lens với Geolocation Việt Nam (gl=vn)
+                    search_params = {
+                        "engine": "google_lens",
+                        "image_id": image_id,
+                        "api_key": current_key,
+                        "hl": "vi",
+                        "gl": "vn",
+                    }
+                    try:
+                        search_resp = client.get(self.search_url, params=search_params)
+                    except Exception as search_err:
+                        logger.warning("  ├── [GoogleLens:NetworkError] Lỗi kết nối khi query Lens: %s", search_err)
+                        continue
+
+                    search_json = None
+                    try:
+                        search_json = search_resp.json()
+                    except Exception:
+                        pass
+
+                    if search_resp.status_code != 200:
+                        if self._is_quota_exhausted_error(search_resp.status_code, search_resp.text, search_json):
+                            logger.warning(
+                                "  ├── [GoogleLens:KeyExhausted] Key %s hết quota khi query Lens (HTTP %d). Đổi sang key khác...",
+                                masked_key,
+                                search_resp.status_code
+                            )
+                            self._exhausted_keys.add(current_key)
+                            continue
+                        else:
+                            logger.warning(
+                                "  └── [GoogleLens:Warning] Query Lens thất bại HTTP %d: %s",
+                                search_resp.status_code,
+                                search_resp.text[:120]
+                            )
+                            continue
+
+                    # Nếu thành công: Cập nhật vị trí key đang hoạt động tốt
+                    try:
+                        self._current_key_idx = api_keys.index(current_key)
+                    except ValueError:
+                        self._current_key_idx = 0
+
+                    # 3. Phân tích bóc tách thực thể thương hiệu & mẫu váy
+                    parsed_result = self._parse_lens_results(search_json or {})
+
+                    # Lưu cache
+                    if parsed_result:
+                        self._cache[img_hash] = {"data": parsed_result, "timestamp": now}
+                        logger.info(
+                            "  └── [GoogleLens:Done] Nhận diện thành công với Key %s: Brand='%s', Model='%s', Matches=%d",
+                            masked_key,
+                            parsed_result.get("brand"),
+                            parsed_result.get("model_name"),
+                            len(parsed_result.get("articles", [])),
+                        )
+
+                    return parsed_result
+
+            logger.warning("  └── [GoogleLens:Fallback] Đã thử qua tất cả các Key khả dụng nhưng không thành công -> Fallback sang Gemini Vision.")
+            return None
 
         except Exception as exc:
             logger.warning("  └── [GoogleLens:Error] Lỗi khi tra cứu Google Lens: %s", exc)

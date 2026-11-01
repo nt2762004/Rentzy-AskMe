@@ -12,6 +12,7 @@ from app.services.extractor import excel_extractor
 from app.services.docx_extractor import docx_extractor
 from app.services.ingestion import ingestion_service
 from app.services.search import search_service
+from app.core.auth import verify_admin_access
 
 router = APIRouter(prefix="/knowledge", tags=["Knowledge Base"])
 

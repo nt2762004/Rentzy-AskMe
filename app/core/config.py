@@ -53,6 +53,10 @@ class Settings(BaseSettings):
     META_PAGE_ACCESS_TOKEN: Optional[str] = None
     META_API_VERSION: str = "v19.0"
 
+    # Admin Dashboard Security
+    ADMIN_PASSWORD: str = "rentzy@admin2026"
+    ADMIN_SESSION_SECRET: str = "rentzy_super_secret_admin_key_2026_xyz"
+
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
 settings = Settings()

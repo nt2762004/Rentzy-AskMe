@@ -98,7 +98,7 @@ def generate_support_response_node(state: SupportAgentState) -> Dict[str, Any]:
         else "Rentzy hỗ trợ khách hàng qua Hotline 0798969040 và Showroom tại 51 đường số 41, phường Khánh Hội, TP. Hồ Chí Minh."
     )
 
-    is_first_turn = state.get("is_first_turn", True)
+    is_first_turn = state.get("is_first_turn", False)
     prompt = build_support_prompt(
         context_str=context_str,
         message=state["message"],

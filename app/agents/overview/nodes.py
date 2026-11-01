@@ -292,7 +292,7 @@ def generate_overview_response_node(state: OverviewAgentState) -> Dict[str, Any]
         else "Rentzy là dịch vụ cho thuê trang phục dạ hội và thời trang cao cấp tại TP. Hồ Chí Minh."
     )
 
-    is_first_turn = state.get("is_first_turn", True)
+    is_first_turn = state.get("is_first_turn", False)
     prompt = build_overview_prompt(
         context_str=context_str,
         message=state["message"],

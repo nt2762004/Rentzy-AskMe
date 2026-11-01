@@ -1,6 +1,7 @@
 import json
 import logging
-from typing import Optional, Dict, Any
+import re
+from typing import Optional, Dict, Any, List
 from redis import Redis
 from datetime import datetime
 from app.core.config import settings
@@ -40,6 +41,10 @@ class SessionService:
         """Tạo Key cấu trúc chuẩn hóa namespace cho Redis Insight (Folder: rentzy -> session -> session_id)."""
         return f"rentzy:session:{session_id}"
 
+    def _get_phone_index_key(self, phone: str) -> str:
+        clean_phone = re.sub(r"[\s.\-_()]", "", str(phone).strip())
+        return f"rentzy:phone_index:{clean_phone}"
+
     def get_session(self, session_id: str) -> SessionState:
         """Lấy thông tin SessionState từ Redis Hash (hoặc Memory Fallback)."""
         key = self._get_redis_key(session_id)
@@ -53,12 +58,20 @@ class SessionService:
                     messages = [ChatMessage(**m) for m in messages_raw]
                     focused_raw = hash_data.get("focused_product")
                     focused_product = json.loads(focused_raw) if focused_raw else None
+                    profile_raw = hash_data.get("user_profile")
+                    user_profile = json.loads(profile_raw) if profile_raw else None
+                    is_guest = hash_data.get("is_guest", "0") in ("1", "true", "True")
+                    has_contact = hash_data.get("has_contact_info", "0") in ("1", "true", "True")
+
                     return SessionState(
                         session_id=session_id,
                         messages=messages,
                         fallback_count=int(hash_data.get("fallback_count", 0)),
                         current_intent=hash_data.get("current_intent") or None,
                         focused_product=focused_product,
+                        user_profile=user_profile,
+                        is_guest=is_guest,
+                        has_contact_info=has_contact,
                         created_at=hash_data.get("created_at", datetime.now().isoformat()),
                         updated_at=hash_data.get("updated_at", datetime.now().isoformat())
                     )
@@ -69,7 +82,6 @@ class SessionService:
                 if legacy_str:
                     data_dict = json.loads(legacy_str)
                     session = SessionState(**data_dict)
-                    # Migrate sang Hash mới
                     self.save_session(session)
                     self._redis_client.delete(legacy_key)
                     return session
@@ -100,6 +112,9 @@ class SessionService:
             "fallback_count": str(session.fallback_count),
             "current_intent": session.current_intent or "",
             "focused_product": json.dumps(session.focused_product, ensure_ascii=False) if session.focused_product else "",
+            "user_profile": json.dumps(session.user_profile, ensure_ascii=False) if session.user_profile else "",
+            "is_guest": "1" if session.is_guest else "0",
+            "has_contact_info": "1" if session.has_contact_info else "0",
             "created_at": str(session.created_at),
             "updated_at": str(session.updated_at),
             "messages": messages_pretty_json
@@ -109,6 +124,11 @@ class SessionService:
             try:
                 self._redis_client.hset(key, mapping=mapping)
                 self._redis_client.expire(key, ttl)
+
+                # Nếu có số điện thoại, lưu chỉ mục phone -> session_id để khôi phục khi cần
+                if session.user_profile and session.user_profile.get("phone"):
+                    phone_key = self._get_phone_index_key(session.user_profile["phone"])
+                    self._redis_client.set(phone_key, session.session_id, ex=ttl)
             except Exception as e:
                 logger.warning(f"Lỗi ghi Redis Hash session ({e}), ghi tạm vào memory store")
                 self._memory_store[key] = session.model_dump()
@@ -143,11 +163,33 @@ class SessionService:
         self.save_session(session)
         return session
 
-    def increment_fallback_count(self, session_id: str) -> int:
-        """Tăng biến đếm số lần thất bại liên tiếp và trả về số lượng hiện tại."""
+    def set_user_profile(self, session_id: str, profile: Optional[Dict[str, Any]], is_guest: bool = False) -> SessionState:
+        """Cập nhật thông tin khách hàng, đánh dấu trạng thái có SĐT hoặc khách vãng lai."""
         session = self.get_session(session_id)
-        session.fallback_count += 1
+        session.user_profile = profile
+        session.is_guest = is_guest
+        has_contact = bool(profile and profile.get("phone") and profile.get("name"))
+        session.has_contact_info = has_contact
         self.save_session(session)
-        return session.fallback_count
+        return session
+
+    def get_session_by_phone(self, phone: str) -> Optional[SessionState]:
+        """Tìm session_id còn hạn trong 24h dựa vào số điện thoại của khách hàng."""
+        if not phone:
+            return None
+        phone_key = self._get_phone_index_key(phone)
+        if self._redis_client:
+            try:
+                session_id = self._redis_client.get(phone_key)
+                if session_id:
+                    return self.get_session(session_id)
+            except Exception as e:
+                logger.warning(f"Lỗi tra cứu Redis phone index ({e})")
+        return None
+
+    def get_chat_history(self, session_id: str) -> List[ChatMessage]:
+        """Lấy toàn bộ tin nhắn trong phiên nếu còn trong thời hạn 24h."""
+        session = self.get_session(session_id)
+        return session.messages
 
 session_service = SessionService()

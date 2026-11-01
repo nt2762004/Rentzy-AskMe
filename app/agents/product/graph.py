@@ -60,7 +60,7 @@ def run(state: Dict[str, Any]) -> Dict[str, Any]:
         "image_bytes": state.get("image_bytes"),
         "image_mime_type": state.get("image_mime_type"),
         "focused_product": state.get("focused_product"),
-        "is_first_turn": state.get("is_first_turn", True),
+        "is_first_turn": state.get("is_first_turn", False),
     }
 
     result = product_graph.invoke(sub_state)

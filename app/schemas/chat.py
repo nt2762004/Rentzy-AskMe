@@ -1,4 +1,5 @@
-from pydantic import BaseModel, Field
+import re
+from pydantic import BaseModel, Field, field_validator
 from typing import Optional, List, Dict, Any
 from datetime import datetime
 
@@ -7,9 +8,17 @@ class ChatMessage(BaseModel):
     content: str = Field(..., description="Nội dung tin nhắn")
     timestamp: str = Field(default_factory=lambda: datetime.now().isoformat(), description="Thời gian gửi tin nhắn")
 
+class UserProfile(BaseModel):
+    name: Optional[str] = Field(default=None, description="Họ và tên khách hàng")
+    phone: Optional[str] = Field(default=None, description="Số điện thoại liên hệ")
+    email: Optional[str] = Field(default=None, description="Email (tùy chọn)")
+
+
 class ChatRequest(BaseModel):
     session_id: str = Field(..., description="Mã định danh phiên làm việc (Session UUID)")
     message: str = Field(..., description="Tin nhắn/câu hỏi của người dùng")
+    user_profile: Optional[UserProfile] = Field(default=None, description="Thông tin khách hàng cung cấp (nếu có)")
+
 
 class ChatResponse(BaseModel):
     session_id: str = Field(..., description="Mã định danh phiên làm việc")
@@ -23,6 +32,7 @@ class ChatResponse(BaseModel):
     sources: Optional[List[Dict[str, Any]]] = Field(default=None, description="Trích dẫn các bài viết nguồn từ Story 1 nếu có")
     products: Optional[List[Dict[str, Any]]] = Field(default=None, description="Danh sách sản phẩm gợi ý nếu có")
     handled_by: Optional[str] = Field(default=None, description="Tên Agent hoặc Sub-agent chịu trách nhiệm xử lý yêu cầu")
+    require_contact_info: bool = Field(default=False, description="True nếu hành động yêu cầu khách phải cung cấp Tên/SĐT (Lazy Gate)")
 
 
 class SessionState(BaseModel):
@@ -31,5 +41,71 @@ class SessionState(BaseModel):
     fallback_count: int = 0
     current_intent: Optional[str] = None
     focused_product: Optional[Dict[str, Any]] = None
+    user_profile: Optional[Dict[str, Any]] = None
+    is_guest: bool = False
+    has_contact_info: bool = False
     created_at: str = Field(default_factory=lambda: datetime.now().isoformat())
     updated_at: str = Field(default_factory=lambda: datetime.now().isoformat())
+
+
+class ChatInitRequest(BaseModel):
+    session_id: Optional[str] = Field(default=None, description="Session ID hiện tại nếu client đã lưu trước đó")
+    name: Optional[str] = Field(default=None, description="Họ và tên khách hàng")
+    phone: Optional[str] = Field(default=None, description="Số điện thoại liên hệ")
+    email: Optional[str] = Field(default=None, description="Email (tùy chọn)")
+    is_guest: bool = Field(default=False, description="True nếu khách bấm 'Bỏ qua để hỏi nhanh'")
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        v = v.strip()
+        if not v:
+            return None
+        if len(v) < 2:
+            raise ValueError("Họ và tên phải có ít nhất 2 ký tự.")
+        return v
+
+    @field_validator("phone")
+    @classmethod
+    def validate_phone(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        cleaned = re.sub(r"[\s.\-_()]", "", v)
+        if not cleaned:
+            return None
+        if not re.match(r"^0[0-9]{9}$", cleaned):
+            raise ValueError("Số điện thoại không hợp lệ (cần đúng 10 số và bắt đầu bằng số 0).")
+        return cleaned
+
+    @field_validator("email")
+    @classmethod
+    def validate_email(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        v = v.strip()
+        if not v:
+            return None
+        if not re.match(r"^[^\s@]+@[^\s@]+\.[^\s@]+$", v):
+            raise ValueError("Địa chỉ email không đúng định dạng.")
+        return v
+
+
+class ChatInitResponse(BaseModel):
+    session_id: str
+    is_guest: bool
+    has_contact_info: bool
+    user_name: Optional[str] = None
+    masked_phone: Optional[str] = None
+    chat_history: List[ChatMessage] = []
+    restored_from_history: bool = False
+
+
+class ChatHistoryResponse(BaseModel):
+    session_id: str
+    is_active: bool
+    has_contact_info: bool
+    user_profile: Optional[Dict[str, Any]] = None
+    chat_history: List[ChatMessage] = []
+

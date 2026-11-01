@@ -1,0 +1,133 @@
+"""
+Module bảo mật và ẩn danh hóa thông tin cá nhân (PII Masking).
+Tuân thủ Nghị định 13/2023/NĐ-CP và nguyên tắc bảo vệ quyền riêng tư dữ liệu:
+- Tuyệt đối không gửi số điện thoại hoặc email gốc chưa qua che giấu tới các LLM của bên thứ ba.
+- Giữ thông tin nhạy cảm thật trong bộ nhớ Redis nội bộ an toàn.
+"""
+
+import re
+from typing import Any, Dict, Optional
+
+
+def mask_phone(phone: Optional[str]) -> str:
+    """
+    Ẩn các chữ số ở giữa của số điện thoại.
+    Ví dụ:
+      '0912345678' -> '0912***678'
+      '+84912345678' -> '+84912***678'
+      '0912.345.678' -> '0912***678'
+    """
+    if not phone:
+        return ""
+
+    raw_clean = re.sub(r"[\s.\-_()]", "", str(phone).strip())
+
+    # Trường hợp số điện thoại Việt Nam 10 chữ số bắt đầu bằng 0
+    if re.match(r"^0\d{9}$", raw_clean):
+        return f"{raw_clean[:4]}***{raw_clean[-3:]}"
+
+    # Trường hợp số điện thoại quốc tế +84 (11-12 ký tự)
+    if re.match(r"^\+84\d{9}$", raw_clean):
+        return f"{raw_clean[:6]}***{raw_clean[-3:]}"
+
+    # Trường hợp số điện thoại thông thường dài hơn 7 ký tự
+    if len(raw_clean) >= 7:
+        prefix_len = 3 if len(raw_clean) <= 8 else 4
+        suffix_len = 3
+        return f"{raw_clean[:prefix_len]}***{raw_clean[-suffix_len:]}"
+
+    # Fallback cho chuỗi quá ngắn
+    return "***[ẩn SĐT]***"
+
+
+def mask_email(email: Optional[str]) -> str:
+    """
+    Ẩn phần lớn tên tài khoản email, giữ ký tự đầu/cuối và domain.
+    Ví dụ:
+      'linh.nguyen@gmail.com' -> 'l***n@gmail.com'
+      'ab@rentzy.vn' -> 'a***b@rentzy.vn'
+      'a@gmail.com' -> 'a***@gmail.com'
+    """
+    if not email or "@" not in str(email):
+        return ""
+
+    email_clean = str(email).strip()
+    parts = email_clean.split("@", 1)
+    user_part = parts[0]
+    domain_part = parts[1]
+
+    if len(user_part) <= 1:
+        masked_user = f"{user_part}***"
+    elif len(user_part) == 2:
+        masked_user = f"{user_part[0]}***{user_part[-1]}"
+    else:
+        masked_user = f"{user_part[0]}***{user_part[-1]}"
+
+    return f"{masked_user}@{domain_part}"
+
+
+def mask_pii_in_text(text: str) -> str:
+    """
+    Tự động quét và ẩn số điện thoại, email xuất hiện ngẫu nhiên trong nội dung tin nhắn.
+    Được gọi trước khi đưa nội dung tin nhắn vào prompt của LLM.
+    """
+    if not text:
+        return ""
+
+    # 1. Quét và mask số điện thoại VN (dạng 03x, 05x, 07x, 08x, 09x có 10 số, có thể có dấu chấm hoặc khoảng trắng)
+    def _replace_phone(match: re.Match) -> str:
+        matched_str = match.group(0)
+        return mask_phone(matched_str)
+
+    phone_pattern = r"(?:\+84|0)(?:[3|5|7|8|9])(?:[\s.-]?\d){8}\b"
+    censored_text = re.sub(phone_pattern, _replace_phone, text)
+
+    # 2. Quét và mask email
+    def _replace_email(match: re.Match) -> str:
+        matched_str = match.group(0)
+        return mask_email(matched_str)
+
+    email_pattern = r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"
+    censored_text = re.sub(email_pattern, _replace_email, censored_text)
+
+    return censored_text
+
+
+def get_safe_user_context(user_profile: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """
+    Tạo bản sao user_profile an toàn để nhúng vào prompt của LLM:
+    - Giữ tên gọi để LLM xưng hô tự nhiên, duyên dáng.
+    - Che giấu (mask) toàn bộ số điện thoại và email thật.
+    - Cung cấp cờ 'has_contact_info' để LLM biết khách đã để lại liên hệ hay là khách vãng lai (guest).
+    """
+    if not user_profile:
+        return {
+            "name": "Nàng",
+            "full_name": None,
+            "masked_phone": None,
+            "masked_email": None,
+            "has_contact_info": False,
+        }
+
+    raw_name = str(user_profile.get("name") or user_profile.get("full_name") or "").strip()
+    raw_phone = str(user_profile.get("phone") or user_profile.get("phone_number") or "").strip()
+    raw_email = str(user_profile.get("email") or "").strip()
+
+    has_contact = bool(raw_name and raw_phone)
+
+    # Xử lý tên xưng hô ngắn gọn (ví dụ: 'Nguyễn Mai Linh' -> 'Mai Linh')
+    short_name = "Nàng"
+    if raw_name:
+        name_parts = raw_name.split()
+        if len(name_parts) >= 2:
+            short_name = " ".join(name_parts[-2:])
+        else:
+            short_name = raw_name
+
+    return {
+        "name": short_name,
+        "full_name": raw_name or None,
+        "masked_phone": mask_phone(raw_phone) if raw_phone else None,
+        "masked_email": mask_email(raw_email) if raw_email else None,
+        "has_contact_info": has_contact,
+    }

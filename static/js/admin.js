@@ -10,8 +10,224 @@ let allDocuments = [];
 let selectedFiles = [];
 let selectedDocIds = new Set();
 
+/* ============================================================
+   ADMIN AUTHENTICATION & SECURE ACCESS CONTROLLER
+   ============================================================ */
+
+const AUTH_STORAGE_KEY = "rentzy_admin_token";
+
+function getAdminToken() {
+  try {
+    return sessionStorage.getItem(AUTH_STORAGE_KEY) || localStorage.getItem(AUTH_STORAGE_KEY);
+  } catch (_) {
+    return null;
+  }
+}
+
+function setAdminToken(token) {
+  try {
+    sessionStorage.setItem(AUTH_STORAGE_KEY, token);
+  } catch (_) {}
+}
+
+function removeAdminToken() {
+  try {
+    sessionStorage.removeItem(AUTH_STORAGE_KEY);
+    localStorage.removeItem(AUTH_STORAGE_KEY);
+  } catch (_) {}
+}
+
+function showAdminAuthOverlay() {
+  const overlay = document.getElementById("adminAuthOverlay");
+  const logoutBtn = document.getElementById("btnAdminLogout");
+  const pwdInput = document.getElementById("adminPasswordInput");
+  const errorEl = document.getElementById("adminAuthError");
+  if (overlay) overlay.classList.remove("auth-hidden");
+  if (logoutBtn) logoutBtn.style.display = "none";
+  if (errorEl) {
+    errorEl.textContent = "";
+    errorEl.style.display = "none";
+  }
+  if (pwdInput) {
+    pwdInput.value = "";
+    pwdInput.classList.remove("input-error");
+    setTimeout(() => pwdInput.focus(), 150);
+  }
+}
+
+function hideAdminAuthOverlay() {
+  const overlay = document.getElementById("adminAuthOverlay");
+  const logoutBtn = document.getElementById("btnAdminLogout");
+  if (overlay) overlay.classList.add("auth-hidden");
+  if (logoutBtn) logoutBtn.style.display = "inline-flex";
+}
+
+async function authFetch(url, options = {}) {
+  const token = getAdminToken();
+  const headers = new Headers(options.headers || {});
+  if (token) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+  const opts = { ...options, headers };
+  const res = await fetch(url, opts);
+  if (res.status === 401) {
+    removeAdminToken();
+    showAdminAuthOverlay();
+    throw new Error("Phiên làm việc hết hạn hoặc chưa đăng nhập.");
+  }
+  return res;
+}
+
+async function checkAdminAuth() {
+  const token = getAdminToken();
+  if (!token) {
+    showAdminAuthOverlay();
+    return false;
+  }
+
+  try {
+    const res = await fetch("/api/v1/auth/admin-verify", {
+      headers: { "Authorization": `Bearer ${token}` }
+    });
+    if (!res.ok) throw new Error("Verify failed");
+    const data = await res.json();
+    if (data.valid) {
+      hideAdminAuthOverlay();
+      return true;
+    } else {
+      removeAdminToken();
+      showAdminAuthOverlay();
+      return false;
+    }
+  } catch (_) {
+    removeAdminToken();
+    showAdminAuthOverlay();
+    return false;
+  }
+}
+
+async function handleAdminLogin() {
+  const pwdInput = document.getElementById("adminPasswordInput");
+  const submitBtn = document.getElementById("btnAdminLoginSubmit");
+  const errorEl = document.getElementById("adminAuthError");
+  const pwd = pwdInput ? pwdInput.value.trim() : "";
+
+  function showError(msg) {
+    if (errorEl) {
+      errorEl.textContent = msg;
+      errorEl.style.display = "block";
+    }
+    if (pwdInput) {
+      pwdInput.classList.add("input-error");
+      pwdInput.focus();
+    }
+  }
+
+  if (!pwd) {
+    showError("Vui lòng nhập mật khẩu quản trị.");
+    return;
+  }
+
+  if (submitBtn) {
+    submitBtn.disabled = true;
+    submitBtn.innerHTML = "<span>Đang xác thực...</span>";
+  }
+
+  try {
+    const res = await fetch("/api/v1/auth/admin-login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password: pwd })
+    });
+
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      showError(data.detail || "Mật khẩu quản trị không chính xác!");
+      return;
+    }
+
+    setAdminToken(data.token);
+    hideAdminAuthOverlay();
+
+    // Tải dữ liệu ban đầu
+    loadStats();
+    loadDocuments();
+  } catch (err) {
+    showError("Không thể kết nối đến máy chủ xác thực. Vui lòng thử lại!");
+  } finally {
+    if (submitBtn) {
+      submitBtn.disabled = false;
+      submitBtn.innerHTML = `
+        <span>Xác nhận truy cập</span>
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="5" y1="12" x2="19" y2="12"></line>
+          <polyline points="12 5 19 12 12 19"></polyline>
+        </svg>
+      `;
+    }
+  }
+}
+
+async function handleAdminLogout() {
+  try {
+    await fetch("/api/v1/auth/admin-logout", { method: "POST" });
+  } catch (_) {}
+  removeAdminToken();
+  showAdminAuthOverlay();
+}
+
+function initAdminAuthListeners() {
+  const form = document.getElementById("adminLoginForm");
+  const pwdInput = document.getElementById("adminPasswordInput");
+  const toggleBtn = document.getElementById("btnTogglePassword");
+  const logoutBtn = document.getElementById("btnAdminLogout");
+  const eyeIcon = document.getElementById("eyeIcon");
+
+  if (form) {
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      handleAdminLogin();
+    });
+  }
+
+  if (pwdInput) {
+    pwdInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        handleAdminLogin();
+      }
+    });
+    pwdInput.addEventListener("input", () => {
+      pwdInput.classList.remove("input-error");
+      const errorEl = document.getElementById("adminAuthError");
+      if (errorEl) {
+        errorEl.textContent = "";
+        errorEl.style.display = "none";
+      }
+    });
+  }
+
+  if (toggleBtn && pwdInput) {
+    toggleBtn.addEventListener("click", () => {
+      const isPwd = pwdInput.type === "password";
+      pwdInput.type = isPwd ? "text" : "password";
+      toggleBtn.title = isPwd ? "Ẩn mật khẩu" : "Hiện mật khẩu";
+      if (eyeIcon) {
+        eyeIcon.innerHTML = isPwd
+          ? `<path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path><line x1="1" y1="1" x2="23" y2="23"></line>`
+          : `<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle>`;
+      }
+    });
+  }
+
+  if (logoutBtn) {
+    logoutBtn.addEventListener("click", handleAdminLogout);
+  }
+}
+
 // Initialize on DOM load
-document.addEventListener("DOMContentLoaded", () => {
+document.addEventListener("DOMContentLoaded", async () => {
+  initAdminAuthListeners();
   initDropzone();
   initUploadForm();
   initLiveSearch();
@@ -20,9 +236,12 @@ document.addEventListener("DOMContentLoaded", () => {
   initCustomSelects();
   initBulkActions();
 
-  // Load initial data
-  loadStats();
-  loadDocuments();
+  // Kiểm tra xác thực trước khi tải dữ liệu
+  const isAuthed = await checkAdminAuth();
+  if (isAuthed) {
+    loadStats();
+    loadDocuments();
+  }
 });
 
 /* ============================================================
@@ -31,7 +250,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
 async function loadStats() {
   try {
-    const res = await fetch(`${API_BASE}/stats`);
+    const res = await authFetch(`${API_BASE}/stats`);
     if (!res.ok) throw new Error("Không thể tải thống kê");
     const data = await res.json();
 
@@ -73,7 +292,7 @@ async function loadDocuments(silent = false) {
     if (topic) params.append("topic", topic);
     if (status) params.append("status", status);
 
-    const res = await fetch(`${API_BASE}/documents?${params.toString()}`);
+    const res = await authFetch(`${API_BASE}/documents?${params.toString()}`);
     if (!res.ok) throw new Error("Lỗi khi tải danh sách tài liệu");
 
     allDocuments = await res.json();
@@ -241,7 +460,7 @@ async function toggleDocumentStatus(docId, newStatus, btnEl) {
   }
 
   try {
-    const res = await fetch(`${API_BASE}/documents/${docId}/status?new_status=${newStatus}`, {
+    const res = await authFetch(`${API_BASE}/documents/${docId}/status?new_status=${newStatus}`, {
       method: "PUT"
     });
     if (!res.ok) throw new Error("Không thể cập nhật trạng thái");
@@ -273,7 +492,7 @@ async function deleteDocument(docId, docTitle, btnEl) {
   }
 
   try {
-    const res = await fetch(`${API_BASE}/documents/${docId}`, {
+    const res = await authFetch(`${API_BASE}/documents/${docId}`, {
       method: "DELETE"
     });
     if (!res.ok) {
@@ -430,7 +649,7 @@ async function deleteSelectedDocuments() {
   if (selectAll) selectAll.disabled = true;
 
   try {
-    const res = await fetch(`${API_BASE}/documents/batch-delete`, {
+    const res = await authFetch(`${API_BASE}/documents/batch-delete`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ document_ids: idsToDelete }),
@@ -496,7 +715,7 @@ async function inspectDocument(docId) {
   openModal("inspectModal");
 
   try {
-    const res = await fetch(`${API_BASE}/documents/${docId}`);
+    const res = await authFetch(`${API_BASE}/documents/${docId}`);
     if (!res.ok) throw new Error("Không thể tải chi tiết tài liệu");
     const doc = await res.json();
 
@@ -559,7 +778,7 @@ async function inspectDocument(docId) {
 
 async function openEditDocument(docId) {
   try {
-    const res = await fetch(`${API_BASE}/documents/${docId}`);
+    const res = await authFetch(`${API_BASE}/documents/${docId}`);
     if (!res.ok) throw new Error("Không thể tải thông tin tài liệu");
     const doc = await res.json();
 
@@ -607,7 +826,7 @@ async function saveEditDoc() {
       content: content,
     };
 
-    const res = await fetch(`${API_BASE}/documents/${docId}`, {
+    const res = await authFetch(`${API_BASE}/documents/${docId}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
@@ -836,7 +1055,7 @@ function initUploadForm() {
         if (topic) formData.append("topic", topic);
         if (approver) formData.append("approver", approver);
 
-        const res = await fetch(`${API_BASE}/upload-docx`, {
+        const res = await authFetch(`${API_BASE}/upload-docx`, {
           method: "POST",
           body: formData,
         });
@@ -959,7 +1178,7 @@ async function runLiveSearch() {
   `;
 
   try {
-    const res = await fetch(`${API_BASE}/search`, {
+    const res = await authFetch(`${API_BASE}/search`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({

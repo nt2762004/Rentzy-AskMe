@@ -50,7 +50,7 @@ def run(state: Dict[str, Any]) -> Dict[str, Any]:
         "session_id": state.get("session_id", ""),
         "message": state.get("message", ""),
         "chat_history": state.get("chat_history", []),
-        "is_first_turn": state.get("is_first_turn", True),
+        "is_first_turn": state.get("is_first_turn", False),
         "sub_intent": "",
         "retrieved_chunks": [],
         "sources": [],

@@ -65,8 +65,9 @@ def preprocess_input_node(state: AgentState) -> Dict[str, Any]:
     """
     session = session_service.get_session(state["session_id"])
     chat_history_dicts = [m.model_dump() for m in session.messages]
-    assistant_msgs = [m for m in session.messages if m.role == "assistant"]
-    is_first_turn = len(assistant_msgs) == 0
+    
+    # Do widget luôn có câu chào đầu tiên (Welcome bubble), nên các lượt sau mặc định không còn là first turn
+    is_first_turn = False
     is_greeting = is_simple_greeting(state["message"])
     focused_product = session.focused_product
 
@@ -96,7 +97,7 @@ def fast_reply_greeting_node(state: AgentState) -> Dict[str, Any]:
     mà KHÔNG cần gọi LLM (Gemini Classifier hay Agent), tối ưu độ trễ và tiết kiệm quota.
     """
     session_service.reset_fallback_count(state["session_id"])
-    is_first = state.get("is_first_turn", True)
+    is_first = state.get("is_first_turn", False)
     reply = FAST_REPLY_GREETING_MESSAGE if is_first else FAST_REPLY_CONTINUATION_GREETING_MESSAGE
 
     logger.info("[Supervisor:FastReply] Phản hồi trực tiếp câu chào (FirstTurn=%s, Zero LLM)", is_first)
@@ -264,7 +265,7 @@ def retrieve_knowledge_node(state: AgentState) -> Dict[str, Any]:
     context_str = "\n".join(context_texts) if context_texts else "Chưa tìm thấy bài viết chi tiết trong hệ thống."
 
     client = genai.Client(api_key=settings.GEMINI_API_KEY)
-    is_first_turn = state.get("is_first_turn", True)
+    is_first_turn = state.get("is_first_turn", False)
     greeting_instruction = (
         "- Đây là lượt trao đổi TIẾP THEO trong phiên hội thoại. TUYỆT ĐỐI KHÔNG mở đầu bằng câu chào hỏi (như 'Chào Nàng,', 'Dạ chào Nàng,', 'Rentzy xin chào Nàng,'). Hãy trả lời trực tiếp vào nội dung câu hỏi."
         if not is_first_turn
