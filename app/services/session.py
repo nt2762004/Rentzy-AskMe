@@ -135,10 +135,17 @@ class SessionService:
         else:
             self._memory_store[key] = session.model_dump()
 
-    def add_message(self, session_id: str, role: str, content: str, intent: Optional[str] = None) -> SessionState:
+    def add_message(
+        self,
+        session_id: str,
+        role: str,
+        content: str,
+        intent: Optional[str] = None,
+        image_url: Optional[str] = None
+    ) -> SessionState:
         """Thêm tin nhắn mới vào Chat History của phiên và cập nhật current_intent nếu có."""
         session = self.get_session(session_id)
-        session.messages.append(ChatMessage(role=role, content=content))
+        session.messages.append(ChatMessage(role=role, content=content, image_url=image_url))
         if intent:
             session.current_intent = intent
         self.save_session(session)
@@ -162,6 +169,13 @@ class SessionService:
         session.fallback_count = 0
         self.save_session(session)
         return session
+
+    def increment_fallback_count(self, session_id: str) -> int:
+        """Tăng số lần liên tiếp không hiểu nhu cầu lên 1 và trả về số đếm mới."""
+        session = self.get_session(session_id)
+        session.fallback_count += 1
+        self.save_session(session)
+        return session.fallback_count
 
     def set_user_profile(self, session_id: str, profile: Optional[Dict[str, Any]], is_guest: bool = False) -> SessionState:
         """Cập nhật thông tin khách hàng, đánh dấu trạng thái có SĐT hoặc khách vãng lai."""

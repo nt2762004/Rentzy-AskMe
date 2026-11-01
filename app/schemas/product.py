@@ -26,4 +26,5 @@ class VisualSearchResponse(BaseModel):
     total_found: int = Field(default=0, description="Tổng số sản phẩm tìm thấy")
     products: List[ProductCard] = Field(default_factory=list, description="Danh sách thẻ sản phẩm gợi ý")
     suggested_options: Optional[List[str]] = Field(default=None, description="Gợi ý thao tác nhanh tiếp theo")
+    image_url: Optional[str] = Field(default=None, description="Đường dẫn ảnh người dùng đã gửi và lưu trữ")
     handled_by: str = Field(default="catalog_visual_agent", description="Agent xử lý")

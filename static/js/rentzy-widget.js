@@ -1594,7 +1594,13 @@
 
     historyList.forEach((msg) => {
       if (msg.role === "user") {
-        appendUserMessage(msg.content);
+        let imgUrl = msg.image_url;
+        if (imgUrl && !imgUrl.startsWith("http://") && !imgUrl.startsWith("https://") && !imgUrl.startsWith("data:")) {
+          imgUrl = `${apiBaseUrl}${imgUrl.startsWith("/") ? "" : "/"}${imgUrl}`;
+        }
+        const isPlaceholder = !msg.content || msg.content === "[Đã gửi một hình ảnh trang phục]" || msg.content === "Tìm trang phục tương tự mẫu này";
+        const displayText = isPlaceholder ? (imgUrl ? "" : "📷 [Ảnh trang phục đã gửi]") : msg.content;
+        appendUserMessage(displayText, imgUrl);
       } else if (msg.role === "assistant") {
         appendBotResponse({
           reply_message: msg.content,
@@ -1758,8 +1764,8 @@
       });
       input.addEventListener("input", () => autoResize(input));
 
-      // Cho phép paste ảnh trực tiếp từ clipboard vào ô chat
-      input.addEventListener("paste", (event) => {
+      // Cho phép paste ảnh trực tiếp từ clipboard vào ô chat hoặc bất kỳ đâu trong khung chat
+      function handleClipboardPaste(event) {
         const items = (event.clipboardData || window.clipboardData)?.items;
         if (items) {
           for (let i = 0; i < items.length; i++) {
@@ -1773,7 +1779,13 @@
             }
           }
         }
-      });
+      }
+
+      input.addEventListener("paste", handleClipboardPaste);
+      const chatWindow = document.getElementById("rw-window");
+      if (chatWindow) {
+        chatWindow.addEventListener("paste", handleClipboardPaste);
+      }
     }
 
     if (tooltip) {

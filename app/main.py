@@ -62,6 +62,11 @@ async def lifespan(app: FastAPI):
             init_product_image_collection()
         except Exception as e:
             logger.warning(f"[Lifespan Warning] Khởi tạo Qdrant: {e}")
+        try:
+            from app.services.rentzy_brands import rentzy_brand_service
+            rentzy_brand_service.sync_new_brands()
+        except Exception as e:
+            logger.warning(f"[Lifespan Warning] Đồng bộ thương hiệu: {e}")
 
     asyncio.create_task(_init_services())
     yield

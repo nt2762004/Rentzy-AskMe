@@ -5,7 +5,9 @@ Cung cấp API tìm kiếm trang phục bằng hình ảnh kết hợp lọc gi�
 
 import re
 import time
+import uuid
 import logging
+from pathlib import Path
 from typing import Optional, List, Dict, Any
 from fastapi import APIRouter, UploadFile, File, Form, HTTPException, status
 from google import genai
@@ -91,11 +93,31 @@ async def visual_product_search(
             constraints["category"] or "Tất cả",
         )
 
-        # 4. Ghi tin nhắn user vào Session Store
-        user_text = message or "[Đã gửi một hình ảnh trang phục]"
-        session_service.add_message(session_id, role="user", content=user_text)
+        # 4. Lưu file ảnh vào static/uploads/chat để duy trì lịch sử hội thoại
+        image_url: Optional[str] = None
+        try:
+            ext = ".jpg"
+            if detected_mime == "image/png":
+                ext = ".png"
+            elif detected_mime == "image/webp":
+                ext = ".webp"
 
-        # 5. Chuyển giao toàn quyền xử lý ảnh cho CatalogAgent trong LangGraph
+            safe_sess = re.sub(r"[^a-zA-Z0-9_-]", "", session_id)[:32] or "sess"
+            filename = f"{safe_sess}_{int(time.time())}_{uuid.uuid4().hex[:8]}{ext}"
+            chat_uploads_dir = Path(__file__).resolve().parents[3] / "static" / "uploads" / "chat"
+            chat_uploads_dir.mkdir(parents=True, exist_ok=True)
+            img_dest = chat_uploads_dir / filename
+            img_dest.write_bytes(clean_bytes)
+            image_url = f"/static/uploads/chat/{filename}"
+            logger.info("  ├── [VisualSearch:Saved] Đã lưu ảnh vào: %s", image_url)
+        except Exception as save_err:
+            logger.warning("[VisualSearch:SaveError] Không thể lưu file ảnh tĩnh: %s", save_err)
+
+        # 5. Ghi tin nhắn user vào Session Store kèm image_url
+        user_text = message or "[Đã gửi một hình ảnh trang phục]"
+        session_service.add_message(session_id, role="user", content=user_text, image_url=image_url)
+
+        # 6. Chuyển giao toàn quyền xử lý ảnh cho CatalogAgent trong LangGraph
         agent_input = {
             "session_id": session_id,
             "message": message or "Phân tích và tư vấn giúp mình mẫu trang phục trong ảnh này nhé",
@@ -107,7 +129,7 @@ async def visual_product_search(
         reply_message = agent_output.get("reply_message") or "Rentzy đã nhận được bức ảnh từ Nàng!"
         suggested_options = agent_output.get("suggested_options")
 
-        # 6. Ghi tin nhắn assistant vào Session Store
+        # 7. Ghi tin nhắn assistant vào Session Store
         session_service.add_message(
             session_id,
             role="assistant",
@@ -115,7 +137,7 @@ async def visual_product_search(
             intent="product_search",
         )
 
-        # 7. Lưu focused_product vào Session Store nếu có nhận diện mẫu trang phục
+        # 8. Lưu focused_product vào Session Store nếu có nhận diện mẫu trang phục
         if agent_output.get("focused_product"):
             session_service.set_focused_product(session_id, agent_output["focused_product"])
 
@@ -134,6 +156,7 @@ async def visual_product_search(
             total_found=0,
             products=[],
             suggested_options=suggested_options,
+            image_url=image_url,
             handled_by="catalog_agent",
         )
 

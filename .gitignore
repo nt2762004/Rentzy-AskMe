@@ -65,3 +65,7 @@ codegraph/
 !app/data/
 !app/data/**
 
+# User uploaded chat images (Bảo mật & Tránh commit rác)
+static/uploads/
+
+

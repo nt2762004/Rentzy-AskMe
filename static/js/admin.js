@@ -225,9 +225,37 @@ function initAdminAuthListeners() {
   }
 }
 
+function initBrandSyncListener() {
+  const syncBtn = document.getElementById("btnSyncBrands");
+  if (!syncBtn) return;
+
+  syncBtn.addEventListener("click", async () => {
+    if (syncBtn.disabled) return;
+    const originalText = syncBtn.textContent;
+    syncBtn.disabled = true;
+    syncBtn.textContent = "Đang đồng bộ...";
+    try {
+      const res = await authFetch("/api/v1/knowledge/sync-brands", {
+        method: "POST"
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.detail || "Không thể đồng bộ thương hiệu");
+      }
+      showToast(data.message || `Đã đồng bộ xong! Hiện có ${data.total_brands} thương hiệu.`, "success");
+    } catch (err) {
+      showToast("Lỗi đồng bộ thương hiệu: " + (err.message || err), "error");
+    } finally {
+      syncBtn.disabled = false;
+      syncBtn.textContent = originalText;
+    }
+  });
+}
+
 // Initialize on DOM load
 document.addEventListener("DOMContentLoaded", async () => {
   initAdminAuthListeners();
+  initBrandSyncListener();
   initDropzone();
   initUploadForm();
   initLiveSearch();

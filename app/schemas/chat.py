@@ -6,6 +6,7 @@ from datetime import datetime
 class ChatMessage(BaseModel):
     role: str = Field(..., description="Vai trò: 'user', 'assistant', 'system'")
     content: str = Field(..., description="Nội dung tin nhắn")
+    image_url: Optional[str] = Field(default=None, description="Đường dẫn ảnh nếu tin nhắn có đính kèm ảnh")
     timestamp: str = Field(default_factory=lambda: datetime.now().isoformat(), description="Thời gian gửi tin nhắn")
 
 class UserProfile(BaseModel):

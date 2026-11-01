@@ -257,13 +257,99 @@ class RentzyBrandService:
         )
 
     def get_brand_by_id(self, brand_id: Optional[int]) -> Optional[Dict[str, Any]]:
-        """Lấy thông tin thương hiệu Rentzy theo ID."""
+        """Lấy thông tin thương hiệu Rentzy theo ID. Hỗ trợ JIT Dynamic Discovery nếu là ID mới."""
         if brand_id is None:
             return None
         try:
-            return self._id_map.get(int(brand_id))
+            bid = int(brand_id)
         except (ValueError, TypeError):
             return None
+
+        # 1. Trả về ngay nếu đã có trong chỉ mục
+        if bid in self._id_map:
+            return self._id_map[bid]
+
+        # 2. On-demand JIT fetch từ Rentzy API nếu là ID mới
+        try:
+            import httpx
+            url = f"https://api.rentzy.vn/v1/brand/{bid}"
+            with httpx.Client(timeout=4.0) as client:
+                res = client.get(url)
+                if res.status_code == 200:
+                    b = res.json()
+                    if isinstance(b, dict) and b.get("name"):
+                        b["name"] = str(b["name"]).strip()
+                        self._brands.append(b)
+                        self._build_indexes()
+                        logger.info("[RentzyBrandService:JIT] Đã nạp động thương hiệu mới ID %d: '%s'", bid, b["name"])
+                        try:
+                            self.data_path.parent.mkdir(parents=True, exist_ok=True)
+                            with open(self.data_path, "w", encoding="utf-8") as f:
+                                json.dump(self._brands, f, ensure_ascii=False, indent=2)
+                        except Exception:
+                            pass
+                        return b
+        except Exception as exc:
+            logger.debug("[RentzyBrandService:JITError] Không thể nạp brand ID %d: %s", bid, exc)
+
+        return None
+
+    def sync_new_brands(self) -> Dict[str, Any]:
+        """
+        Đồng bộ toàn diện các thương hiệu mới nhất từ Rentzy API (https://api.rentzy.vn/v1/brand).
+        Tự động phát hiện các brand ID chưa có trong danh bạ và nạp bổ sung.
+        """
+        import httpx
+        logger.info("[RentzyBrandService:Sync] Bắt đầu đồng bộ danh mục thương hiệu từ Rentzy API...")
+        try:
+            with httpx.Client(timeout=10.0) as client:
+                res = client.get("https://api.rentzy.vn/v1/brand")
+                if res.status_code != 200:
+                    logger.warning("[RentzyBrandService:Sync] Không thể truy vấn v1/brand (HTTP %d)", res.status_code)
+                    return {"success": False, "error": f"HTTP {res.status_code}", "new_brands": 0, "total_brands": len(self._brands)}
+
+                data = res.json()
+                total = data.get("total", 0) if isinstance(data, dict) else 0
+
+                existing_ids = set(self._id_map.keys())
+                max_id = max(existing_ids) if existing_ids else total
+                target_max = max(total, max_id)
+
+                missing_ids = [bid for bid in range(1, target_max + 1) if bid not in existing_ids]
+
+                newly_added: List[Dict[str, Any]] = []
+                for bid in missing_ids:
+                    try:
+                        r = client.get(f"https://api.rentzy.vn/v1/brand/{bid}")
+                        if r.status_code == 200:
+                            b = r.json()
+                            if isinstance(b, dict) and b.get("name"):
+                                b["name"] = str(b["name"]).strip()
+                                newly_added.append(b)
+                                self._brands.append(b)
+                    except Exception:
+                        pass
+
+                if newly_added:
+                    self._build_indexes()
+                    logger.info("[RentzyBrandService:Sync] Đã nạp thành công %d thương hiệu mới (Tổng: %d)", len(newly_added), len(self._brands))
+                    try:
+                        self.data_path.parent.mkdir(parents=True, exist_ok=True)
+                        with open(self.data_path, "w", encoding="utf-8") as f:
+                            json.dump(self._brands, f, ensure_ascii=False, indent=2)
+                    except Exception as save_err:
+                        logger.warning("[RentzyBrandService:Sync] Lỗi lưu cache file: %s", save_err)
+
+                return {
+                    "success": True,
+                    "new_brands": len(newly_added),
+                    "total_brands": len(self._brands),
+                    "newly_added_names": [b["name"] for b in newly_added[:10]]
+                }
+
+        except Exception as exc:
+            logger.error("[RentzyBrandService:SyncError] Lỗi khi đồng bộ thương hiệu: %s", exc)
+            return {"success": False, "error": str(exc), "new_brands": 0, "total_brands": len(self._brands)}
 
     def get_all_brands(self) -> List[Dict[str, Any]]:
         """Trả về toàn bộ danh sách thương hiệu đối tác của Rentzy."""

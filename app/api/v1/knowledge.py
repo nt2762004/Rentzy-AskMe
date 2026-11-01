@@ -398,3 +398,26 @@ def delete_documents_batch_endpoint(
         deleted_count=deleted_count,
         deleted_ids=req.document_ids,
     )
+
+
+@router.post("/sync-brands", summary="Đồng bộ danh bạ thương hiệu mới từ Rentzy API")
+def sync_brands_endpoint(_admin: str = Depends(verify_admin_access)):
+    """
+    Kích hoạt đồng bộ danh sách thương hiệu mới từ Rentzy API (https://api.rentzy.vn/v1/brand):
+    - Quét tìm các thương hiệu mới bổ sung vào bộ nhớ và file cache.
+    - Được bảo mật bằng phiên đăng nhập Admin.
+    """
+    from app.services.rentzy_brands import rentzy_brand_service
+    res = rentzy_brand_service.sync_new_brands()
+    if not res.get("success"):
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Lỗi khi đồng bộ thương hiệu: {res.get('error', 'Unknown error')}"
+        )
+    return {
+        "message": f"Đồng bộ thành công! Đã nạp {res.get('new_brands', 0)} thương hiệu mới. Tổng cộng hiện có {res.get('total_brands', 0)} thương hiệu đối tác.",
+        "new_brands": res.get("new_brands", 0),
+        "total_brands": res.get("total_brands", 0),
+        "newly_added_names": res.get("newly_added_names", [])
+    }
+
