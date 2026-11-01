@@ -206,4 +206,43 @@ class SessionService:
         session = self.get_session(session_id)
         return session.messages
 
+    def migrate_session(self, old_session_id: str, new_session_id: str) -> SessionState:
+        """
+        Di chuyển toàn bộ tin nhắn và trạng thái từ session cũ sang session mới.
+        Dùng khi khách vãng lai (phiên tạm) cung cấp Tên & SĐT để nâng cấp lên session định danh.
+        """
+        if not old_session_id or not new_session_id or old_session_id == new_session_id:
+            return self.get_session(new_session_id or old_session_id)
+
+        old_session = self.get_session(old_session_id)
+        new_session = self.get_session(new_session_id)
+
+        # Nếu session cũ có tin nhắn mà session mới chưa có
+        if old_session.messages and not new_session.messages:
+            new_session.messages = list(old_session.messages)
+        elif old_session.messages and new_session.messages:
+            # Nếu cả 2 đều có tin nhắn, ghép nối tin nhắn cũ vào trước nếu chưa tồn tại
+            existing_contents = {(m.role, m.content, m.timestamp) for m in new_session.messages}
+            prepended = [m for m in old_session.messages if (m.role, m.content, m.timestamp) not in existing_contents]
+            new_session.messages = prepended + new_session.messages
+
+        if old_session.focused_product and not new_session.focused_product:
+            new_session.focused_product = old_session.focused_product
+        if old_session.current_intent and not new_session.current_intent:
+            new_session.current_intent = old_session.current_intent
+
+        self.save_session(new_session)
+
+        # Xóa session cũ trong Redis & Memory store
+        old_key = self._get_redis_key(old_session_id)
+        if self._redis_client:
+            try:
+                self._redis_client.delete(old_key)
+            except Exception:
+                pass
+        self._memory_store.pop(old_key, None)
+
+        logger.info("[Session:Migrate] Đã di chuyển thành công session từ %s sang %s", old_session_id, new_session_id)
+        return new_session
+
 session_service = SessionService()

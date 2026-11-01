@@ -9,7 +9,13 @@ from app.schemas.chat import (
 from app.services.session import session_service
 from app.graph.dialogue_graph import dialogue_graph
 from app.core.intents import INTENT_CATALOG
-from app.core.pii import mask_phone, mask_email, mask_pii_in_text, get_safe_user_context
+from app.core.pii import (
+    mask_phone,
+    mask_email,
+    mask_pii_in_text,
+    get_safe_user_context,
+    generate_named_session_id,
+)
 import uuid
 import re
 import logging
@@ -28,25 +34,42 @@ def init_chat_session(req: ChatInitRequest):
     - Lưu trữ an toàn trong Redis nội bộ với TTL 24h.
     """
     try:
-        session_id = req.session_id or f"rz_{uuid.uuid4().hex[:10]}_{int(uuid.uuid1().time)}"
         restored = False
+        user_profile = None
 
-        # 1. Nếu khách nhập số điện thoại, kiểm tra xem có phiên cũ còn hạn trong 24h không
-        if req.phone and not req.is_guest:
-            existing_session = session_service.get_session_by_phone(req.phone)
-            if existing_session and len(existing_session.messages) > 0:
-                session_id = existing_session.session_id
+        if not req.is_guest and req.name and req.phone:
+            # 1. Tạo session_id theo Họ Tên & Số điện thoại (Phương án B: {slug_họ_tên}_{sđt})
+            named_session_id = generate_named_session_id(req.name, req.phone)
+
+            # Kiểm tra xem session định danh này đã có tin nhắn trong Redis chưa
+            existing_named = session_service.get_session(named_session_id)
+            if existing_named and len(existing_named.messages) > 0:
+                session_id = named_session_id
                 restored = True
                 logger.info("[Session:Restore] Khôi phục thành công phiên cũ cho SĐT: %s (Session ID: %s)", mask_phone(req.phone), session_id)
+            else:
+                # Kiểm tra thêm qua index số điện thoại
+                phone_session = session_service.get_session_by_phone(req.phone)
+                if phone_session and len(phone_session.messages) > 0:
+                    session_id = named_session_id
+                    session_service.migrate_session(phone_session.session_id, named_session_id)
+                    restored = True
+                    logger.info("[Session:Restore] Khôi phục & Migrate phiên cũ cho SĐT: %s sang Session ID: %s", mask_phone(req.phone), session_id)
+                elif req.session_id and req.session_id != named_session_id:
+                    # Nếu khách vừa chat vài câu ở phiên tạm, migrate sang session định danh mới
+                    session_service.migrate_session(req.session_id, named_session_id)
+                    session_id = named_session_id
+                else:
+                    session_id = named_session_id
 
-        # 2. Cập nhật User Profile vào Session
-        user_profile = None
-        if not req.is_guest and req.name and req.phone:
             user_profile = {
                 "name": req.name.strip(),
                 "phone": req.phone.strip(),
                 "email": req.email.strip() if req.email else None
             }
+        else:
+            # Khách vãng lai (Guest Mode)
+            session_id = req.session_id or f"guest_{uuid.uuid4().hex[:8]}_{int(uuid.uuid1().time)}"
 
         session = session_service.set_user_profile(
             session_id=session_id,
@@ -114,15 +137,21 @@ def chat_with_askme(req: ChatRequest):
     - Áp dụng Lazy Gate: Nếu là khách vãng lai (guest) mà thực hiện giữ đồ/đặt lịch/gặp CSKH -> Bắt buộc yêu cầu thông tin.
     """
     try:
+        active_session_id = req.session_id
         # 1. Cập nhật profile nếu client gửi kèm
         if req.user_profile and req.user_profile.phone and req.user_profile.name:
+            named_session_id = generate_named_session_id(req.user_profile.name, req.user_profile.phone)
+            if active_session_id != named_session_id:
+                session_service.migrate_session(active_session_id, named_session_id)
+                active_session_id = named_session_id
+
             session_service.set_user_profile(
-                req.session_id,
+                active_session_id,
                 profile=req.user_profile.model_dump(),
                 is_guest=False
             )
 
-        session = session_service.get_session(req.session_id)
+        session = session_service.get_session(active_session_id)
 
         # 2. Cơ chế Lazy Gate: Chặn khách vãng lai khi thực hiện tác vụ cần định danh
         msg_lower = req.message.lower()
@@ -139,11 +168,11 @@ def chat_with_askme(req: ChatRequest):
                 "nàng vui lòng chia sẻ giúp Rentzy Tên và Số điện thoại liên hệ nhé ạ! 🌸"
             )
             # Ghi nhận hội thoại
-            session_service.add_message(req.session_id, role="user", content=req.message)
-            session_service.add_message(req.session_id, role="assistant", content=gate_reply, intent="require_contact")
+            session_service.add_message(active_session_id, role="user", content=req.message)
+            session_service.add_message(active_session_id, role="assistant", content=gate_reply, intent="require_contact")
 
             return ChatResponse(
-                session_id=req.session_id,
+                session_id=active_session_id,
                 intent="require_contact",
                 intent_title="Cần thông tin liên hệ",
                 confidence=1.0,
@@ -153,14 +182,14 @@ def chat_with_askme(req: ChatRequest):
             )
 
         # 3. Ghi tin nhắn user vào Session Store
-        session_service.add_message(req.session_id, role="user", content=req.message)
+        session_service.add_message(active_session_id, role="user", content=req.message)
 
         # 4. Bảo mật PII: Mask SĐT/Email ngẫu nhiên trong nội dung tin nhắn trước khi đưa vào LLM
         safe_message = mask_pii_in_text(req.message)
 
         # 5. Chạy LangGraph StateGraph Execution
         state_input = {
-            "session_id": req.session_id,
+            "session_id": active_session_id,
             "message": safe_message
         }
         
@@ -172,7 +201,7 @@ def chat_with_askme(req: ChatRequest):
         reply = graph_output.get("reply_message", "Rentzy xin chào Nàng! Nàng cần hỗ trợ gì ạ?")
 
         # 6. Ghi tin nhắn assistant vào Session Store và cập nhật current_intent
-        session_service.add_message(req.session_id, role="assistant", content=reply, intent=intent_code)
+        session_service.add_message(active_session_id, role="assistant", content=reply, intent=intent_code)
 
         handled_by = graph_output.get("handled_by", "supervisor")
         logger.info(
@@ -183,7 +212,7 @@ def chat_with_askme(req: ChatRequest):
         )
 
         return ChatResponse(
-            session_id=req.session_id,
+            session_id=active_session_id,
             intent=intent_code,
             intent_title=intent_title,
             confidence=round(float(graph_output.get("confidence", 1.0)), 2),

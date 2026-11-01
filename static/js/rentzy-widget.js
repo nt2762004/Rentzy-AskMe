@@ -2381,6 +2381,10 @@
         return response.json();
       })
       .then((data) => {
+        if (data && data.session_id && data.session_id !== SESSION_ID) {
+          SESSION_ID = data.session_id;
+          localStorage.setItem(STORAGE_KEY_SESSION, SESSION_ID);
+        }
         appendBotResponse(data);
       })
       .catch(() => {
@@ -2430,6 +2434,10 @@
         return response.json();
       })
       .then((data) => {
+        if (data && data.session_id && data.session_id !== SESSION_ID) {
+          SESSION_ID = data.session_id;
+          localStorage.setItem(STORAGE_KEY_SESSION, SESSION_ID);
+        }
         appendBotResponse(data);
       })
       .catch((err) => {

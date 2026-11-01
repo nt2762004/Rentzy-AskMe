@@ -6,6 +6,7 @@ Tuân thủ Nghị định 13/2023/NĐ-CP và nguyên tắc bảo vệ quyền r
 """
 
 import re
+import unicodedata
 from typing import Any, Dict, Optional
 
 
@@ -131,3 +132,44 @@ def get_safe_user_context(user_profile: Optional[Dict[str, Any]]) -> Dict[str, A
         "masked_email": mask_email(raw_email) if raw_email else None,
         "has_contact_info": has_contact,
     }
+
+
+def slugify_vietnamese_name(name: Optional[str]) -> str:
+    """
+    Chuẩn hóa họ tên tiếng Việt thành slug chữ thường không dấu, nối bằng dấu gạch dưới (_).
+    Ví dụ:
+        'Ánh' -> 'anh'
+        'Nguyễn Thị Ánh' -> 'nguyen_thi_anh'
+        'Đỗ Mỹ Linh' -> 'do_my_linh'
+    """
+    if not name or not str(name).strip():
+        return "khach"
+
+    raw = str(name).strip().replace("đ", "d").replace("Đ", "d")
+    normalized = unicodedata.normalize("NFKD", raw)
+    without_marks = "".join(c for c in normalized if not unicodedata.combining(c))
+    text = without_marks.lower().strip()
+    # Thay thế các ký tự không phải a-z0-9 thành dấu gạch dưới
+    text = re.sub(r"[^a-z0-9]+", "_", text)
+    cleaned = text.strip("_")
+    return cleaned or "khach"
+
+
+def generate_named_session_id(name: Optional[str], phone: Optional[str]) -> str:
+    """
+    Tạo session_id chuẩn theo định dạng Phương án B: {slug_toàn_bộ_họ_tên}_{số_điện_thoại}.
+    Ví dụ:
+        'Ánh', '0123456789' -> 'anh_0123456789'
+        'Nguyễn Thị Ánh', '0123456789' -> 'nguyen_thi_anh_0123456789'
+        'Đỗ Mỹ Linh', '0987654321' -> 'do_my_linh_0987654321'
+    """
+    slug = slugify_vietnamese_name(name)
+    clean_phone = re.sub(r"\D", "", str(phone or "").strip())
+    if clean_phone.startswith("84") and len(clean_phone) >= 11:
+        clean_phone = "0" + clean_phone[2:]
+
+    if not clean_phone:
+        return slug
+
+    return f"{slug}_{clean_phone}"
+
