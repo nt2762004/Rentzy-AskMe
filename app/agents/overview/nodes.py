@@ -96,14 +96,14 @@ def retrieve_overview_knowledge_node(state: OverviewAgentState) -> Dict[str, Any
     # Nâng top_k cho câu hỏi membership hoặc câu hỏi diện rộng để bao quát toàn bộ tài liệu các gói
     is_broad_query = any(kw in msg for kw in ["toàn bộ", "tất cả", "bao nhiêu", "danh sách", "liệt kê", "dưới", "trên", "từ"])
     if sub_intent == "membership_info" or is_broad_query:
-        top_k = 20
+        top_k = 35
     else:
         top_k = 10
 
-    # Query expansion cho câu hỏi membership để bao quát cả 3 nhóm gói (Bạn Thân 2.99M-9.99M, Hợp Tác 20M-50M, Thiết Kế Riêng 15M-70M)
+    # Query expansion cho câu hỏi membership để bao quát toàn bộ các nhóm gói chính sách
     search_query = state["message"]
     if sub_intent == "membership_info":
-        search_query = f"{state['message']} các gói thành viên hội viên Bạn Thân 2.990.000 3.990.000 6.990.000 9.990.000 Hợp Tác 20.000.000 30.000.000 50.000.000 Thiết Kế Riêng bảng giá chi tiết"
+        search_query = f"{state['message']} chính sách bảng giá quyền lợi chiết khấu voucher các gói hội viên membership thành viên Bạn Thân Hợp Tác Thiết Kế Riêng chi tiết"
 
     search_req = SearchRequest(
         query=search_query,

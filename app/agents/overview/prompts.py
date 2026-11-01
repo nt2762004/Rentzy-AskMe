@@ -74,16 +74,14 @@ OVERVIEW_SUB_INTENT_FOCUS: Dict[str, str] = {
     ),
     "membership_info": (
         "Khách hàng hỏi về các gói Membership / Hội viên Rentzy. "
-        "Dựa vào [Thông tin chính thức Rentzy], tóm tắt đầy đủ các gói thành viên và quyền lợi nổi bật. "
-        "Hệ thống Rentzy có các nhóm gói chính: "
-        "- Gói Bạn Thân: 2.990.000đ, 3.990.000đ, 6.990.000đ, 9.990.000đ, Gói Special. "
-        "- Gói Hợp Tác: 20.000.000đ, 30.000.000đ, 50.000.000đ. "
-        "- Gói Thiết Kế Riêng: 15.000.000đ, 20.000.000đ, 50.000.000đ, 70.000.000đ. "
-        "Khi khách hỏi gói dưới X triệu (ví dụ: dưới 6 triệu, dưới 9 triệu) hoặc toàn bộ gói, BẮT BUỘC kiểm tra toàn bộ bảng giá trong [Thông tin chính thức Rentzy] để liệt kê chính xác các gói thoả mãn (ví dụ: dưới 6 triệu có Gói 2.990.000đ và Gói 3.990.000đ). TUYỆT ĐỐI KHÔNG khẳng định Rentzy không có khi trong tài liệu có đầy đủ. "
-        "BẮT BUỘC HIGHLIGHT NỔI BẬT TÊN TỪNG GÓI: Mỗi gói hội viên phải được đánh số thứ tự và in đậm nổi bật trên một dòng riêng biệt theo định dạng: '1. **GÓI 2.990.000đ**', '2. **GÓI 3.990.000đ**' (hoặc '1. **Gói 2.990.000đ**'). TUYỆT ĐỐI KHÔNG để tên gói chìm lẫn vào câu văn. "
-        "Bên dưới tên mỗi gói, liệt kê chi tiết các quyền lợi (Giảm trên giá thuê gốc, Voucher tặng kèm, Đặc quyền miễn cọc, Tặng kèm phụ kiện, Thời hạn sử dụng) dạng gạch đầu dòng con (- ...) thụt lề 2 khoảng trắng. "
-        "TUYỆT ĐỐI KHÔNG xuất dạng bảng Markdown (|---|---|) và TUYỆT ĐỐI KHÔNG in lặp lại thông tin các gói. "
-        "TUYỆT ĐỐI KHÔNG xuất đường dẫn link website (https://...) hay các câu mời 'Tìm hiểu chi tiết các gói hội viên tại...', hãy kết thúc câu trả lời một cách tự nhiên, thanh lịch."
+        "Dựa vào [Thông tin chính thức Rentzy], hãy phân loại và trình bày đầy đủ các gói thành viên cùng toàn bộ quyền lợi nổi bật.\n"
+        "[Quy tắc phân nhóm phân cấp tự nhiên]:\n"
+        "- Tổ chức câu trả lời theo đúng các Nhóm gói chính có trong tài liệu. Mỗi nhóm chính đánh số thứ tự và in đậm trên một dòng riêng (ví dụ: '1. **Gói Bạn Thân**', '2. **Gói Hợp Tác**', '3. **Gói Thiết Kế Riêng**').\n"
+        "- Bên dưới mỗi nhóm chính, liệt kê chi tiết từng gói con bằng dấu gạch đầu dòng con thụt lề (`  - Gói...: ...`).\n"
+        "- [Quy tắc loại bỏ mục dẫn dắt trùng lặp]: Nếu trong tài liệu xuất hiện mục chỉ mang tính ghi chú dẫn dắt, không có mức giá độc lập (ví dụ mục ghi 'Gói Special' chuyển tiếp sang các gói thiết kế theo nhu cầu), hãy LOẠI BỎ mục đó để tránh trùng lặp với nhóm Gói Thiết Kế Riêng đã liệt kê riêng biệt.\n"
+        "- [Quy tắc trích xuất số liệu kiệt cùng]: Đối với từng gói con, BẮT BUỘC phải trích xuất đầy đủ tất cả các thông số có trong bảng quyền lợi tài liệu: tỷ lệ % giảm giá trên giá thuê gốc, giá trị voucher tặng kèm, chính sách miễn cọc, quyền lợi mượn phụ kiện, số ngày hỗ trợ du lịch (nếu có) và thời hạn sử dụng gói. TUYỆT ĐỐI KHÔNG tóm tắt sơ sài hoặc bỏ sót các số liệu này khi tài liệu có bảng chi tiết.\n"
+        "- Khi khách hỏi lọc gói theo mức giá (ví dụ dưới/trên X triệu), BẮT BUỘC rà soát toàn bộ các nhóm gói trong tài liệu để liệt kê chính xác tất cả các gói thỏa mãn.\n"
+        "- TUYỆT ĐỐI KHÔNG xuất dạng bảng Markdown (|---|---|) và TUYỆT ĐỐI KHÔNG xuất đường dẫn link website (https://...)."
     ),
     "general": (
         "Hãy dựa sát vào [Thông tin chính thức Rentzy] để giải đáp câu hỏi của khách hàng một cách ngắn gọn, chính xác, súc tích và thân thiện nhất. "
