@@ -5,6 +5,8 @@ from app.schemas.chat import (
     ChatInitRequest,
     ChatInitResponse,
     ChatHistoryResponse,
+    ChatResetRequest,
+    ChatResetResponse,
 )
 from app.services.session import session_service
 from app.graph.dialogue_graph import dialogue_graph
@@ -46,21 +48,17 @@ def init_chat_session(req: ChatInitRequest):
             if existing_named and len(existing_named.messages) > 0:
                 session_id = named_session_id
                 restored = True
-                logger.info("[Session:Restore] Khôi phục thành công phiên cũ cho SĐT: %s (Session ID: %s)", mask_phone(req.phone), session_id)
+                logger.info("[Session:Restore] Khôi phục thành công phiên cũ: %s", session_id)
+            elif (
+                req.session_id
+                and req.session_id != named_session_id
+                and (req.session_id.startswith("rz_") or req.session_id.startswith("guest_"))
+            ):
+                # Chỉ migrate nếu phiên trước đó là phiên tạm vãng lai (rz_... hoặc guest_...)
+                session_service.migrate_session(req.session_id, named_session_id)
+                session_id = named_session_id
             else:
-                # Kiểm tra thêm qua index số điện thoại
-                phone_session = session_service.get_session_by_phone(req.phone)
-                if phone_session and len(phone_session.messages) > 0:
-                    session_id = named_session_id
-                    session_service.migrate_session(phone_session.session_id, named_session_id)
-                    restored = True
-                    logger.info("[Session:Restore] Khôi phục & Migrate phiên cũ cho SĐT: %s sang Session ID: %s", mask_phone(req.phone), session_id)
-                elif req.session_id and req.session_id != named_session_id:
-                    # Nếu khách vừa chat vài câu ở phiên tạm, migrate sang session định danh mới
-                    session_service.migrate_session(req.session_id, named_session_id)
-                    session_id = named_session_id
-                else:
-                    session_id = named_session_id
+                session_id = named_session_id
 
             user_profile = {
                 "name": req.name.strip(),
@@ -128,6 +126,26 @@ def get_chat_history(session_id: str):
         )
 
 
+@router.post("/reset", summary="Làm mới (xóa trắng) phiên hội thoại trong Redis", response_model=ChatResetResponse)
+def reset_chat_session(req: ChatResetRequest):
+    """
+    Xóa sạch hoàn toàn lịch sử tin nhắn của session trong Redis để bắt đầu cuộc trò chuyện mới tinh.
+    """
+    try:
+        session_service.clear_session(req.session_id)
+        return ChatResetResponse(
+            success=True,
+            session_id=req.session_id,
+            message=f"Đã làm mới phiên chat {req.session_id} thành công."
+        )
+    except Exception as e:
+        logger.error(f"Lỗi khi làm mới phiên chat {req.session_id}: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Lỗi làm mới phiên chat: {str(e)}"
+        )
+
+
 @router.post("", summary="Gửi tin nhắn hội thoại với AskMe AI (LangGraph + Gemini Flash Lite)", response_model=ChatResponse)
 def chat_with_askme(req: ChatRequest):
     """
@@ -141,8 +159,13 @@ def chat_with_askme(req: ChatRequest):
         # 1. Cập nhật profile nếu client gửi kèm
         if req.user_profile and req.user_profile.phone and req.user_profile.name:
             named_session_id = generate_named_session_id(req.user_profile.name, req.user_profile.phone)
-            if active_session_id != named_session_id:
+            if (
+                active_session_id != named_session_id
+                and (active_session_id.startswith("rz_") or active_session_id.startswith("guest_"))
+            ):
                 session_service.migrate_session(active_session_id, named_session_id)
+                active_session_id = named_session_id
+            elif active_session_id != named_session_id:
                 active_session_id = named_session_id
 
             session_service.set_user_profile(

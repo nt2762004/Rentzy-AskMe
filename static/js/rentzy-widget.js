@@ -2099,6 +2099,19 @@
     updateQuickMenuUI();
     updateStarterMenuUI();
 
+    // 0. Gửi yêu cầu xóa sạch lịch sử session hiện tại trên backend Redis
+    const oldSessionId = SESSION_ID;
+    if (oldSessionId) {
+      fetch(`${apiBaseUrl}/api/v1/chat/reset`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json"
+        },
+        body: JSON.stringify({ session_id: oldSessionId })
+      }).catch(() => {});
+    }
+
     // 1. Xóa thông tin cá nhân hiện tại để cho phép người dùng nhập lại thông tin mới
     saveUserProfile(null);
 

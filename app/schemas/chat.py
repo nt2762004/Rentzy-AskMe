@@ -110,3 +110,13 @@ class ChatHistoryResponse(BaseModel):
     user_profile: Optional[Dict[str, Any]] = None
     chat_history: List[ChatMessage] = []
 
+
+class ChatResetRequest(BaseModel):
+    session_id: str
+
+
+class ChatResetResponse(BaseModel):
+    success: bool = True
+    session_id: str
+    message: str = "Đã làm mới phiên hội thoại thành công."
+

@@ -124,11 +124,6 @@ class SessionService:
             try:
                 self._redis_client.hset(key, mapping=mapping)
                 self._redis_client.expire(key, ttl)
-
-                # Nếu có số điện thoại, lưu chỉ mục phone -> session_id để khôi phục khi cần
-                if session.user_profile and session.user_profile.get("phone"):
-                    phone_key = self._get_phone_index_key(session.user_profile["phone"])
-                    self._redis_client.set(phone_key, session.session_id, ex=ttl)
             except Exception as e:
                 logger.warning(f"Lỗi ghi Redis Hash session ({e}), ghi tạm vào memory store")
                 self._memory_store[key] = session.model_dump()
@@ -244,5 +239,16 @@ class SessionService:
 
         logger.info("[Session:Migrate] Đã di chuyển thành công session từ %s sang %s", old_session_id, new_session_id)
         return new_session
+
+    def clear_session(self, session_id: str) -> None:
+        """Xóa sạch hoàn toàn session trong Redis và Memory store (Reset cuộc trò chuyện)."""
+        key = self._get_redis_key(session_id)
+        if self._redis_client:
+            try:
+                self._redis_client.delete(key)
+                logger.info("[Session:Clear] Đã xóa hoàn toàn session %s khỏi Redis", session_id)
+            except Exception as e:
+                logger.warning(f"Lỗi khi xóa session {session_id} trong Redis: {e}")
+        self._memory_store.pop(key, None)
 
 session_service = SessionService()
