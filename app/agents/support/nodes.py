@@ -37,7 +37,7 @@ def analyze_support_query_node(state: SupportAgentState) -> Dict[str, Any]:
         sub_intent = "order_support"
     elif any(kw in msg for kw in ["khiếu nại", "rách", "hư hỏng", "lỗi đồ", "sự cố", "đổi gấp"]):
         sub_intent = "complaint"
-    elif any(kw in msg for kw in ["gặp nhân viên", "tư vấn viên", "người thật", "chuyên viên", "chat trực tiếp", "nói chuyện với người"]):
+    elif any(kw in msg for kw in ["gặp nhân viên", "tư vấn viên", "người thật", "chuyên viên", "chat trực tiếp", "nói chuyện với người", "sale", "chat với sale", "tư vấn sale"]):
         sub_intent = "human_agent"
     elif any(kw in msg for kw in ["hotline", "số điện thoại", "sđt", "gọi điện", "liên hệ hotline"]):
         sub_intent = "hotline_call"
@@ -104,6 +104,7 @@ def generate_support_response_node(state: SupportAgentState) -> Dict[str, Any]:
         message=state["message"],
         sub_intent=state.get("sub_intent", "general"),
         is_first_turn=is_first_turn,
+        chat_history=state.get("chat_history"),
     )
 
     logger.info("  └── [SupportAgent:LLM] Generating response via Gemini (model pool: %s)...", llm_service.get_model_pool())

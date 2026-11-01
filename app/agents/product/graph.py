@@ -1,0 +1,80 @@
+"""
+StateGraph definition and execution entry point for Product Agent.
+"""
+
+import logging
+from typing import Any, Dict
+from langgraph.graph import StateGraph, END
+
+from app.agents.product.state import ProductAgentState
+from app.agents.product.nodes import (
+    analyze_product_query_node,
+    retrieve_product_knowledge_node,
+    generate_product_response_node,
+)
+
+logger = logging.getLogger(__name__)
+
+
+def build_product_graph():
+    """
+    Xây dựng Sub-Graph cho Product Agent:
+    analyze_query -> retrieve_knowledge -> generate_response -> END
+    """
+    workflow = StateGraph(ProductAgentState)
+
+    workflow.add_node("analyze_query", analyze_product_query_node)
+    workflow.add_node("retrieve_knowledge", retrieve_product_knowledge_node)
+    workflow.add_node("generate_response", generate_product_response_node)
+
+    workflow.set_entry_point("analyze_query")
+    workflow.add_edge("analyze_query", "retrieve_knowledge")
+    workflow.add_edge("retrieve_knowledge", "generate_response")
+    workflow.add_edge("generate_response", END)
+
+    return workflow.compile()
+
+
+product_graph = build_product_graph()
+
+
+def run(state: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Entry point thực thi Product Agent từ Main Dialogue Graph (Supervisor).
+    """
+    logger.info("  ┌── [ProductAgent:Start] Nhận việc từ Supervisor: '%s'", state.get("message"))
+
+    sub_state: ProductAgentState = {
+        "session_id": state["session_id"],
+        "message": state["message"],
+        "chat_history": state.get("chat_history", []),
+        "sub_intent": "",
+        "retrieved_chunks": [],
+        "sources": [],
+        "products": state.get("products"),
+        "reply_message": "",
+        "suggest_sales": False,
+        "suggested_options": state.get("suggested_options"),
+        "need_clarification": state.get("need_clarification", False),
+        "handled_by": "product_agent",
+        "image_bytes": state.get("image_bytes"),
+        "image_mime_type": state.get("image_mime_type"),
+        "focused_product": state.get("focused_product"),
+        "is_first_turn": state.get("is_first_turn", True),
+    }
+
+    result = product_graph.invoke(sub_state)
+
+    logger.info("  └── [ProductAgent:Exit] Hoàn tất -> Trả kết quả về Supervisor")
+
+    return {
+        "reply_message": result.get("reply_message", ""),
+        "sources": result.get("sources", []),
+        "products": result.get("products"),
+        "fallback_count": 0,
+        "suggest_sales": False,
+        "suggested_options": result.get("suggested_options"),
+        "need_clarification": result.get("need_clarification", False),
+        "handled_by": "product_agent",
+        "focused_product": result.get("focused_product"),
+    }

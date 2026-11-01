@@ -1,0 +1,573 @@
+"""
+Execution nodes for Product Agent sub-graph.
+"""
+
+import logging
+import re
+import warnings
+warnings.filterwarnings("ignore")
+
+from typing import Any, Dict, List
+from google import genai
+from google.genai import types
+
+from app.core.config import settings
+from app.core.greetings import strip_opening_greeting
+from app.schemas.knowledge import SearchRequest, SearchFilter
+from app.services.search import search_service
+from app.services.llm import llm_service
+from app.agents.product.state import ProductAgentState
+from app.agents.product.tools import (
+    search_rentzy_catalog,
+    get_last_tool_products,
+    clear_last_tool_products,
+)
+from app.agents.product.prompts import (
+    PRODUCT_FALLBACK_REPLY,
+    build_product_prompt,
+    build_product_image_stylist_prompt,
+)
+from app.services.embedder import embedding_service
+from app.services.product_search import visual_product_search_service
+from app.agents.product.constraints import parse_user_constraints
+from app.agents.product.vision import product_vision_analyzer
+
+logger = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# Helper: Kiểm tra tiêu chí tìm kiếm cụ thể (Concrete Criteria)
+# ---------------------------------------------------------------------------
+def has_concrete_criteria(message: str) -> bool:
+    """
+    Kiểm tra xem câu hỏi của người dùng đã có tiêu chí tìm kiếm cụ thể chưa.
+    Tiêu chí cụ thể bao gồm ít nhất một trong các yếu tố:
+    - Loại sự kiện cụ thể: tiệc cưới, đám cưới, công ty, gala, dạ hội, prom, sinh nhật, chụp ảnh, kỷ niệm, du lịch, công sở...
+    - Kiểu dáng / danh mục cụ thể: áo dài, đầm dạ hội, váy cưới, đuôi cá, váy ngắn, xòe, maxi, corset, vest, blazer, cúp ngực, bodycon...
+    - Màu sắc cụ thể: trắng, kem, đen, đỏ, hồng, xanh, vàng, tím, cam, be, pastel, ánh kim...
+    - Size cụ thể: size s, size m, size l, size xl, freesize...
+    - Ngân sách / giá: dưới 500k, 300k - 500k, triệu, k...
+    - Tên sản phẩm cụ thể: ruffled, angelica, velvet, josep...
+    """
+    msg = message.lower().strip()
+
+    concrete_occasions = [
+        "tiệc cưới", "đám cưới", "công ty", "gala", "dạ hội", "prom",
+        "sinh nhật", "kỷ niệm", "ngoại cảnh", "chụp ảnh", "bưng quả",
+        "phù dâu", "du lịch", "công sở", "đi làm", "hẹn hò"
+    ]
+    concrete_categories = [
+        "áo dài", "đầm dạ hội", "váy cưới", "đuôi cá", "váy ngắn",
+        "váy xòe", "váy suông", "maxi", "chân váy", "set đồ",
+        "corset", "vest", "blazer", "cúp ngực", "trễ vai", "xẻ tà", "bodycon"
+    ]
+    concrete_colors = [
+        "trắng", "đen", "đỏ", "hồng", "xanh", "vàng", "tím",
+        "cam", "be", "kem", "nude", "pastel", "ánh kim"
+    ]
+    concrete_sizes = [
+        "size xs", "size s", "size m", "size l", "size xl", "size xxl",
+        "size 2xl", "freesize", "free size"
+    ]
+    concrete_prices = [
+        "dưới", "triệu", "ngàn", "nghìn", "k", "tr", "đ"
+    ]
+    specific_names = [
+        "ruffled", "angelica", "velvet", "josep", "seraphina", "aurora", "celeste"
+    ]
+
+    has_size = any(s in msg for s in concrete_sizes) or bool(re.search(r"\bsize\s*[:=\s]*[a-z0-9]+", msg))
+    has_price = any(p in msg for p in concrete_prices) and bool(re.search(r"\d+\s*(k|tr|triệu|đ|ngàn)", msg) or "dưới" in msg)
+    has_occasion = any(o in msg for o in concrete_occasions)
+    has_category = any(c in msg for c in concrete_categories)
+    has_color = any(c in msg for c in concrete_colors)
+    has_name = any(n in msg for n in specific_names)
+
+    return any([has_occasion, has_category, has_color, has_size, has_price, has_name])
+
+
+# ---------------------------------------------------------------------------
+# Helper: Kiểm tra câu hỏi tiếp nối / tham chiếu ngữ cảnh (Contextual Follow-up)
+# ---------------------------------------------------------------------------
+def is_contextual_followup(
+    message: str,
+    chat_history: Any = None,
+    focused_product: Any = None,
+) -> bool:
+    """
+    Kiểm tra xem câu hỏi của người dùng có phải là câu hỏi tiếp nối / tham chiếu
+    đến bức ảnh vừa tra cứu hoặc trang phục vừa được trao đổi trong phiên hay không.
+    """
+    msg = message.lower().strip()
+
+    reference_patterns = [
+        "vừa mới", "vừa tra", "vừa gửi", "vừa rồi", "lúc nãy", "hồi nãy", "nãy",
+        "ảnh nãy", "ảnh đó", "ảnh gì", "tra ảnh", "ảnh vừa", "bức ảnh", "tấm ảnh", "hình nãy",
+        "mẫu này", "mẫu đó", "mẫu vừa", "váy này", "váy đó", "váy vừa",
+        "đầm này", "đầm đó", "đầm vừa", "chiếc này", "chiếc đó", "cái này", "cái đó",
+        "hãng nào", "thương hiệu gì", "của ai", "tên gì", "mẫu gì",
+        "vừa hỏi", "vừa nhắn", "vừa nói", "vừa tìm", "hỏi gì", "nhắn gì", "nói gì",
+        "trước đó", "trước nữa", "trước đó nữa", "bộ trước", "váy trước", "ảnh trước",
+        "chiếc trước", "mẫu trước", "câu trước", "lần trước", "đầu tiên", "bộ nào", "váy nào",
+        "đầm nào", "chiếc nào", "mẫu nào", "vừa hỏi về", "hỏi về bộ", "hỏi về váy", "bộ kia", "váy kia"
+    ]
+    has_ref_keyword = any(kw in msg for kw in reference_patterns)
+
+    has_image_in_history = False
+    if chat_history:
+        for m in chat_history:
+            content = m.get("content", "").lower()
+            if any(marker in content for marker in [
+                "nhận diện trang phục", "thương hiệu:", "mẫu thiết kế",
+                "[đã gửi một hình ảnh trang phục]", "google lens", "đặc trưng:", "váy", "đầm"
+            ]):
+                has_image_in_history = True
+                break
+
+    has_focused = bool(focused_product)
+
+    if has_ref_keyword and (has_image_in_history or has_focused or (chat_history and len(chat_history) > 1)):
+        return True
+
+    if any(q in msg for q in [
+        "tra ảnh gì", "vừa gửi gì", "ảnh gì vậy", "vừa tìm gì", "mẫu gì thế", "vừa hỏi gì",
+        "tôi vừa hỏi gì", "vừa nhắn gì", "vừa nói gì", "vừa hỏi về", "bộ nào", "váy nào"
+    ]):
+        return True
+
+    return False
+
+
+# ---------------------------------------------------------------------------
+# Node 1: Analyze Query — nhận diện sub-intent & phân loại giai đoạn làm rõ (Clarification)
+# ---------------------------------------------------------------------------
+def analyze_product_query_node(state: ProductAgentState) -> Dict[str, Any]:
+    """
+    Rule-based sub-intent detection và phân loại giai đoạn:
+    - Giai đoạn làm rõ (Clarification): Chọn tiêu chí lọc, câu hỏi chung chung, mới xác định nhu cầu -> need_clarification=True, products=[]
+    - Giai đoạn tìm kiếm cụ thể: Khách đã nêu đủ tiêu chí (tiệc cưới, gala, màu, size, dáng) -> need_clarification=False, thực hiện vector search.
+    - Giai đoạn gửi ảnh: Khách gửi kèm ảnh -> sub_intent="image_consultation", chuyển sang Gemini Vision đàm thoại tự nhiên.
+    """
+    if state.get("image_bytes"):
+        logger.info("  └── [ProductAgent:SubIntent] Nhận thấy ảnh đính kèm -> sub_intent='image_consultation'")
+        return {
+            "sub_intent": "image_consultation",
+            "need_clarification": False,
+            "suggested_options": None,
+        }
+
+    msg = state["message"].lower().strip()
+
+    # 1. Kiểm tra câu hỏi tiếp nối ngữ cảnh / tham chiếu ảnh hoặc sản phẩm vừa trao đổi
+    chat_hist = state.get("chat_history") or []
+    focused_prod = state.get("focused_product")
+    if is_contextual_followup(msg, chat_history=chat_hist, focused_product=focused_prod):
+        if any(kw in msg for kw in [
+            "ảnh", "hình", "vừa tra", "tra gì", "gửi gì", "hỏi gì", "nhắn gì", "nói gì",
+            "vừa hỏi", "vừa tìm", "bộ nào", "váy nào", "đầm nào", "chiếc nào", "mẫu nào",
+            "trước đó", "trước nữa", "trước", "vừa rồi", "lúc nãy", "nãy", "hãng nào",
+            "thương hiệu", "tên gì", "mẫu gì", "bộ trước", "váy trước", "ảnh trước", "lần trước", "đầu tiên"
+        ]):
+            sub_intent = "image_inquiry"
+        elif any(kw in msg for kw in ["giá", "nhiêu tiền", "chi phí", "bao nhiêu"]):
+            sub_intent = "product_price"
+        else:
+            has_image_in_history = any("nhận diện trang phục" in m.get("content", "").lower() for m in chat_hist)
+            sub_intent = "image_inquiry" if has_image_in_history else "product_search"
+
+        logger.info(
+            "  └── [ProductAgent:SubIntent] Contextual Follow-up detected -> sub_intent='%s', need_clarification=False (message='%s')",
+            sub_intent,
+            state["message"],
+        )
+        return {
+            "sub_intent": sub_intent,
+            "need_clarification": False,
+            "suggested_options": None,
+        }
+
+    sub_intent = "general"
+
+    if any(kw in msg for kw in ["nên thuê hay mua", "thuê hay thanh lý", "dùng 1 lần thì nên", "tư vấn thuê hay mua"]):
+        sub_intent = "rent_vs_liquidation"
+    elif any(kw in msg for kw in ["thanh lý", "tly", "thanh ly", "đồ cũ", "pass đồ", "mua thanh lý"]):
+        sub_intent = "liquidation_items"
+    elif any(kw in msg for kw in ["giá bao nhiêu", "nhiêu tiền", "giá thuê cái này", "báo giá váy", "chi phí thuê"]):
+        sub_intent = "product_price"
+    elif any(kw in msg for kw in ["tìm", "có mẫu", "mẫu nào", "váy", "đầm", "áo dài", "đi tiệc", "dạ hội", "size", "màu", "tiệc", "cưới", "triệu", "dưới"]) or has_concrete_criteria(msg):
+        sub_intent = "product_search"
+
+    need_clarification = False
+    suggested_options = None
+
+    if any(k in msg for k in [
+        "tìm theo loại sự kiện", "theo loại sự kiện", "theo sự kiện", "chọn sự kiện",
+        "phù hợp cho sự kiện", "cho sự kiện", "đi sự kiện", "tìm trang phục cho sự kiện",
+        "trang phục phù hợp cho sự kiện"
+    ]):
+        need_clarification = True
+        suggested_options = ["Tiệc cưới", "Sự kiện công ty", "Dạ hội / Gala", "Chụp ảnh"]
+    elif any(k in msg for k in ["tìm theo phong cách", "theo phong cách", "chọn phong cách"]):
+        need_clarification = True
+        suggested_options = ["Sang trọng / Quyến rũ", "Thanh lịch / Nhẹ nhàng", "Trẻ trung / Năng động", "Cổ điển / Vintage"]
+    elif any(k in msg for k in ["tìm theo màu sắc", "theo màu sắc", "chọn màu", "theo màu"]):
+        need_clarification = True
+        suggested_options = ["Màu trắng / Kem", "Màu hồng pastel", "Màu đỏ nổi bật", "Màu đen sang trọng"]
+    elif any(k in msg for k in ["tìm theo ngân sách", "theo ngân sách", "theo giá"]):
+        need_clarification = True
+        suggested_options = ["Dưới 300k", "300k - 500k", "500k - 800k", "Trên 800k"]
+    elif sub_intent in ["product_search", "general"] and not has_concrete_criteria(msg):
+        need_clarification = True
+        if any(k in msg for k in ["sự kiện", "đi tiệc", "dịp"]):
+            suggested_options = ["Tiệc cưới", "Sự kiện công ty", "Dạ hội / Gala", "Chụp ảnh"]
+        else:
+            suggested_options = [
+                "👗 Đầm dạ hội sang trọng",
+                "✨ Đầm maxi / Dáng dài",
+                "💃 Đầm ngắn trẻ trung",
+                "💎 Set đồ & Áo vest thiết kế",
+                "🌸 Áo dài thiết kế",
+                "💰 Giá thuê dưới 300k",
+            ]
+    elif state.get("need_clarification") and not has_concrete_criteria(msg):
+        need_clarification = True
+        suggested_options = [
+            "👗 Đầm dạ hội sang trọng",
+            "✨ Đầm maxi / Dáng dài",
+            "💃 Đầm ngắn trẻ trung",
+            "💎 Set đồ & Áo vest thiết kế",
+            "🌸 Áo dài thiết kế",
+            "💰 Giá thuê dưới 300k",
+        ]
+
+    logger.info(
+        "  └── [ProductAgent:SubIntent] Sub-intent: '%s', need_clarification=%s (message='%s')",
+        sub_intent,
+        need_clarification,
+        state["message"],
+    )
+    return {
+        "sub_intent": sub_intent,
+        "need_clarification": need_clarification,
+        "suggested_options": suggested_options,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Node 2: Retrieve Knowledge — Qdrant search theo topic sản phẩm & thanh lý
+# ---------------------------------------------------------------------------
+SUB_INTENT_TO_TOPIC = {
+    "product_search":      "product_search",
+    "product_price":       "product_price",
+    "rent_vs_liquidation": "rent_or_liquidation",
+    "liquidation_items":   "liquidation",
+    "general":             "product_search",
+}
+
+
+def retrieve_product_knowledge_node(state: ProductAgentState) -> Dict[str, Any]:
+    """
+    Truy xuất knowledge từ Qdrant với filter topic phù hợp.
+    Nếu need_clarification == True: TUYỆT ĐỐI KHÔNG tìm kiếm sản phẩm (products = [])
+    và không gọi Qdrant knowledge để tiết kiệm quota embedding.
+    Chỉ khi khách nêu rõ chủ đề cụ thể (tiệc cưới, size, màu, kiểu dáng) mới truy vấn vector kho đầm.
+    """
+    sub_intent = state.get("sub_intent", "general")
+    if sub_intent in ["image_consultation", "image_inquiry"]:
+        logger.info("  └── [ProductAgent:Knowledge] Xử lý đàm thoại / hỏi lại về ảnh -> Bỏ qua truy vấn Qdrant cũ (products=[])")
+        return {
+            "retrieved_chunks": [],
+            "sources": [],
+            "products": [],
+        }
+
+    need_clarification = state.get("need_clarification", False)
+    if need_clarification:
+        logger.info("  └── [ProductAgent:Knowledge] Giai đoạn làm rõ nhu cầu -> Bỏ qua truy vấn sản phẩm (products=[])")
+        return {
+            "retrieved_chunks": [],
+            "sources": [],
+            "products": [],
+        }
+
+    topic = SUB_INTENT_TO_TOPIC.get(sub_intent, "product_search")
+
+    search_req = SearchRequest(
+        query=state["message"],
+        top_k=3,
+        filter=SearchFilter(status="active", topic=topic),
+    )
+    search_res = search_service.search_knowledge(search_req)
+
+    if search_res.total_results == 0:
+        logger.warning("  └── [ProductAgent:Knowledge] Khong tim thay topic=%s, fallback free search.", topic)
+        search_req.filter.topic = None
+        search_res = search_service.search_knowledge(search_req)
+
+    chunks: List[str] = []
+    sources: List[Dict[str, Any]] = []
+
+    for item in search_res.results:
+        chunks.append(f"- {item.content}")
+        sources.append({
+            "chunk_id": item.chunk_id,
+            "document_id": item.metadata.document_id,
+            "record_id": item.metadata.record_id,
+            "score": item.score,
+            "source_url": item.metadata.source_url,
+        })
+
+    products: List[Dict[str, Any]] = []
+    if settings.ENABLE_PRODUCT_RECOMMENDATIONS and not need_clarification and sub_intent in ["product_search", "product_price"]:
+        try:
+            constraints = parse_user_constraints(state["message"])
+            query_text = state["message"]
+            clean_msg = state["message"].strip().lower()
+
+            if clean_msg in ["tiệc cưới", "đám cưới"]:
+                query_text = "đầm đi tiệc cưới sang trọng thanh lịch"
+            elif clean_msg in ["sự kiện công ty", "công ty"]:
+                query_text = "trang phục sự kiện công ty lịch sự thanh lịch"
+            elif clean_msg in ["dạ hội / gala", "dạ hội", "gala"]:
+                query_text = "đầm dạ hội gala quyến rũ sang trọng"
+            elif clean_msg in ["chụp ảnh", "chụp ảnh ngoại cảnh"]:
+                query_text = "váy đầm chụp ảnh ngoại cảnh nổi bật tôn dáng"
+            elif any(b in clean_msg for b in ["300k", "500k", "800k", "dưới", "triệu"]) and not any(w in clean_msg for w in ["đầm", "váy", "áo", "quần", "set"]):
+                query_text = "đầm váy dự tiệc sang trọng thanh lịch"
+
+            query_vec = embedding_service.generate_embedding(query_text)
+            products = visual_product_search_service.search_by_vector(
+                query_vector=query_vec,
+                top_k=3,
+                min_price=constraints.get("min_price"),
+                max_price=constraints.get("max_price"),
+                size=constraints.get("size"),
+                category=constraints.get("category"),
+                color=constraints.get("color"),
+            )
+            logger.info("  └── [ProductAgent:CatalogDB] Tìm thấy %d sản phẩm tương đồng từ Qdrant cho query='%s'", len(products), query_text)
+        except Exception as exc:
+            logger.warning("  └── [ProductAgent:CatalogDB] Lỗi tìm sản phẩm vector: %s", exc)
+    else:
+        if not settings.ENABLE_PRODUCT_RECOMMENDATIONS:
+            logger.info("  └── [ProductAgent:Knowledge] Tính năng recommend sản phẩm đang tạm tắt (products=[])")
+
+    logger.info(
+        "  └── [ProductAgent:Knowledge] Qdrant: %d chunks, %d products (need_clarification=%s)",
+        len(chunks),
+        len(products),
+        need_clarification,
+    )
+    return {
+        "retrieved_chunks": chunks,
+        "sources": sources,
+        "products": products,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Node 3: Generate Response — Gemini với prompt chuyên biệt Stylist & Product
+# ---------------------------------------------------------------------------
+def generate_product_response_node(state: ProductAgentState) -> Dict[str, Any]:
+    """
+    Sinh câu trả lời bằng Gemini với prompt chuyên biệt của Product Agent.
+    Nếu có ảnh: Kích hoạt Google Lens Fashion Mode (Nhận diện thiết kế, thương hiệu & tra cứu bài viết liên quan).
+    Nếu need_clarification == True: Hỏi làm rõ nhu cầu theo đúng chủ đề, KHÔNG kèm sản phẩm và KHÔNG đưa Showroom/Hotline.
+    """
+    if state.get("image_bytes"):
+        clean_bytes = state["image_bytes"]
+        user_msg = state.get("message") or ""
+
+        logger.info(
+            "  └── [ProductAgent:Vision] Khởi chạy Google Lens Fashion Mode (Size: %d KB)...",
+            len(clean_bytes) // 1024,
+        )
+
+        try:
+            vision_result = product_vision_analyzer.analyze_image(
+                image_bytes=clean_bytes,
+                user_message=user_msg,
+            )
+            reply = vision_result.get("reply_message") or PRODUCT_FALLBACK_REPLY
+            analysis = vision_result.get("analysis", {})
+            focused_prod = {
+                "name": analysis.get("model_name") or "Trang phục dạ hội",
+                "brand": analysis.get("brand_or_designer") or "Thiết kế may đo",
+                "category": analysis.get("category") or "Đầm dạ hội",
+                "features": analysis.get("silhouette") or analysis.get("material", ""),
+            }
+        except Exception as exc:
+            logger.error("  └── [ProductAgent:Vision:Error] Lỗi phân tích ảnh Google Lens: %s", exc)
+            reply = (
+                "Dạ Rentzy đã nhận được bức ảnh từ Nàng nhưng tạm thời kết nối thị giác đang bận. "
+                "Nàng có thể gửi lại hoặc nhắn tin miêu tả thêm kiểu dáng để Rentzy tư vấn chi tiết nhé!"
+            )
+            focused_prod = None
+
+        return {
+            "reply_message": reply,
+            "sources": [],
+            "products": [],
+            "suggest_sales": False,
+            "suggested_options": None,
+            "need_clarification": False,
+            "handled_by": "product_agent",
+            "focused_product": focused_prod,
+        }
+
+    need_clarification = state.get("need_clarification", False)
+    msg = state["message"].lower().strip()
+
+    ask_contact = any(k in msg for k in [
+        "showroom ở đâu", "địa chỉ ở đâu", "cho xin địa chỉ", "địa chỉ showroom",
+        "hotline", "số điện thoại", "gặp nhân viên", "tư vấn viên", "gặp tư vấn"
+    ])
+
+    if need_clarification:
+        suggested_options = state.get("suggested_options")
+        if any(k in msg for k in [
+            "tìm theo loại sự kiện", "theo loại sự kiện", "theo sự kiện", "chọn sự kiện",
+            "phù hợp cho sự kiện", "cho sự kiện", "đi sự kiện", "tìm trang phục cho sự kiện",
+            "trang phục phù hợp cho sự kiện", "sự kiện"
+        ]):
+            reply = (
+                "Chào Nàng! Rentzy có rất nhiều mẫu thiết kế được may riêng cho từng dịp sự kiện khác nhau.\n\n"
+                "Nàng dự định tham dự sự kiện nào dưới đây để Rentzy gợi ý các mẫu đầm chuẩn gu và tôn dáng nhất nhé:"
+            )
+            suggested_options = ["Tiệc cưới", "Sự kiện công ty", "Dạ hội / Gala", "Chụp ảnh"]
+        elif any(k in msg for k in ["tìm theo phong cách", "theo phong cách"]):
+            reply = (
+                "Dạ Nàng! Nàng muốn hướng tới phong cách thời trang nào để Rentzy tư vấn đúng gu nhất cho Nàng nhé:"
+            )
+            suggested_options = ["Sang trọng / Quyến rũ", "Thanh lịch / Nhẹ nhàng", "Trẻ trung / Năng động", "Cổ điển / Vintage"]
+        elif any(k in msg for k in ["tìm theo màu sắc", "theo màu sắc", "chọn màu"]):
+            reply = (
+                "Dạ Nàng! Nàng đang ưu tiên trang phục màu sắc nào nhất cho buổi tiệc ạ:"
+            )
+            suggested_options = ["Màu trắng / Kem", "Màu hồng pastel", "Màu đỏ nổi bật", "Màu đen sang trọng"]
+        elif any(k in msg for k in ["tìm theo ngân sách", "theo ngân sách", "theo giá"]):
+            reply = (
+                "Dạ Nàng! Nàng dự kiến ngân sách thuê trong khoảng nào để Rentzy lọc mẫu phù hợp nhất ạ:"
+            )
+            suggested_options = ["Dưới 300k", "300k - 500k", "500k - 800k", "Trên 800k"]
+        else:
+            reply = (
+                "Chào Nàng! Nàng có thể mô tả trang phục cần tìm (như màu sắc, kiểu dáng, ngân sách hoặc dịp tiệc) hoặc chọn nhanh các danh mục đặc trưng của Rentzy dưới đây nhé:"
+            )
+            suggested_options = [
+                "👗 Đầm dạ hội sang trọng",
+                "✨ Đầm maxi / Dáng dài",
+                "💃 Đầm ngắn trẻ trung",
+                "💎 Set đồ & Áo vest thiết kế",
+                "🌸 Áo dài thiết kế",
+                "💰 Giá thuê dưới 300k",
+            ]
+
+        logger.info("  └── [ProductAgent:Clarify] Giai đoạn làm rõ nhu cầu -> Hỏi theo chủ đề (Zero product cards, Zero showroom/hotline)")
+        return {
+            "reply_message": reply,
+            "sources": [],
+            "products": [],
+            "suggest_sales": False,
+            "suggested_options": suggested_options,
+            "need_clarification": True,
+            "handled_by": "product_agent",
+        }
+
+    products = state.get("products") or []
+    chunks = list(state.get("retrieved_chunks") or [])
+
+    if products:
+        chunks.append("\nDanh sách mẫu trang phục thực tế đang sẵn sàng cho thuê tại Rentzy:")
+        for p in products:
+            price_str = f"{p['rental_price']:,}đ".replace(",", ".")
+            sizes_str = ", ".join(p.get("available_sizes") or []) or "Freesize"
+            chunks.append(f"- {p['name']} (Giá thuê: {price_str} / gói 3 ngày | Size: {sizes_str})")
+
+    context_str = (
+        "\n".join(chunks)
+        if chunks
+        else "Rentzy sở hữu bộ sưu tập đa dạng các mẫu đầm dạ hội, váy tiệc thiết kế và trang phục cưới cao cấp."
+    )
+
+    is_first_turn = state.get("is_first_turn", True)
+    sub_intent = state.get("sub_intent", "general")
+    prompt = build_product_prompt(
+        context_str=context_str,
+        message=state["message"],
+        sub_intent=sub_intent,
+        chat_history=state.get("chat_history"),
+        focused_product=state.get("focused_product"),
+        is_first_turn=is_first_turn,
+    )
+
+    clear_last_tool_products()
+
+    # Chỉ gọi Gemini Tool-Calling khi ENABLE_PRODUCT_RECOMMENDATIONS=True và đang trong luồng tìm kiếm cụ thể
+    if settings.ENABLE_PRODUCT_RECOMMENDATIONS and sub_intent in ["product_search", "product_price"]:
+        logger.info(
+            "  └── [ProductAgent:LLM] Generating response via Gemini Tool-Calling (model pool: %s, tool=search_rentzy_catalog)...",
+            llm_service.get_model_pool(),
+        )
+        try:
+            reply = llm_service.send_chat_message(
+                prompt=prompt,
+                tools=[search_rentzy_catalog],
+                temperature=0.2,
+            ) or PRODUCT_FALLBACK_REPLY
+        except Exception as exc:
+            logger.error("  └── [ProductAgent:LLM] Loi Gemini tool-calling: %s", exc)
+            try:
+                res = llm_service.generate_content(contents=prompt)
+                reply = res.text.strip()
+            except Exception:
+                reply = PRODUCT_FALLBACK_REPLY
+
+        tool_products = get_last_tool_products()
+        if tool_products:
+            products = tool_products
+    else:
+        logger.info(
+            "  └── [ProductAgent:LLM] Generating response via Gemini Direct (model pool: %s, zero tool-calling)...",
+            llm_service.get_model_pool(),
+        )
+        try:
+            res = llm_service.generate_content(contents=prompt)
+            reply = res.text.strip() if res and res.text else PRODUCT_FALLBACK_REPLY
+        except Exception as exc:
+            logger.error("  └── [ProductAgent:LLM] Loi Gemini direct: %s", exc)
+            reply = PRODUCT_FALLBACK_REPLY
+        products = []
+
+    if not is_first_turn:
+        reply = strip_opening_greeting(reply)
+
+    if not ask_contact:
+        for unwanted in [
+            "51 đường số 41", "phường khánh hội", "0798969040", "showroom", "hotline"
+        ]:
+            if unwanted in reply.lower():
+                lines = reply.split("\n")
+                filtered_lines = [
+                    l for l in lines
+                    if not any(u in l.lower() for u in ["51 đường số 41", "phường khánh hội", "0798969040"])
+                ]
+                reply = "\n".join(filtered_lines).strip()
+
+    logger.info(
+        "  └── [ProductAgent:Done] Response ready (%d chars, sub_intent='%s', products=%d)",
+        len(reply),
+        state.get("sub_intent", "general"),
+        len(products),
+    )
+
+    return {
+        "reply_message": reply,
+        "sources": state.get("sources", []),
+        "products": products,
+        "suggest_sales": False,
+        "suggested_options": None,
+        "need_clarification": False,
+        "handled_by": "product_agent",
+        "focused_product": state.get("focused_product"),
+    }

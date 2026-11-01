@@ -1,0 +1,25 @@
+"""
+State schema for Product Agent (Multi-Agent Architecture).
+"""
+
+from typing import Any, Dict, List, Optional
+from typing_extensions import TypedDict
+
+
+class ProductAgentState(TypedDict):
+    session_id: str
+    message: str
+    chat_history: List[Dict[str, str]]
+    sub_intent: str
+    retrieved_chunks: List[str]
+    sources: List[Dict[str, Any]]
+    products: Optional[List[Dict[str, Any]]]
+    reply_message: str
+    suggest_sales: bool
+    suggested_options: Optional[List[str]]
+    need_clarification: bool
+    handled_by: Optional[str]
+    image_bytes: Optional[bytes]
+    image_mime_type: Optional[str]
+    focused_product: Optional[Dict[str, Any]]
+    is_first_turn: Optional[bool]

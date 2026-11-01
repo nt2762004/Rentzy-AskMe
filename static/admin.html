@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="vi">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#f7f8fa" />
+  <title>Rentzy | Knowledge Base Admin</title>
+  <meta name="description" content="Quản lý tri thức, tài liệu và kiểm thử truy xuất RAG của Rentzy." />
+  <link rel="stylesheet" href="/static/css/admin.css?v=3.0" />
+</head>
+
+<body>
+  <header class="admin-header">
+    <div class="header-container">
+      <a href="/" class="brand-logo" aria-label="Rentzy trang chủ">RENTZY<span>.</span></a>
+      <div class="header-title">
+        <span class="eyebrow">AI PLATFORM</span>
+        <span class="header-page-title">Knowledge Base</span>
+      </div>
+      <div class="header-meta">
+        <div class="cloud-pill" id="qdrantPill" title="Tên collection vector đang sử dụng">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span><strong id="qdrantColName">rentzy_knowledge</strong><small>Vector collection</small></span>
+        </div>
+        <a href="/" class="btn-nav btn-nav-secondary">← Cửa hàng</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="admin-main">
+    <section class="page-intro">
+      <div>
+        <div class="eyebrow">KNOWLEDGE OPERATIONS</div>
+        <h1>Quản lý kho tri thức</h1>
+        <p>Quản lý tài liệu nguồn, kiểm tra chất lượng truy xuất và giữ dữ liệu AI luôn cập nhật.</p>
+      </div>
+      <button type="button" class="btn-refresh intro-refresh" id="btnRefreshDocs"><span aria-hidden="true">↻</span> Làm
+        mới dữ liệu</button>
+    </section>
+
+    <section class="stats-grid" aria-label="Tổng quan kho tri thức">
+      <article class="stat-card">
+        <div class="stat-top"><span class="stat-label">Tổng tài liệu</span><span
+            class="stat-symbol symbol-violet">▤</span></div>
+        <div class="stat-value" id="statTotalDocs">--</div>
+        <div class="stat-sub">Tài liệu trong kho dữ liệu</div>
+      </article>
+      <article class="stat-card">
+        <div class="stat-top"><span class="stat-label">Đang hoạt động</span><span
+            class="stat-symbol symbol-green">✓</span></div>
+        <div class="stat-value" id="statActiveDocs">--</div>
+        <div class="stat-sub">Được phép dùng khi truy xuất</div>
+      </article>
+      <article class="stat-card">
+        <div class="stat-top"><span class="stat-label">Tổng phân đoạn</span><span
+            class="stat-symbol symbol-blue">▦</span></div>
+        <div class="stat-value" id="statTotalChunks">--</div>
+        <div class="stat-sub">Chunks sau khi chia nội dung</div>
+      </article>
+      <article class="stat-card">
+        <div class="stat-top"><span class="stat-label">Vector đã lưu</span><span
+            class="stat-symbol symbol-amber">⌁</span></div>
+        <div class="stat-value" id="statQdrantVectors">--</div>
+        <div class="stat-sub" id="statQdrantSub">Số vector trong Qdrant Cloud</div>
+      </article>
+    </section>
+
+    <section class="workspace-grid">
+      <article class="panel-card upload-panel">
+        <div class="panel-heading">
+          <div class="section-icon icon-coral">↑</div>
+          <div>
+            <h2>Nạp tài liệu</h2>
+            <p>Thêm tài liệu Word vào Knowledge Base</p>
+          </div>
+        </div>
+        <form id="uploadDocxForm">
+          <div class="dropzone-box" id="dropzoneBox" tabindex="0" role="button"
+            aria-label="Chọn một hoặc nhiều file Word để tải lên">
+            <span class="dropzone-illustration" aria-hidden="true">DOCX</span>
+            <span class="dropzone-text">Kéo thả một hoặc nhiều file vào đây</span>
+            <span class="dropzone-sub">hoặc <span class="inline-link">chọn từ máy tính</span></span>
+            <span class="file-limit">Hỗ trợ chọn nhiều file Microsoft Word (.docx) cùng lúc</span>
+            <input type="file" id="fileInput"
+              accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" multiple hidden />
+          </div>
+
+          <!-- Multi-file list container -->
+          <div class="files-chosen-container" id="filesChosenContainer">
+            <div class="files-chosen-header">
+              <span class="files-count-badge" id="filesCountBadge">Đã chọn 0 file</span>
+              <div class="files-actions">
+                <button type="button" id="btnAddMoreFiles" class="btn-link-action">+ Thêm file</button>
+                <button type="button" id="btnRemoveAllFiles" class="btn-link-action danger">Xóa tất cả</button>
+              </div>
+            </div>
+            <div class="files-chosen-list" id="filesChosenList"></div>
+          </div>
+
+          <!-- Upload Progress Container -->
+          <div class="upload-progress-container" id="uploadProgressContainer">
+            <div class="progress-info">
+              <span class="progress-status-text" id="progressStatusText">Đang chuẩn bị nạp...</span>
+              <span class="progress-percent-text" id="progressPercentText">0%</span>
+            </div>
+            <div class="progress-bar-track">
+              <div class="progress-bar-fill" id="progressBarFill" style="width: 0%;"></div>
+            </div>
+          </div>
+          <div class="upload-meta-grid">
+            <div class="form-group">
+              <label for="topicInput">Chủ đề</label>
+              <div class="select-wrapper">
+                <select id="topicInput" class="form-select">
+                  <option value="" selected>Tự động nhận diện từ file (Khuyên dùng)</option>
+                  <option value="Chính sách">Chính sách chung</option>
+                  <option value="Gói thành viên">Gói thành viên</option>
+                  <option value="Quy trình thuê">Quy trình thuê & hoàn trả</option>
+                  <option value="Hàng nhập mới">Hàng nhập mới</option>
+                  <option value="__custom__">Tự điền chủ đề khác…</option>
+                </select>
+              </div>
+              <input type="text" id="customTopicInput" class="form-input custom-topic-field"
+                placeholder="Nhập tên chủ đề theo ý bạn…" autocomplete="off" />
+            </div>
+            <div class="form-group">
+              <label for="approverInput">Người phê duyệt</label>
+              <input type="text" id="approverInput" class="form-input" value="Rentzy Business Team"
+                placeholder="Tên nhóm/người phê duyệt" />
+            </div>
+          </div>
+          <div class="upload-note"><span aria-hidden="true">ⓘ</span> Nội dung sẽ được phân đoạn và đồng bộ vector sau
+            khi tải lên.</div>
+          <button type="submit" class="btn-primary btn-full" id="btnUploadSubmit"><span aria-hidden="true">↑</span> Nạp
+            vào Knowledge Base</button>
+        </form>
+      </article>
+
+      <article class="panel-card search-panel">
+        <div class="panel-heading">
+          <div class="section-icon icon-blue">⌕</div>
+          <div>
+            <h2>Kiểm thử truy xuất RAG</h2>
+            <p>Kiểm tra những đoạn tri thức được tìm thấy cho một câu hỏi</p>
+          </div>
+          <span class="panel-chip">LIVE SEARCH</span>
+        </div>
+        <div class="search-box-wrap">
+          <label class="sr-only" for="searchQueryInput">Câu hỏi kiểm thử</label>
+          <input type="text" id="searchQueryInput" class="search-input-main"
+            placeholder="Ví dụ: Chính sách đặt cọc khi thuê đồ?" autocomplete="off" />
+          <button type="button" id="btnRunSearch" class="btn-dark"><span aria-hidden="true">⌕</span> Tìm kiếm</button>
+        </div>
+        <div class="search-hint"><span aria-hidden="true">↳</span> Tìm theo ngữ nghĩa, chỉ lọc tài liệu đang Active.
+        </div>
+        <div class="search-results-area" id="searchResultsArea" aria-live="polite">
+          <div class="empty-state">
+            <span class="empty-state-icon" aria-hidden="true">⌕</span>
+            <strong>Chưa có kết quả kiểm thử</strong>
+            <p>Nhập một câu hỏi để xem các chunks phù hợp và điểm tương đồng.</p>
+          </div>
+        </div>
+      </article>
+    </section>
+
+    <section class="doc-explorer-card">
+      <div class="table-toolbar">
+        <div class="table-heading">
+          <div class="section-icon icon-violet">▤</div>
+          <div>
+            <h2>Thư viện tài liệu</h2>
+            <p>Tra cứu, kiểm tra chunks và quản lý trạng thái tài liệu</p>
+          </div>
+          <span class="result-count" id="documentCountLabel">Đang tải…</span>
+        </div>
+        <div class="toolbar-filters">
+          <label class="search-field">
+            <span aria-hidden="true">⌕</span>
+            <input type="search" id="tableSearchInput" placeholder="Tìm tên, mã hoặc chủ đề…" />
+          </label>
+          <div class="filter-wrap">
+            <span class="sr-only">Lọc theo chủ đề</span>
+            <select id="topicFilter" class="filter-select">
+              <option value="">Tất cả chủ đề</option>
+            </select>
+          </div>
+          <div class="filter-wrap">
+            <span class="sr-only">Lọc theo trạng thái</span>
+            <select id="statusFilter" class="filter-select">
+              <option value="">Tất cả trạng thái</option>
+              <option value="active">Active</option>
+              <option value="inactive">Inactive</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <!-- Bulk Actions Bar -->
+      <div class="bulk-action-bar" id="bulkActionBar" style="display: none;">
+        <div class="bulk-action-info">
+          <span class="bulk-check-pill">✓</span>
+          <span id="bulkSelectedCount">Đã chọn 0 tài liệu</span>
+        </div>
+        <div class="bulk-action-buttons">
+          <button type="button" class="btn-bulk-delete" id="btnBulkDelete">
+            <span class="btn-bulk-icon">🗑</span>
+            <span id="btnBulkDeleteText">Xóa các tài liệu đã chọn</span>
+          </button>
+          <button type="button" class="btn-bulk-cancel" id="btnBulkCancel">Bỏ chọn</button>
+        </div>
+      </div>
+
+      <div class="table-responsive">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th class="checkbox-column">
+                <input type="checkbox" id="selectAllDocs" title="Chọn tất cả" aria-label="Chọn tất cả tài liệu trên bảng" />
+              </th>
+              <th class="doc-column">Tài liệu</th>
+              <th>Chủ đề</th>
+              <th>Chunks</th>
+              <th>Trạng thái</th>
+              <th>Phiên bản</th>
+              <th>Cập nhật</th>
+              <th class="actions-column">Thao tác</th>
+            </tr>
+          </thead>
+          <tbody id="documentsTableBody">
+            <tr>
+              <td colspan="8" class="table-message">Đang tải dữ liệu từ máy chủ…</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="table-footer"><span>Gợi ý: tạm ngưng tài liệu để loại khỏi truy xuất mà không cần xóa.</span></div>
+    </section>
+  </main>
+
+  <div class="modal-backdrop" id="inspectModal" role="dialog" aria-modal="true" aria-labelledby="inspectDocTitle">
+    <section class="modal-container">
+      <header class="modal-header">
+        <div><span class="eyebrow">DOCUMENT INSPECTOR</span>
+          <h3 class="modal-title" id="inspectDocTitle">Chi tiết phân đoạn</h3>
+          <p id="inspectDocMeta" class="modal-subtitle"></p>
+        </div>
+        <button class="modal-close-btn" type="button" onclick="closeModal('inspectModal')" aria-label="Đóng">×</button>
+      </header>
+      <div class="modal-body" id="inspectModalBody"></div>
+      <footer class="modal-footer"><button class="btn-secondary" type="button"
+          onclick="closeModal('inspectModal')">Đóng</button></footer>
+    </section>
+  </div>
+
+  <div class="modal-backdrop" id="editModal" role="dialog" aria-modal="true" aria-labelledby="editModalTitle">
+    <section class="modal-container modal-wide">
+      <header class="modal-header">
+        <div><span class="eyebrow">DOCUMENT SETTINGS</span>
+          <h3 class="modal-title" id="editModalTitle">Chỉnh sửa tài liệu</h3>
+          <p class="modal-subtitle">Thay đổi nội dung sẽ kích hoạt chia chunks và đồng bộ lại vector.</p>
+        </div>
+        <button class="modal-close-btn" type="button" onclick="closeModal('editModal')" aria-label="Đóng">×</button>
+      </header>
+      <form id="editDocForm" class="modal-body edit-form">
+        <input type="hidden" id="editDocId" />
+        <div class="form-group"><label for="editTitle">Tiêu đề tài liệu <span class="required">*</span></label><input
+            type="text" id="editTitle" class="form-input" required /></div>
+        <div class="upload-meta-grid">
+          <div class="form-group"><label for="editTopic">Chủ đề <span class="required">*</span></label><input
+              type="text" id="editTopic" class="form-input" required /></div>
+          <div class="form-group"><label for="editSubTopic">Chủ đề con</label><input type="text" id="editSubTopic"
+              class="form-input" /></div>
+        </div>
+        <div class="upload-meta-grid">
+          <div class="form-group">
+            <label for="editStatus">Trạng thái</label>
+            <div class="select-wrapper">
+              <select id="editStatus" class="form-select">
+                <option value="active">Active — Có hiệu lực</option>
+                <option value="inactive">Inactive — Tạm ngưng</option>
+              </select>
+            </div>
+          </div>
+          <div class="form-group"><label for="editApprover">Người phê duyệt</label><input type="text" id="editApprover"
+              class="form-input" /></div>
+        </div>
+        <div class="form-group content-editor-group"><label for="editContent">Nội dung (Markdown / Headings) <span
+              class="required">*</span></label><textarea id="editContent" class="form-input content-editor" rows="14"
+            required spellcheck="false" placeholder="# Tiêu đề&#10;Nội dung tài liệu…"></textarea><small
+            class="field-help">Giữ cấu trúc tiêu đề và danh sách để hỗ trợ chia đoạn có ngữ cảnh.</small></div>
+      </form>
+      <footer class="modal-footer"><button type="button" class="btn-secondary"
+          onclick="closeModal('editModal')">Hủy</button><button type="button" class="btn-primary"
+          id="btnSaveEditDoc"><span aria-hidden="true">✓</span> Lưu và đồng bộ</button></footer>
+    </section>
+  </div>
+  <div class="toast-container" id="toastContainer" aria-live="polite" aria-atomic="true"></div>
+  <script src="/static/js/admin.js?v=3.0"></script>
+</body>
+
+</html>

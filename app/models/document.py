@@ -14,8 +14,8 @@ class Document(Base):
     
     # Metadata & Business fields
     record_id = Column(String(100), nullable=True, index=True)
-    topic = Column(String(100), nullable=False, index=True)
-    sub_topic = Column(String(100), nullable=True, index=True)
+    topic = Column(String(255), nullable=False, index=True)
+    sub_topic = Column(String(255), nullable=True, index=True)
     question = Column(Text, nullable=True)
     answer = Column(Text, nullable=True)
     source_url = Column(String(500), nullable=False, index=True)

@@ -22,8 +22,8 @@ from app.services.search import search_service
 from app.services.llm import llm_service
 from app.schemas.knowledge import SearchRequest, SearchFilter
 
-# Sub-agents
-from app.agents import membership, overview, support, policy, catalog
+# Sub-agents (4-Core Architecture)
+from app.agents import overview, product, booking, support
 
 logger = logging.getLogger(__name__)
 
@@ -43,9 +43,13 @@ class AgentState(TypedDict):
     reply_message: str
     fallback_count: int
     sources: Optional[List[Dict[str, Any]]]
+    products: Optional[List[Dict[str, Any]]]
     handled_by: Optional[str]
     is_first_turn: Optional[bool]
     is_greeting: Optional[bool]
+    secondary_intents: Optional[List[str]]
+    is_compound: Optional[bool]
+    focused_product: Optional[Dict[str, Any]]
 
 
 # ---------------------------------------------------------------------------
@@ -57,12 +61,14 @@ def preprocess_input_node(state: AgentState) -> Dict[str, Any]:
     - Đọc chat history từ session store
     - Xác định lượt đầu tiên (is_first_turn): True nếu chưa có câu trả lời nào của assistant trong session
     - Kiểm tra xem có phải câu chào hỏi đơn giản (is_greeting) để áp dụng Fast Reply không cần gọi LLM
+    - Lấy thông tin focused_product nếu có từ session
     """
     session = session_service.get_session(state["session_id"])
     chat_history_dicts = [m.model_dump() for m in session.messages]
     assistant_msgs = [m for m in session.messages if m.role == "assistant"]
     is_first_turn = len(assistant_msgs) == 0
     is_greeting = is_simple_greeting(state["message"])
+    focused_product = session.focused_product
 
     logger.info(
         "\n============================================================\n"
@@ -77,6 +83,7 @@ def preprocess_input_node(state: AgentState) -> Dict[str, Any]:
         "chat_history": chat_history_dicts,
         "is_first_turn": is_first_turn,
         "is_greeting": is_greeting,
+        "focused_product": focused_product,
     }
 
 
@@ -100,7 +107,7 @@ def fast_reply_greeting_node(state: AgentState) -> Dict[str, Any]:
         "confidence": 1.0,
         "need_clarification": False,
         "suggest_sales": False,
-        "suggested_options": FAST_REPLY_SUGGESTED_OPTIONS,
+        "suggested_options": None,
         "reply_message": reply,
         "fallback_count": 0,
         "sources": [],
@@ -133,6 +140,8 @@ def classify_intent_node(state: AgentState) -> Dict[str, Any]:
 
     return {
         "intent": result.intent,
+        "secondary_intents": result.secondary_intents,
+        "is_compound": result.is_compound,
         "intent_title": intent_title,
         "confidence": result.confidence,
         "need_clarification": result.need_clarification,
@@ -142,39 +151,56 @@ def classify_intent_node(state: AgentState) -> Dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# Node 2a: Membership Agent Node  (delegates to sub-graph)
 # ---------------------------------------------------------------------------
-def membership_agent_node(state: AgentState) -> Dict[str, Any]:
-    """
-    Uỷ quyền hoàn toàn cho Membership Agent (sub-graph riêng).
-    """
-    session_service.reset_fallback_count(state["session_id"])
-    logger.info("[Supervisor:Delegate] Chuyen giao sang [MembershipAgent]")
-    output = membership.run(state)
-    output["handled_by"] = "membership_agent"
-    return output
-
-
-# ---------------------------------------------------------------------------
-# Node 2b: Overview Agent Node  (delegates to sub-graph)
+# Node 2a: Overview Agent Node (Universal Knowledge Agent — Qdrant)
 # ---------------------------------------------------------------------------
 def overview_agent_node(state: AgentState) -> Dict[str, Any]:
     """
-    Uỷ quyền hoàn toàn cho Overview Agent (sub-graph riêng).
+    Uỷ quyền cho Overview Agent (Universal Knowledge: Thương hiệu, Showroom, Chính sách cọc/thuê/đổi trả/hàng nhập mới, Membership).
     """
     session_service.reset_fallback_count(state["session_id"])
-    logger.info("[Supervisor:Delegate] Chuyen giao sang [OverviewAgent]")
+    logger.info("[Supervisor:Delegate] Chuyen giao sang [OverviewAgent] (Universal Knowledge)")
     output = overview.run(state)
     output["handled_by"] = "overview_agent"
     return output
 
 
 # ---------------------------------------------------------------------------
-# Node 2c: Support Agent Node (delegates to sub-graph)
+# Node 2b: Product Agent Node (Visual & Catalog Product Stylist)
+# ---------------------------------------------------------------------------
+def product_agent_node(state: AgentState) -> Dict[str, Any]:
+    """
+    Uỷ quyền cho Product Agent (Tìm kiếm trang phục, báo giá sản phẩm, visual search).
+    """
+    session_service.reset_fallback_count(state["session_id"])
+    logger.info("[Supervisor:Delegate] Chuyen giao sang [ProductAgent]")
+    output = product.run(state)
+    output["handled_by"] = "product_agent"
+    if output.get("focused_product"):
+        session_service.set_focused_product(state["session_id"], output["focused_product"])
+    return output
+
+
+# ---------------------------------------------------------------------------
+# Node 2c: Booking Agent Node (Booking & Membership Enrollment — Upcoming)
+# ---------------------------------------------------------------------------
+def booking_agent_node(state: AgentState) -> Dict[str, Any]:
+    """
+    Uỷ quyền cho Booking Agent (Đặt lịch thuê đồ hoặc Đăng ký gói Membership).
+    """
+    session_service.reset_fallback_count(state["session_id"])
+    logger.info("[Supervisor:Delegate] Chuyen giao sang [BookingAgent] (Upcoming)")
+    output = booking.run(state)
+    output["handled_by"] = "booking_agent"
+    return output
+
+
+# ---------------------------------------------------------------------------
+# Node 2d: Support Agent Node (Customer Care & Hotline)
 # ---------------------------------------------------------------------------
 def support_agent_node(state: AgentState) -> Dict[str, Any]:
     """
-    Uỷ quyền hoàn toàn cho Support Agent (sub-graph riêng).
+    Uỷ quyền cho Support Agent (CSKH, hotline, khiếu nại, gặp tư vấn viên).
     """
     session_service.reset_fallback_count(state["session_id"])
     logger.info("[Supervisor:Delegate] Chuyen giao sang [SupportAgent]")
@@ -182,33 +208,6 @@ def support_agent_node(state: AgentState) -> Dict[str, Any]:
     output["handled_by"] = "support_agent"
     return output
 
-
-# ---------------------------------------------------------------------------
-# Node 2d: Policy Agent Node (delegates to sub-graph)
-# ---------------------------------------------------------------------------
-def policy_agent_node(state: AgentState) -> Dict[str, Any]:
-    """
-    Uỷ quyền hoàn toàn cho Policy Agent (sub-graph riêng).
-    """
-    session_service.reset_fallback_count(state["session_id"])
-    logger.info("[Supervisor:Delegate] Chuyen giao sang [PolicyAgent]")
-    output = policy.run(state)
-    output["handled_by"] = "policy_agent"
-    return output
-
-
-# ---------------------------------------------------------------------------
-# Node 2e: Catalog Agent Node (delegates to sub-graph)
-# ---------------------------------------------------------------------------
-def catalog_agent_node(state: AgentState) -> Dict[str, Any]:
-    """
-    Uỷ quyền hoàn toàn cho Catalog Agent (sub-graph riêng).
-    """
-    session_service.reset_fallback_count(state["session_id"])
-    logger.info("[Supervisor:Delegate] Chuyen giao sang [CatalogAgent]")
-    output = catalog.run(state)
-    output["handled_by"] = "catalog_agent"
-    return output
 
 
 
@@ -221,13 +220,14 @@ def retrieve_knowledge_node(state: AgentState) -> Dict[str, Any]:
     """Lấy tri thức từ Qdrant và tổng hợp câu trả lời bằng Gemini."""
     session_service.reset_fallback_count(state["session_id"])
 
-    topic_filter = INTENT_TO_TOPIC_MAP.get(state["intent"], state["intent"])
+    is_compound = state.get("is_compound", False)
+    topic_filter = None if is_compound else INTENT_TO_TOPIC_MAP.get(state["intent"], state["intent"])
     if topic_filter == "fallback":
         topic_filter = None
 
     search_req = SearchRequest(
         query=state["message"],
-        top_k=3,
+        top_k=4 if is_compound else 3,
         filter=SearchFilter(status="active", topic=topic_filter),
     )
     search_res = search_service.search_knowledge(search_req)
@@ -235,6 +235,19 @@ def retrieve_knowledge_node(state: AgentState) -> Dict[str, Any]:
     if search_res.total_results == 0 and topic_filter:
         search_req.filter.topic = None
         search_res = search_service.search_knowledge(search_req)
+
+    if search_res.total_results == 0:
+        return {
+            "reply_message": (
+                "Dạ hiện tại Rentzy chưa có dữ liệu chi tiết về thông tin này trong hệ thống tri thức ạ.\n\n"
+                "Nàng có thể liên hệ trực tiếp Hotline CSKH **0798969040** hoặc ghé Showroom tại **51 đường số 41, phường Khánh Hội, TP. Hồ Chí Minh** để chuyên viên tư vấn hỗ trợ chi tiết nhé!"
+            ),
+            "sources": [],
+            "fallback_count": 0,
+            "suggest_sales": True,
+            "suggested_options": None,
+            "handled_by": "supervisor_no_data",
+        }
 
     context_texts: List[str] = []
     sources: List[Dict[str, Any]] = []
@@ -258,6 +271,25 @@ def retrieve_knowledge_node(state: AgentState) -> Dict[str, Any]:
         else "- Nếu mở đầu bằng lời chào, chỉ chào ngắn gọn 1 lần ở đầu câu (ví dụ 'Chào Nàng,')."
     )
 
+    format_instruction = (
+        "- Câu hỏi có nhiều ý kết hợp (compound query): Hãy phân tách rõ ràng từng ý bằng tiêu đề mục in đậm (ví dụ: '1. **Về ...:**', '2. **Về ...:**). Bên dưới mỗi mục chính, dùng gạch đầu dòng thụt lề cho từng ý con ('  - ...'). Nếu có lưu ý, đặt trên dòng riêng dạng 'Lưu ý: ...'. TUYỆT ĐỐI KHÔNG gộp phẳng tất cả thành một danh sách gạch đầu dòng ngang hàng."
+        if is_compound
+        else "- Khi liệt kê các ý/quyền lợi/chi tiết, dùng dấu gạch đầu dòng (-) ở đầu mỗi ý. Nếu có lưu ý, tách thành dòng riêng dạng 'Lưu ý: ...'."
+    )
+
+    chat_hist = state.get("chat_history") or []
+    history_section = ""
+    if chat_hist:
+        clean_msgs = list(chat_hist)
+        if clean_msgs and clean_msgs[-1].get("content") == state["message"]:
+            clean_msgs = clean_msgs[:-1]
+        if clean_msgs:
+            h_lines = ["\n[Toàn bộ lịch sử hội thoại trong phiên]:"]
+            for m in clean_msgs:
+                role_label = "Khách hàng" if m.get("role") == "user" else "Rentzy"
+                h_lines.append(f"{role_label}: {m.get('content', '')}")
+            history_section = "\n".join(h_lines) + "\n\n"
+
     prompt = (
         "Bạn là Trợ lý AI AskMe của thương hiệu thời trang Rentzy.\n"
         "Dựa vào ngữ cảnh thông tin chính thức dưới đây từ hệ thống Rentzy, hãy trả lời câu hỏi của khách hàng "
@@ -265,11 +297,11 @@ def retrieve_knowledge_node(state: AgentState) -> Dict[str, Any]:
         "[Yêu cầu phong cách & Trình bày]:\n"
         f"{greeting_instruction}\n"
         "- Trả lời NGẮN GỌN, TRỰC TIẾP vào câu hỏi, TUYỆT ĐỐI KHÔNG viết đoạn văn dài dòng hay lan man.\n"
-        "- Độ dài lý tưởng: Chỉ từ 2-4 dòng hoặc 2-3 gạch đầu dòng (-) súc tích nhất để giải đáp ngay thắc mắc của Nàng.\n"
-        "- Khi liệt kê các ý/quyền lợi/chi tiết, BẮT BUỘC dùng dấu gạch đầu dòng (-) ở đầu mỗi ý.\n"
+        f"{format_instruction}\n"
         "- Khi nhắc đến Hotline (0798969040) hoặc Địa chỉ Showroom (51 đường số 41, phường Khánh Hội, TP. Hồ Chí Minh), "
         "hãy tách rõ ràng trên dòng riêng để khách dễ nhận diện.\n"
-        "- Tuyệt đối hạn chế/không sử dụng các icon lấp lánh như ✨, emoji hoa lá trang trí không cần thiết trong câu trả lời.\n\n"
+        "- Tuyệt đối hạn chế/không sử dụng các icon lấp lánh như ✨, emoji hoa lá, icon đèn trang trí không cần thiết trong câu trả lời.\n\n"
+        f"{history_section}"
         f"[Thông tin chính thức Rentzy]:\n{context_str}\n\n"
         f"[Câu hỏi của khách hàng]: \"{state['message']}\"\n"
     )
@@ -403,54 +435,44 @@ def upcoming_feature_node(state: AgentState) -> Dict[str, Any]:
         "sources": [],
         "fallback_count": 0,
         "suggest_sales": False,
-        "suggested_options": suggested,
+        "suggested_options": None,
         "handled_by": "supervisor_upcoming",
     }
 
 
 # ---------------------------------------------------------------------------
-# Cấu hình kích hoạt các Sub-Agents
-# Hiện tại: Chỉ Overview, Membership và Support hoạt động. Các agent còn lại tạm thời để upcoming.
+# Router Logic Toàn Cục (4-Core Domain Architecture)
 # ---------------------------------------------------------------------------
-ENABLE_POLICY_AGENT = False   # Tạm thời để upcoming theo yêu cầu
-ENABLE_CATALOG_AGENT = False  # Tạm thời để upcoming theo yêu cầu
+DOMAIN_AGENT_MAP: Dict[str, str] = {
+    IntentEnum.OVERVIEW.value: "overview_agent",
+    IntentEnum.PRODUCT.value: "product_agent",
+    IntentEnum.BOOKING.value: "booking_agent",
+    IntentEnum.SUPPORT.value: "support_agent",
+}
 
 
-# ---------------------------------------------------------------------------
-# Router Logic
-# ---------------------------------------------------------------------------
 def route_next_step(state: AgentState) -> str:
-    # 1. Guardrails & Fallbacks (ưu tiên kiểm tra tính mơ hồ và độ tin cậy thấp trước)
+    # 1. Fallback & Guardrails
     if state["intent"] == IntentEnum.FALLBACK.value:
         target = "out_of_scope"
     elif state.get("confidence", 0) < 0.70:
         target = "fallback"
-    elif state.get("need_clarification") and state.get("confidence", 0) < 0.90:
+    # CHỈ hỏi làm rõ khi câu hỏi THỰC SỰ mơ hồ VÀ KHÔNG PHẢI câu hỏi phức hợp
+    elif state.get("need_clarification") and not state.get("is_compound", False) and state.get("confidence", 0) < 0.90:
         target = "clarification"
-    # 2. Các Sub-Agents đang hoạt động chính thức
-    elif state["intent"] == IntentEnum.MEMBERSHIP.value:
-        target = "membership_agent"
-    elif state["intent"] in (IntentEnum.RENTZY_OVERVIEW.value, IntentEnum.SHOWROOM_FITTING.value):
-        target = "overview_agent"
-    elif state["intent"] in (IntentEnum.CONTACT_SUPPORT.value, IntentEnum.ORDER_SUPPORT.value):
-        target = "support_agent"
-    # 3. Các Sub-Agents tạm thời chuyển sang Upcoming
-    elif state["intent"] in (
-        IntentEnum.DEPOSIT_POLICY.value,
-        IntentEnum.DEPOSIT_REFUND.value,
-        IntentEnum.RENTAL_PRICING.value,
-        IntentEnum.RECEIVE_RETURN.value,
-    ):
-        target = "policy_agent" if ENABLE_POLICY_AGENT else "upcoming_feature"
-    elif state["intent"] in (
-        IntentEnum.PRODUCT_SEARCH.value,
-        IntentEnum.PRODUCT_PRICE.value,
-        IntentEnum.RENT_OR_LIQUIDATION.value,
-        IntentEnum.LIQUIDATION.value,
-    ):
-        target = "catalog_agent" if ENABLE_CATALOG_AGENT else "upcoming_feature"
+    # 2. Xử lý câu hỏi kép / phức hợp đa ý định (Compound Multi-Intent Routing)
+    elif state.get("is_compound", False):
+        all_intents = [state["intent"]] + (state.get("secondary_intents") or [])
+        agents = {DOMAIN_AGENT_MAP.get(it) for it in all_intents if DOMAIN_AGENT_MAP.get(it)}
+        if len(agents) == 1:
+            target = list(agents)[0]
+            logger.info("[Supervisor:Router] Compound Query (Cùng Domain Agent) -> [%s]", target)
+        else:
+            logger.info("[Supervisor:Router] Compound Query (Đa Domain Agent: %s) -> [retrieve_knowledge]", agents)
+            target = "retrieve_knowledge"
+    # 3. Điều hướng đơn lẻ thông thường theo Domain Map
     else:
-        target = "upcoming_feature"
+        target = DOMAIN_AGENT_MAP.get(state["intent"], "overview_agent")
 
     logger.info("[Supervisor:Router] Điều hướng đến Target Node: [%s]", target)
     return target
@@ -477,13 +499,12 @@ def build_dialogue_graph():
     workflow.add_node("preprocess", preprocess_input_node)
     workflow.add_node("fast_reply_greeting", fast_reply_greeting_node)
 
-    # Core & Sub-Agent Nodes
+    # Core Agent Nodes (4-Core Architecture)
     workflow.add_node("classify", classify_intent_node)
-    workflow.add_node("membership_agent", membership_agent_node)
     workflow.add_node("overview_agent", overview_agent_node)
+    workflow.add_node("product_agent", product_agent_node)
+    workflow.add_node("booking_agent", booking_agent_node)
     workflow.add_node("support_agent", support_agent_node)
-    workflow.add_node("policy_agent", policy_agent_node)
-    workflow.add_node("catalog_agent", catalog_agent_node)
     workflow.add_node("retrieve_knowledge", retrieve_knowledge_node)
     workflow.add_node("clarification", ask_clarification_node)
     workflow.add_node("fallback", handle_fallback_node)
@@ -512,11 +533,10 @@ def build_dialogue_graph():
         "classify",
         route_next_step,
         {
-            "membership_agent":  "membership_agent",
             "overview_agent":    "overview_agent",
+            "product_agent":     "product_agent",
+            "booking_agent":     "booking_agent",
             "support_agent":     "support_agent",
-            "policy_agent":      "policy_agent",
-            "catalog_agent":     "catalog_agent",
             "contact_sales":     "contact_sales",
             "out_of_scope":      "out_of_scope",
             "clarification":     "clarification",
@@ -527,11 +547,10 @@ def build_dialogue_graph():
     )
 
     # All terminal nodes → END
-    workflow.add_edge("membership_agent", END)
     workflow.add_edge("overview_agent", END)
+    workflow.add_edge("product_agent", END)
+    workflow.add_edge("booking_agent", END)
     workflow.add_edge("support_agent", END)
-    workflow.add_edge("policy_agent", END)
-    workflow.add_edge("catalog_agent", END)
     workflow.add_edge("retrieve_knowledge", END)
     workflow.add_edge("clarification", END)
     workflow.add_edge("fallback", END)

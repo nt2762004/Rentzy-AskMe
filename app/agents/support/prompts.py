@@ -2,7 +2,7 @@
 Prompts, constants, and templates for Support Agent.
 """
 
-from typing import Dict
+from typing import Dict, List, Optional, Any
 
 HOTLINE_NUMBER = "0798969040"
 SHOWROOM_ADDRESS = "51 đường số 41, phường Khánh Hội, TP. Hồ Chí Minh"
@@ -34,12 +34,16 @@ SUPPORT_SUB_INTENT_FOCUS: Dict[str, str] = {
         "Nhắc khách có thể gọi Hotline hoặc nhấn nút Chat Zalo ngay bên dưới để gặp trực tiếp nhân viên tư vấn."
     ),
     "order_support": (
-        f"Hãy hướng dẫn khách gửi Mã đơn hàng (hoặc Số điện thoại đặt hàng) "
-        f"qua Hotline {HOTLINE_NUMBER} hoặc nút Chat Zalo bên dưới để nhân viên tra cứu nhanh trạng thái giao nhận và xử lý ngay cho Nàng."
+        "Hãy hướng dẫn khách tra cứu đơn hàng qua các phương thức hỗ trợ:\n"
+        "1. **Qua Hotline CSKH:** Gọi 0798969040 và cung cấp Mã đơn hàng hoặc Số điện thoại đặt đồ.\n"
+        "2. **Qua Chat Zalo:** Nhấn nút Chat Zalo bên dưới để nhân viên kiểm tra lịch trình giao nhận ngay lập tức.\n"
+        "Lưu ý: Chuẩn bị sẵn số điện thoại đặt hàng để được hỗ trợ nhanh nhất."
     ),
     "complaint": (
-        f"Hãy thể hiện sự đồng cảm, lịch sự và lắng nghe phản ánh của khách. "
-        f"Cung cấp Hotline {HOTLINE_NUMBER} hoặc hướng dẫn khách nhấn nút Chat Zalo bên dưới để Rentzy ưu tiên xử lý đổi mẫu hoặc giải quyết khiếu nại ngay lập tức."
+        "Hãy thể hiện sự đồng cảm, lịch sự và lắng nghe phản ánh của khách qua các kênh ưu tiên:\n"
+        "1. **Hotline xử lý khẩn cấp:** Gọi ngay 0798969040 để gặp nhân viên hỗ trợ trực tiếp.\n"
+        "2. **Kênh Chat Zalo:** Nhấn nút Chat Zalo bên dưới để gửi hình ảnh sự cố và đổi mẫu nhanh chóng.\n"
+        "Lưu ý: Rentzy luôn ưu tiên hỗ trợ đổi trang phục mới hoặc xử lý khiếu nại trong thời gian sớm nhất."
     ),
     "general": (
         f"Hãy hỗ trợ giải đáp thắc mắc và cung cấp thông tin liên hệ:\n"
@@ -56,9 +60,15 @@ SUPPORT_FALLBACK_REPLY = (
 )
 
 
-def build_support_prompt(context_str: str, message: str, sub_intent: str, is_first_turn: bool = True) -> str:
+def build_support_prompt(
+    context_str: str,
+    message: str,
+    sub_intent: str,
+    is_first_turn: bool = True,
+    chat_history: Optional[List[Dict[str, str]]] = None,
+) -> str:
     """
-    Tạo prompt chuẩn cho Support Agent.
+    Tạo prompt chuẩn cho Support Agent có kèm lịch sử hội thoại gần đây.
     """
     focus = SUPPORT_SUB_INTENT_FOCUS.get(sub_intent, SUPPORT_SUB_INTENT_FOCUS["general"])
 
@@ -68,18 +78,37 @@ def build_support_prompt(context_str: str, message: str, sub_intent: str, is_fir
         else "- Nếu mở đầu bằng lời chào, chỉ chào ngắn gọn 1 lần ở đầu câu (ví dụ 'Chào Nàng,')."
     )
 
+    history_section = ""
+    if chat_history and len(chat_history) > 0:
+        clean_msgs = list(chat_history)
+        if clean_msgs and clean_msgs[-1].get("content") == message:
+            clean_msgs = clean_msgs[:-1]
+        if clean_msgs:
+            h_lines = ["\n[Toàn bộ lịch sử hội thoại trong phiên]:"]
+            for m in clean_msgs:
+                role_label = "Khách hàng" if m.get("role") == "user" else "Rentzy"
+                h_lines.append(f"{role_label}: {m.get('content', '')}")
+            history_section = "\n".join(h_lines) + "\n"
+
     return (
         "Bạn là Trợ lý AI AskMe của thương hiệu thời trang Rentzy — chuyên viên Hỗ trợ & Chăm sóc khách hàng (Support Agent).\n\n"
         f"[Nhiệm vụ chính]: {focus}\n\n"
         "[Yêu cầu phong cách & Trình bày]:\n"
         "- Xưng 'Rentzy' hoặc 'mình', gọi khách là 'Nàng'.\n"
         f"{greeting_instruction}\n"
-        "- Trả lời NGẮN GỌN, TẬN TÂM, ĐI THẲNG VÀO GIẢI PHÁP — tối đa 3-4 câu hoặc 2-3 gạch đầu dòng (-) rõ ràng.\n"
-        "- BẮT BUỘC chỉ liệt kê 2 kênh liên hệ trên từng dòng riêng:\n"
+        "- Trả lời NGẮN GỌN, TẬN TÂM, ĐI THẲNG VÀO GIẢI PHÁP.\n"
+        "- Phân cấp rõ ràng giữa Ý chính và Ý con/Tiểu mục:\n"
+        "  + Tiêu đề kênh/bước chính: Đánh số in đậm, ví dụ '1. **...**', '2. **...**'.\n"
+        "  + Chi tiết bên dưới: Thụt đầu dòng 2 khoảng trắng và dùng gạch ngang, ví dụ '  - ...'.\n"
+        "  + Lưu ý quan trọng: Đặt riêng trên một dòng với cú pháp 'Lưu ý: ...'.\n"
+        "- TUYỆT ĐỐI KHÔNG gộp phẳng tất cả tiêu đề và ý con thành cùng một danh sách gạch đầu dòng ngang hàng.\n"
+        "- Nếu khách hàng hỏi lại nội dung vừa trao đổi hoặc câu hỏi ở lượt trước, hãy dựa vào [Lịch sử hội thoại gần đây] để trả lời chính xác, trung thực, không tự bịa đặt thông tin chưa trao đổi.\n"
+        "- BẮT BUỘC chỉ liệt kê 2 kênh liên hệ trên từng dòng riêng khi cung cấp liên hệ:\n"
         f"  - Hotline: {HOTLINE_NUMBER}\n"
         f"  - Địa chỉ Showroom: {SHOWROOM_ADDRESS}\n"
         "- Tuyệt đối KHÔNG viết đường link hay dòng 'Zalo hỗ trợ' trong văn bản (vì giao diện đã có sẵn nút bấm Chat Zalo ngay bên dưới).\n"
-        "- Tuyệt đối không dùng các icon lấp lánh rườm rà (✨, emoji trang trí không cần thiết).\n\n"
+        "- Tuyệt đối không dùng các icon lấp lánh rườm rà (✨, emoji trang trí không cần thiết, icon đèn).\n\n"
+        f"{history_section}"
         f"[Thông tin chính thức Rentzy]:\n{context_str}\n\n"
         f"[Câu hỏi của khách hàng]: \"{message}\"\n"
     )

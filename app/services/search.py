@@ -59,6 +59,16 @@ class KnowledgeSearchService:
                     key="version",
                     match=models.MatchValue(value=filter_opts.version)
                 ))
+            if filter_opts.content_type:
+                must_conditions.append(models.FieldCondition(
+                    key="content_type",
+                    match=models.MatchValue(value=filter_opts.content_type)
+                ))
+            if filter_opts.document_id:
+                must_conditions.append(models.FieldCondition(
+                    key="document_id",
+                    match=models.MatchValue(value=filter_opts.document_id)
+                ))
             if filter_opts.source_url:
                 must_conditions.append(models.FieldCondition(
                     key="source_url",
@@ -82,17 +92,30 @@ class KnowledgeSearchService:
             payload = res.payload or {}
             meta = ChunkMetadata(
                 document_id=payload.get("document_id", ""),
+                document_title=payload.get("document_title"),
+                chunk_id=payload.get("chunk_id"),
                 chunk_index=payload.get("chunk_index", 0),
+                total_chunks=payload.get("total_chunks"),
+                prev_chunk_id=payload.get("prev_chunk_id"),
+                next_chunk_id=payload.get("next_chunk_id"),
+                section_title=payload.get("section_title"),
+                parent_section=payload.get("parent_section"),
+                heading_level=payload.get("heading_level"),
+                breadcrumb=payload.get("breadcrumb"),
+                content_type=payload.get("content_type", "policy_rule"),
+                key_terms=payload.get("key_terms"),
                 record_id=payload.get("record_id"),
                 sub_topic=payload.get("sub_topic"),
+                target_audience=payload.get("target_audience"),
                 question=payload.get("question"),
                 answer=payload.get("answer"),
                 status=payload.get("status", "active"),
                 topic=payload.get("topic", ""),
                 source_url=payload.get("source_url", ""),
+                effective_date=payload.get("effective_date"),
                 updated_at=payload.get("updated_at", ""),
                 approver=payload.get("approver", ""),
-                version=payload.get("version", "1.0")
+                version=payload.get("version", "1.0"),
             )
             results_items.append(SearchResultItem(
                 chunk_id=str(res.id),

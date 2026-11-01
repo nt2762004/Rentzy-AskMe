@@ -32,8 +32,9 @@ GREETING_PREFIX_PATTERNS = [
 ]
 
 FAST_REPLY_GREETING_MESSAGE = (
-    "Dạ Rentzy xin chào Nàng! Rentzy có thể hỗ trợ Nàng tìm hiểu về dịch vụ cho thuê trang phục, "
-    "các gói thành viên hay thông tin nào hôm nay ạ?"
+    "Dạ Rentzy xin chào Nàng! Nàng đã chọn được mẫu đầm ưng ý chưa ạ? "
+    "Nàng chỉ cần gửi ảnh mẫu đầm Nàng thích để Rentzy tìm đồ và báo giá ngay nhé! "
+    "Hoặc Nàng cũng có thể yêu cầu Chat với Sale bất cứ lúc nào ạ."
 )
 
 FAST_REPLY_CONTINUATION_GREETING_MESSAGE = (
@@ -41,10 +42,10 @@ FAST_REPLY_CONTINUATION_GREETING_MESSAGE = (
 )
 
 FAST_REPLY_SUGGESTED_OPTIONS: List[str] = [
-    "Gói thành viên",
-    "Bảng giá thuê",
+    "Chat với Sale",
+    "Bảng giá & Cọc",
     "Địa chỉ Showroom",
-    "Gặp tư vấn viên",
+    "Gói thành viên",
 ]
 
 

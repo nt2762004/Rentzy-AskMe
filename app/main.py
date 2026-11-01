@@ -43,9 +43,10 @@ from app.api.v1.health import router as health_router
 from app.api.v1.knowledge import router as knowledge_router
 from app.api.v1.chat import router as chat_router
 from app.api.v1.meta_webhook import router as meta_router
+from app.api.v1.products import router as products_router
 import asyncio
 from app.db.postgres import init_postgres_db
-from app.db.qdrant import init_qdrant_collection
+from app.db.qdrant import init_qdrant_collection, init_product_image_collection
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -57,11 +58,13 @@ async def lifespan(app: FastAPI):
             logger.warning(f"[Lifespan Warning] Khởi tạo DB: {e}")
         try:
             init_qdrant_collection()
+            init_product_image_collection()
         except Exception as e:
             logger.warning(f"[Lifespan Warning] Khởi tạo Qdrant: {e}")
 
     asyncio.create_task(_init_services())
     yield
+
 
 app = FastAPI(
     title=settings.PROJECT_NAME,
@@ -84,6 +87,7 @@ app.include_router(health_router, prefix=settings.API_V1_STR)
 app.include_router(knowledge_router, prefix=settings.API_V1_STR)
 app.include_router(chat_router, prefix=settings.API_V1_STR)
 app.include_router(meta_router, prefix=settings.API_V1_STR)
+app.include_router(products_router, prefix=settings.API_V1_STR)
 
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
@@ -104,6 +108,17 @@ def root():
         "message": f"Welcome to {settings.PROJECT_NAME}",
         "docs_url": "/docs",
         "health_check": f"{settings.API_V1_STR}/health"
+    }
+
+@app.get("/admin", operation_id="get_admin_page", summary="Giao diện quản lý Knowledge Base")
+@app.head("/admin", include_in_schema=False)
+def admin_page():
+    admin_path = os.path.join(static_dir, "admin.html")
+    if os.path.exists(admin_path):
+        return FileResponse(admin_path)
+    return {
+        "message": "Admin interface is under construction.",
+        "api_stats": f"{settings.API_V1_STR}/knowledge/stats"
     }
 
 if __name__ == "__main__":

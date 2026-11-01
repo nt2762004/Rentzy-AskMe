@@ -56,8 +56,10 @@ def chat_with_askme(req: ChatRequest):
             suggest_sales=bool(graph_output.get("suggest_sales", False)),
             suggested_options=graph_output.get("suggested_options"),
             sources=graph_output.get("sources"),
+            products=graph_output.get("products"),
             handled_by=handled_by,
         )
+
 
     except Exception as e:
         logger.error(f"Lỗi khi xử lý hội thoại chat: {e}", exc_info=True)

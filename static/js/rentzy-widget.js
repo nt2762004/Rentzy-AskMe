@@ -63,7 +63,7 @@
      CSS INJECTION (LINK + INLINE CRITICAL FALLBACK)
      ============================================================ */
 
-  const cssHref = `${assetBaseUrl}/static/css/rentzy-widget.css?v=6.6`;
+  const cssHref = `${assetBaseUrl}/static/css/rentzy-widget.css?v=7.2`;
 
   if (!document.querySelector(`link[data-rentzy-widget-css="true"]`) && !document.querySelector(`link[href*="rentzy-widget.css"]`)) {
     const link = document.createElement("link");
@@ -623,6 +623,96 @@
         transform: translateX(3px) !important;
         color: #ffffff !important;
       }
+      .rw-section-header {
+        margin: 11px 0 5px 0 !important;
+        padding: 3px 0 3px 9px !important;
+        border-left: 3px solid #c5a059 !important;
+        line-height: 1.48 !important;
+      }
+      .rw-package-header {
+        background: linear-gradient(90deg, rgba(197, 160, 89, 0.12) 0%, transparent 100%) !important;
+        border-radius: 0 6px 6px 0 !important;
+        padding: 4px 0 4px 10px !important;
+        margin: 12px 0 6px 0 !important;
+      }
+      .rw-package-header .rw-sec-title {
+        color: #7a1f2c !important;
+        font-weight: 800 !important;
+        letter-spacing: 0.25px !important;
+      }
+      .rw-group-header {
+        border-left: 3px solid #7a1f2c !important;
+        margin-top: 14px !important;
+      }
+      .rw-sec-title {
+        font-weight: 700 !important;
+        color: #1a1817 !important;
+        font-size: 13px !important;
+      }
+      .rw-sec-badge {
+        display: inline-flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        width: 17px !important;
+        height: 17px !important;
+        background: #c5a059 !important;
+        color: #ffffff !important;
+        border-radius: 50% !important;
+        font-size: 10px !important;
+        font-weight: 700 !important;
+        margin-right: 6px !important;
+        vertical-align: middle !important;
+      }
+      .rw-sec-desc {
+        display: block !important;
+        font-weight: 400 !important;
+        color: #4a453e !important;
+        font-size: 12.5px !important;
+        margin-top: 3px !important;
+      }
+      .rw-sub-bullet-item {
+        display: flex !important;
+        align-items: flex-start !important;
+        gap: 7px !important;
+        margin: 3px 0 3px 14px !important;
+        line-height: 1.5 !important;
+      }
+      .rw-sub-bullet-dot {
+        color: #e05263 !important;
+        font-size: 13px !important;
+        font-weight: 700 !important;
+        flex-shrink: 0 !important;
+        line-height: 1.35 !important;
+      }
+      .rw-sub-bullet-text {
+        flex: 1 !important;
+        min-width: 0 !important;
+        color: #3a3530 !important;
+        font-size: 12.5px !important;
+      }
+      .rw-sub-opt-title {
+        color: #1a1817 !important;
+        font-weight: 700 !important;
+      }
+      .rw-note-box {
+        margin: 7px 0 !important;
+        padding: 6px 11px !important;
+        background: #fdfaf5 !important;
+        border: 1px dashed rgba(197, 160, 89, 0.45) !important;
+        border-left: 3px solid #c5a059 !important;
+        border-radius: 6px !important;
+        font-size: 12px !important;
+        line-height: 1.52 !important;
+        color: #3a3530 !important;
+      }
+      .rw-note-label {
+        font-weight: 700 !important;
+        color: #9a7a3e !important;
+        margin-right: 4px !important;
+      }
+      .rw-note-content {
+        color: #3a3530 !important;
+      }
     `;
     document.head.appendChild(styleEl);
   }
@@ -643,7 +733,7 @@
     return id;
   }
 
-  const SESSION_ID = getOrCreateSessionId();
+  let SESSION_ID = getOrCreateSessionId();
 
   /* ============================================================
      STATE
@@ -653,78 +743,42 @@
   let isSending = false;
   let quickMenuVisible = true;
   let tooltipTimer = null;
+  let selectedImageFile = null;
+  let selectedImageDataUrl = null;
 
   /* ============================================================
      QUICK ACTIONS MENU DATA
      ============================================================ */
 
   /* ============================================================
-     QUICK ACTIONS MENU DATA (4 mục chính + mục "Xem thêm")
+     QUICK ACTIONS MENU DATA (4 chủ đề cốt lõi nhất của Rentzy)
      ============================================================ */
 
   const PRIMARY_MENU = [
     {
       emoji: "👗",
       title: "Tìm trang phục",
-      query: "Tôi muốn tìm trang phục phù hợp cho sự kiện",
-      status: "upcoming"
-    },
-    {
-      emoji: "🏷️",
-      title: "Xem giá và lịch thuê",
-      query: "Cho tôi xem bảng giá thuê và cách tính ngày thuê đồ",
-      status: "upcoming"
-    },
-    {
-      emoji: "📋",
-      title: "Chính sách thuê đồ",
-      query: "Chính sách đặt cọc và quy định thuê đồ như thế nào?",
-      status: "upcoming"
-    }
-  ];
-
-  const MORE_MENU = [
-    {
-      emoji: "🛍️",
-      title: "Sản phẩm thanh lý",
-      query: "Rentzy có bán các sản phẩm thanh lý không?",
-      status: "upcoming"
-    },
-    {
-      emoji: "📦",
-      title: "Theo dõi đơn hàng",
-      query: "Tôi muốn kiểm tra và theo dõi đơn hàng của tôi",
-      status: "upcoming"
-    },
-    {
-      emoji: "📞",
-      title: "Liên hệ Rentzy",
-      query: "Tôi cần liên hệ chuyên viên tư vấn hoặc hotline Rentzy",
-      status: "active"
-    },
-    {
-      emoji: "ℹ️",
-      title: "Giới thiệu Rentzy",
-      query: "Cho tôi biết thông tin tổng quan về dịch vụ Rentzy",
-      status: "active"
+      query: "action:find_outfit"
     },
     {
       emoji: "💎",
       title: "Gói thành viên",
-      query: "Các gói Membership thành viên tại Rentzy gồm những gì?",
-      status: "active"
+      query: "Các gói Membership thành viên tại Rentzy gồm những gì?"
+    },
+    {
+      emoji: "📍",
+      title: "Showroom & Giới thiệu",
+      query: "Showroom của Rentzy ở đâu và giới thiệu về dịch vụ Rentzy?"
+    },
+    {
+      emoji: "📞",
+      title: "Hotline CSKH",
+      query: "Tôi cần liên hệ chuyên viên tư vấn hoặc hotline Rentzy"
     }
   ];
 
-  const WELCOME_OCCASIONS = [
-    { label: "🥂 Đi tiệc", query: "Tôi đang tìm trang phục đi tiệc" },
-    { label: "📸 Chụp ảnh", query: "Tôi đang tìm trang phục chụp ảnh" },
-    { label: "✈️ Du lịch", query: "Tôi đang tìm trang phục du lịch" },
-    { label: "💼 Công sở", query: "Tôi đang tìm trang phục công sở" },
-    { label: "🌸 Áo dài", query: "Tôi đang tìm áo dài" },
-    { label: "💡 Cần tư vấn", query: "Tôi chưa biết chọn trang phục nào, cần tư vấn" }
-  ];
-
+  const MORE_MENU = [];
+  const WELCOME_OCCASIONS = [];
   let isMoreExpanded = false;
 
 
@@ -767,10 +821,16 @@
       hasMembershipLink = true;
       // Strip any preceding sentence referencing the link or the link itself
       text = text.replace(
-        /(?:(?:[-•*]\s*)?(?:Nàng|Bạn|Khách hàng)?\s*[^.\n]*?(?:tham khảo|đăng ký|quyền lợi|xem thêm|tại đây)[^:\n]*?:\s*)?(?:\[[^\]]*\]\()?https:\/\/rentzy\.vn\/member-ship\/?\)?/gi,
+        /(?:(?:[-•*]\s*)?(?:Nàng|Bạn|Khách hàng)?\s*[^.\n]*?(?:tham khảo|đăng ký|quyền lợi|xem thêm|tại đây|tìm hiểu)[^:\n]*?:\s*)?(?:\[[^\]]*\]\()?https:\/\/rentzy\.vn\/member-ship\/?\)?/gi,
         ""
       );
     }
+
+    // Strip any dangling introductory phrase like "Tìm hiểu chi tiết các gói hội viên tại:"
+    text = text.replace(
+      /^\s*(?:[-•*]\s*)?(?:Nàng|Bạn|Khách hàng)?\s*[^.\n]*?(?:tham khảo|đăng ký|quyền lợi|xem thêm|tại đây|tìm hiểu)\s+(?:chi tiết|thêm)?[^:\n]*?:\s*$/gmi,
+      ""
+    );
 
     // Strip redundant Zalo text lines since the widget already renders the dedicated Chat Zalo button below
     text = text.replace(
@@ -782,6 +842,12 @@
     text = text.replace(
       /(?:(?:[-•*]\s*)?(?:Chỉ đường(?: Google Maps)?|Google Maps|Link chỉ đường)?\s*:\s*)?(?:\[[^\]]*\]\()?https:\/\/maps\.app\.goo\.gl\/[^\s\)\<\>]+/gi,
       ""
+    );
+
+    // Clean any raw collections URLs if leaked from LLM
+    text = text.replace(
+      /(?:tại\s+)?(?:\bhttps:\/\/rentzy\.vn\/collections\/[^\s\)\<\>]*)/gi,
+      "tại website Rentzy"
     );
 
     // 2. Highlight Phone Numbers -> Click to call hotline
@@ -819,14 +885,65 @@
 
     const lines = text.split(/\n/);
     const htmlLines = lines.map((line) => {
-      const bulletMatch = line.match(/^\s*[-•*]\s+(.+)/);
-      if (bulletMatch) {
-        return `<div class="rw-bullet-item"><span class="rw-bullet-dot">•</span><span class="rw-bullet-text">${bulletMatch[1]}</span></div>`;
+      const trimmed = line.trim();
+      if (!trimmed) return "";
+
+      // 1. Markdown Heading: ### Title or ## Title
+      const hMatch = trimmed.match(/^#{1,3}\s+(.+)/);
+      if (hMatch) {
+        return `<div class="rw-section-header"><span class="rw-sec-title">${hMatch[1]}</span></div>`;
       }
+
+      // 2. Note / Callout Box (Lưu ý / Ghi chú) - Tối giản, thanh lịch, KHÔNG icon đèn
+      const noteMatch = line.match(/^\s*(?:[-•*]\s*)?(?:<em>|<strong>)?(Lưu ý|Ghi chú)(?:<\/strong>|<\/em>)?:?\s*(.+)/i);
+      if (noteMatch) {
+        return `<div class="rw-note-box"><span class="rw-note-label">${noteMatch[1]}:</span><span class="rw-note-content">${noteMatch[2]}</span></div>`;
+      }
+
+      // 3. Section Headers (Ý chính / Tiêu đề mục lớn / Tên các gói hội viên)
+      // Dạng A: "1. <strong>Về hình thức đặt cọc:</strong> ..." hoặc "1. **Gói 2.990.000đ**"
+      const numSecMatch = line.match(/^\s*(\d+)\.\s+(?:<strong>)?((?:Về|Chính sách|Bảng giá|Quy trình|Thời gian|Quyền lợi|Hình thức|Gói|GÓI)[^:<]+)(?:<\/strong>)?:?\s*(.*)$/i);
+      if (numSecMatch) {
+        const badge = numSecMatch[1];
+        const title = numSecMatch[2];
+        const rest = numSecMatch[3] ? `<span class="rw-sec-desc">${numSecMatch[3]}</span>` : "";
+        const isPkg = /^gói/i.test(title);
+        return `<div class="rw-section-header ${isPkg ? 'rw-package-header' : ''}"><span class="rw-sec-badge">${badge}</span><span class="rw-sec-title">${title}</span>${rest}</div>`;
+      }
+
+      // Dạng B: "• Về hình thức đặt cọc: ..." hoặc "**Nhóm Gói Bạn Thân**"
+      const topicSecMatch = line.match(/^\s*(?:[-•*]\s+)?(?:<strong>)?((?:Về\s+(?:hình thức|chính sách|giá|bảng giá|quy trình|thời gian|gói)|Nhóm\s+Gói|Nhóm\s+gói)[^:<]+)(?:<\/strong>)?:?\s*(.*)$/i);
+      if (topicSecMatch) {
+        const title = topicSecMatch[1];
+        const rest = topicSecMatch[2] ? `<span class="rw-sec-desc">${topicSecMatch[2]}</span>` : "";
+        return `<div class="rw-section-header rw-group-header"><span class="rw-sec-title">${title}</span>${rest}</div>`;
+      }
+
+      // 4. Sub-items / Sub-options (Tiểu mục / Ý con thụt lề hoặc các phương án)
+      // Dạng A: Dòng bắt đầu bằng Cách 1/2, Bước 1/2, Phương án 1/2
+      const optMatch = line.match(/^\s*(?:[-•*]\s+)?((?:Cách|Bước|Phương án|Tùy chọn)\s*\d+[^:]*:\s*)(.+)/i);
+      if (optMatch) {
+        return `<div class="rw-sub-bullet-item"><span class="rw-sub-bullet-dot">›</span><span class="rw-sub-bullet-text"><strong class="rw-sub-opt-title">${optMatch[1]}</strong>${optMatch[2]}</span></div>`;
+      }
+
+      // Dạng B: Dòng có thụt lề 2+ khoảng trắng trước dấu gạch đầu dòng (indented sub-bullet)
+      const indentedBulletMatch = line.match(/^\s{2,}[-•*]\s+(.+)/);
+      if (indentedBulletMatch) {
+        return `<div class="rw-sub-bullet-item"><span class="rw-sub-bullet-dot">›</span><span class="rw-sub-bullet-text">${indentedBulletMatch[1]}</span></div>`;
+      }
+
+      // 5. Standard Numbered List item
       const numMatch = line.match(/^\s*(\d+)\.\s+(.+)/);
       if (numMatch) {
         return `<div class="rw-num-item"><span class="rw-num-idx">${numMatch[1]}.</span><span class="rw-num-text">${numMatch[2]}</span></div>`;
       }
+
+      // 6. Standard Bullet List item
+      const bulletMatch = line.match(/^\s*[-•*]\s+(.+)/);
+      if (bulletMatch) {
+        return `<div class="rw-bullet-item"><span class="rw-bullet-dot">•</span><span class="rw-bullet-text">${bulletMatch[1]}</span></div>`;
+      }
+
       return line;
     });
 
@@ -861,25 +978,18 @@
      ============================================================ */
 
   function renderChipButton(item) {
-    const isUpcoming = item.status === "upcoming";
-    const sublineHtml = isUpcoming
-      ? `<span class="rw-chip-subline rw-subline-upcoming">Upcoming</span>`
-      : `<span class="rw-chip-subline rw-subline-active">Sẵn sàng trải nghiệm</span>`;
-
     return `
       <button
         type="button"
-        class="rw-menu-chip ${isUpcoming ? "rw-chip-is-upcoming" : "rw-chip-is-active"}"
+        class="rw-menu-chip rw-chip-is-active"
         data-query="${esc(item.query)}"
         data-title="${esc(item.title)}"
-        data-upcoming="${isUpcoming ? "true" : "false"}"
       >
         <div class="rw-chip-text-group">
           <div class="rw-chip-title-line">
             <span class="rw-chip-emoji">${item.emoji}</span>
             <span class="rw-chip-label">${esc(item.title)}</span>
           </div>
-          ${sublineHtml}
         </div>
         <svg class="rw-chip-arrow" viewBox="0 0 24 24" aria-hidden="true">
           <path d="M8.59 16.59L13.17 12 8.59 7.41 10 6l6 6-6 6z"/>
@@ -890,64 +1000,18 @@
 
   function buildStarterMenuHTML() {
     const primaryHtml = PRIMARY_MENU.map(renderChipButton).join("");
-    const moreChipsHtml = MORE_MENU.map(renderChipButton).join("");
-
-    const moreToggleHtml = `
-      <button
-        type="button"
-        class="rw-menu-chip rw-chip-toggle-more ${isMoreExpanded ? "rw-more-is-open" : ""}"
-        id="rw-btn-more-toggle"
-        aria-expanded="${isMoreExpanded ? "true" : "false"}"
-        title="${isMoreExpanded ? "Thu gọn danh mục" : "Xem thêm các chủ đề khác"}"
-      >
-        <div class="rw-chip-text-group">
-          <div class="rw-chip-title-line">
-            <span class="rw-chip-emoji">${isMoreExpanded ? "📂" : "➕"}</span>
-            <span class="rw-chip-label">${isMoreExpanded ? "Thu gọn" : "Xem thêm"}</span>
-          </div>
-          <span class="rw-chip-subline rw-subline-more">${isMoreExpanded ? "Đóng danh mục" : "5 chủ đề khác"}</span>
-        </div>
-        <svg class="rw-chip-arrow rw-more-arrow-icon" viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M7.41 8.59L12 13.17l4.59-4.58L18 10l-6 6-6-6 1.41-1.41z"/>
-        </svg>
-      </button>
-    `;
-
     return `
-      <div class="rw-starter-primary-grid">
+      <div class="rw-starter-primary-grid rw-starter-4grid">
         ${primaryHtml}
-        ${moreToggleHtml}
-      </div>
-      <div class="rw-more-menu-panel ${isMoreExpanded ? "rw-more-panel-open" : ""}" id="rw-more-panel" aria-hidden="${!isMoreExpanded}">
-        <div class="rw-more-panel-header">
-          <span class="rw-more-panel-title">Chủ đề khác (${MORE_MENU.length}):</span>
-        </div>
-        <div class="rw-more-grid">
-          ${moreChipsHtml}
-        </div>
       </div>
     `;
   }
 
   /* ============================================================
-     INITIAL WELCOME BUBBLE HTML
+     INITIAL WELCOME BUBBLE HTML (IMAGE-FIRST HERO)
      ============================================================ */
 
   function buildWelcomeHTML() {
-    const occasionsHtml = WELCOME_OCCASIONS.map(
-      (item) => `
-        <button
-          type="button"
-          class="rw-welcome-chip"
-          data-query="${esc(item.query)}"
-          title="${esc(item.label)} (Upcoming)"
-        >
-          <span class="rw-wchip-label">${esc(item.label)}</span>
-          <span class="rw-wchip-badge">Upcoming</span>
-        </button>
-      `
-    ).join("");
-
     return `
       <div class="rw-welcome-area" id="rw-welcome-card" aria-label="Lời chào Rentzy">
         <div class="rw-msg rw-msg-bot">
@@ -955,10 +1019,7 @@
           <div class="rw-msg-content">
             <div class="rw-msg-bubble">
               <div class="rw-welcome-text">
-                Chào Nàng, hôm nay Nàng đang tìm trang phục cho dịp nào ạ?
-              </div>
-              <div class="rw-welcome-options">
-                ${occasionsHtml}
+                Chào Nàng! Nàng đã chọn được mẫu đầm ưng ý chưa ạ? Nàng chỉ cần gửi ảnh mẫu đầm Nàng thích để Rentzy tìm đồ và báo giá ngay nhé! Hoặc Nàng cũng có thể yêu cầu Chat với Sale bất cứ lúc nào ạ.
               </div>
             </div>
             <span class="rw-msg-time">${now()}</span>
@@ -1068,21 +1129,42 @@
           ${buildWelcomeHTML()}
         </main>
 
-        <!-- FOOTER INPUT -->
-        <div class="rw-footer">
-          <textarea
-            class="rw-input-box"
-            id="rw-input"
-            placeholder="Nhập câu hỏi cho Rentzy..."
-            rows="1"
-            autocomplete="off"
-            aria-label="Nhập câu hỏi cho Rentzy"
-          ></textarea>
-          <button class="rw-send-btn" id="rw-send" type="button" aria-label="Gửi tin nhắn">
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/>
-            </svg>
-          </button>
+        <!-- FOOTER INPUT CONTAINER -->
+        <div class="rw-footer-container">
+          <!-- ATTACHMENT PREVIEW -->
+          <div class="rw-attachment-preview" id="rw-attachment-preview" style="display: none;">
+            <div class="rw-attachment-thumb-box">
+              <img id="rw-attachment-thumb" src="" alt="Ảnh trang phục đính kèm" />
+            </div>
+            <div class="rw-attachment-meta">
+              <span class="rw-attachment-name" id="rw-attachment-name"></span>
+              <span class="rw-attachment-tag">Tìm đồ bằng hình ảnh AI</span>
+            </div>
+            <button class="rw-attachment-remove-btn" id="rw-attachment-remove" type="button" aria-label="Xóa ảnh">&times;</button>
+          </div>
+
+          <div class="rw-footer">
+            <input type="file" id="rw-file-input" accept="image/png,image/jpeg,image/webp,image/jpg" style="display: none;" />
+            <button class="rw-attach-btn" id="rw-attach-btn" type="button" aria-label="Đính kèm ảnh trang phục" title="Tìm đồ bằng hình ảnh">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path>
+                <circle cx="12" cy="13" r="4"></circle>
+              </svg>
+            </button>
+            <textarea
+              class="rw-input-box"
+              id="rw-input"
+              placeholder="Nhập câu hỏi hoặc tải ảnh tìm đồ..."
+              rows="1"
+              autocomplete="off"
+              aria-label="Nhập câu hỏi cho Rentzy"
+            ></textarea>
+            <button class="rw-send-btn" id="rw-send" type="button" aria-label="Gửi tin nhắn">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/>
+              </svg>
+            </button>
+          </div>
         </div>
 
         <div class="rw-footer-brand">
@@ -1120,6 +1202,9 @@
     const resetBtn = document.getElementById("rw-btn-reset");
     const sendBtn = document.getElementById("rw-send");
     const input = document.getElementById("rw-input");
+    const attachBtn = document.getElementById("rw-attach-btn");
+    const fileInput = document.getElementById("rw-file-input");
+    const removeAttachBtn = document.getElementById("rw-attachment-remove");
     const tooltip = document.getElementById("rw-tooltip");
     const tooltipClose = document.getElementById("rw-tooltip-close");
     const quickToggleBtn = document.getElementById("rw-quick-menu-toggle");
@@ -1130,6 +1215,15 @@
     if (resetBtn) resetBtn.addEventListener("click", resetChat);
     if (sendBtn) sendBtn.addEventListener("click", handleSend);
 
+    if (attachBtn && fileInput) {
+      attachBtn.addEventListener("click", () => fileInput.click());
+      fileInput.addEventListener("change", handleFileSelected);
+    }
+
+    if (removeAttachBtn) {
+      removeAttachBtn.addEventListener("click", clearSelectedImage);
+    }
+
     if (input) {
       input.addEventListener("keydown", (event) => {
         if (event.key === "Enter" && !event.shiftKey) {
@@ -1138,6 +1232,23 @@
         }
       });
       input.addEventListener("input", () => autoResize(input));
+
+      // Cho phép paste ảnh trực tiếp từ clipboard vào ô chat
+      input.addEventListener("paste", (event) => {
+        const items = (event.clipboardData || window.clipboardData)?.items;
+        if (items) {
+          for (let i = 0; i < items.length; i++) {
+            if (items[i].type && items[i].type.startsWith("image/")) {
+              const file = items[i].getAsFile();
+              if (file) {
+                event.preventDefault();
+                processImageFile(file);
+                break;
+              }
+            }
+          }
+        }
+      });
     }
 
     if (tooltip) {
@@ -1229,12 +1340,49 @@
     if (!button || isSending) return;
 
     const query = button.dataset.query;
+    if (query === "action:open_file_picker") {
+      const fileInput = document.getElementById("rw-file-input");
+      if (fileInput) fileInput.click();
+      return;
+    }
+    if (query === "action:find_outfit") {
+      handleFindOutfitAction();
+      return;
+    }
     if (query) {
       sendMessage(query);
     }
   }
 
+  function handleFindOutfitAction() {
+    appendUserMessage("Tìm trang phục");
+    appendBotResponse({
+      reply_message: "Chào Nàng! Nàng có thể mô tả trang phục cần tìm (như màu sắc, kiểu dáng, ngân sách hoặc dịp tiệc) hoặc chọn nhanh các danh mục đặc trưng của Rentzy dưới đây nhé:",
+      suggested_options: [
+        "👗 Đầm dạ hội sang trọng",
+        "✨ Đầm maxi / Dáng dài",
+        "💃 Đầm ngắn trẻ trung",
+        "💎 Set đồ & Áo vest thiết kế",
+        "🌸 Áo dài thiết kế",
+        "💰 Giá thuê dưới 300k"
+      ],
+      products: []
+    });
+
+    const input = document.getElementById("rw-input");
+    if (input) {
+      input.focus();
+    }
+  }
+
   function handleMessagesClick(event) {
+    const uploadHero = event.target.closest("#rw-welcome-upload-hero");
+    if (uploadHero) {
+      const fileInput = document.getElementById("rw-file-input");
+      if (fileInput) fileInput.click();
+      return;
+    }
+
     const welcomeChip = event.target.closest(".rw-welcome-chip");
     if (welcomeChip && !isSending) {
       const query = welcomeChip.dataset.query;
@@ -1252,6 +1400,55 @@
       }
       return;
     }
+  }
+
+  /* ============================================================
+     FILE UPLOAD & VISUAL SEARCH HANDLERS
+     ============================================================ */
+
+  function handleFileSelected(event) {
+    const file = event.target.files && event.target.files[0];
+    if (file) {
+      processImageFile(file);
+    }
+  }
+
+  function processImageFile(file) {
+    if (!file.type || !file.type.startsWith("image/")) {
+      alert("Vui lòng chọn tệp hình ảnh hợp lệ (PNG, JPG, WEBP).");
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      alert("Dung lượng hình ảnh quá lớn (tối đa 5MB).");
+      return;
+    }
+
+    selectedImageFile = file;
+
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      selectedImageDataUrl = e.target.result;
+      const previewEl = document.getElementById("rw-attachment-preview");
+      const thumbEl = document.getElementById("rw-attachment-thumb");
+      const nameEl = document.getElementById("rw-attachment-name");
+      if (previewEl && thumbEl && nameEl) {
+        thumbEl.src = selectedImageDataUrl;
+        nameEl.textContent = file.name;
+        previewEl.style.display = "flex";
+      }
+      const input = document.getElementById("rw-input");
+      if (input) input.focus();
+    };
+    reader.readAsDataURL(file);
+  }
+
+  function clearSelectedImage() {
+    selectedImageFile = null;
+    selectedImageDataUrl = null;
+    const fileInput = document.getElementById("rw-file-input");
+    if (fileInput) fileInput.value = "";
+    const previewEl = document.getElementById("rw-attachment-preview");
+    if (previewEl) previewEl.style.display = "none";
   }
 
   /* ============================================================
@@ -1281,14 +1478,23 @@
 
   function handleSend() {
     const input = document.getElementById("rw-input");
-    const text = input.value.trim();
+    const text = input ? input.value.trim() : "";
 
-    if (!text || isSending) return;
+    if ((!text && !selectedImageFile) || isSending) return;
 
-    input.value = "";
-    input.style.height = "36px";
+    if (input) {
+      input.value = "";
+      input.style.height = "36px";
+    }
 
-    sendMessage(text);
+    if (selectedImageFile) {
+      const fileToSend = selectedImageFile;
+      const dataUrlToSend = selectedImageDataUrl;
+      clearSelectedImage();
+      sendVisualSearch(fileToSend, text, dataUrlToSend);
+    } else {
+      sendMessage(text);
+    }
   }
 
   /* ============================================================
@@ -1345,10 +1551,16 @@
   function resetChat() {
     if (isSending) return;
 
+    clearSelectedImage();
     isMoreExpanded = false;
     quickMenuVisible = true;
     updateQuickMenuUI();
     updateStarterMenuUI();
+
+    // Làm mới Session ID để xóa sạch ngữ cảnh và bắt đầu phiên mới
+    const newSessionId = "rz_" + Math.random().toString(36).slice(2, 10) + "_" + Date.now();
+    localStorage.setItem("rentzy_askme_session_id", newSessionId);
+    SESSION_ID = newSessionId;
 
     const messages = document.getElementById("rw-messages");
     if (messages) {
@@ -1380,16 +1592,23 @@
      APPEND USER MESSAGE
      ============================================================ */
 
-  function appendUserMessage(text) {
+  function appendUserMessage(text, imageSrc) {
     const container = document.getElementById("rw-messages");
     if (!container) return;
 
     const element = document.createElement("div");
     element.className = "rw-msg rw-msg-user";
+
+    const imgPreviewHtml = imageSrc
+      ? `<div class="rw-user-img-preview"><img src="${esc(imageSrc)}" alt="Ảnh trang phục đã gửi" /></div>`
+      : "";
+    const textHtml = text ? `<div>${esc(text)}</div>` : "";
+
     element.innerHTML = `
       <div class="rw-msg-content">
         <div class="rw-msg-bubble">
-          ${esc(text)}
+          ${imgPreviewHtml}
+          ${textHtml}
         </div>
         <span class="rw-msg-time">${now()}</span>
       </div>
@@ -1433,7 +1652,7 @@
   }
 
   /* ============================================================
-     APPEND BOT RESPONSE
+     APPEND BOT RESPONSE (WITH PRODUCT CARDS SUPPORT)
      ============================================================ */
 
   function appendBotResponse(data) {
@@ -1447,15 +1666,51 @@
 
     const text = renderMarkdown(data.reply_message || "");
 
+    let productsHtml = "";
+    if (data.products && Array.isArray(data.products) && data.products.length > 0) {
+      productsHtml = `
+        <div class="rw-product-cards-carousel">
+          ${data.products
+          .map((p) => {
+            const priceFormatted = (p.rental_price || 0).toLocaleString("vi-VN") + "đ";
+            const sizes = p.available_sizes && p.available_sizes.length > 0 ? p.available_sizes.join(", ") : "Freesize";
+            const matchScore = p.similarity_score ? `${Math.round(p.similarity_score * 100)}% match` : "Tương đồng";
+            const detailUrl = p.product_detail_url || "https://rentzy.vn";
+            const imgUrl = p.primary_image_url || "";
+            return `
+                <div class="rw-product-card">
+                  <div class="rw-product-img-wrap">
+                    <img src="${esc(imgUrl)}" alt="${esc(p.name)}" class="rw-product-img" loading="lazy" />
+                    <span class="rw-product-match-badge">${esc(matchScore)}</span>
+                  </div>
+                  <div class="rw-product-details">
+                    <h4 class="rw-product-title" title="${esc(p.name)}">${esc(p.name)}</h4>
+                    <div class="rw-product-meta">
+                      <span class="rw-product-price">${priceFormatted}<small>/3N</small></span>
+                      <span class="rw-product-size">Size: ${esc(sizes)}</span>
+                    </div>
+                    ${p.rerank_reason ? `<div class="rw-product-reason" title="${esc(p.rerank_reason)}">${esc(p.rerank_reason)}</div>` : ""}
+                    <a href="${esc(detailUrl)}" target="_blank" rel="noopener noreferrer" class="rw-product-link-btn">
+                      Xem chi tiết ↗
+                    </a>
+                  </div>
+                </div>
+              `;
+          })
+          .join("")}
+        </div>
+      `;
+    }
+
     let inner = `
       <div class="rw-bot-icon" aria-hidden="true">R</div>
       <div class="rw-msg-content">
         <div class="rw-msg-bubble">
           <div class="rw-message-text">${text}</div>
+          ${productsHtml}
     `;
 
     if (
-      data.need_clarification &&
       Array.isArray(data.suggested_options) &&
       data.suggested_options.length > 0
     ) {
@@ -1463,18 +1718,16 @@
         <div class="rw-quick-replies">
           ${data.suggested_options
           .map((option) => {
-            const isUpcoming = /\((?:upcoming|sắp ra mắt)\)|\[(?:upcoming|sắp ra mắt)\]/i.test(option);
             const cleanText = option.replace(/\s*[\(\[](?:upcoming|sắp ra mắt)[\)\]]\s*/gi, "").trim();
             return `
                 <button
                   type="button"
-                  class="rw-pill-btn ${isUpcoming ? "rw-pill-is-upcoming" : ""}"
+                  class="rw-pill-btn"
                   data-opt="${esc(cleanText)}"
                   data-raw="${esc(option)}"
-                  title="${isUpcoming ? "Tính năng sắp ra mắt (Upcoming)" : esc(cleanText)}"
+                  title="${esc(cleanText)}"
                 >
                   <span class="rw-pill-text">${esc(cleanText)}</span>
-                  ${isUpcoming ? `<span class="rw-pill-badge">Upcoming</span>` : ""}
                 </button>
               `;
           })
@@ -1520,7 +1773,7 @@
   }
 
   /* ============================================================
-     SEND MESSAGE TO API
+     SEND MESSAGE (TEXT) TO API
      ============================================================ */
 
   function sendMessage(text) {
@@ -1558,6 +1811,55 @@
         appendBotResponse({
           reply_message:
             "Dạ hiện tại kết nối máy chủ đang bận. Nàng vui lòng thử lại sau hoặc nhắn trực tiếp Zalo nhé!",
+          suggest_sales: true
+        });
+      })
+      .finally(() => {
+        isSending = false;
+        if (sendBtn) sendBtn.disabled = false;
+      });
+  }
+
+  /* ============================================================
+     SEND VISUAL SEARCH (MULTIPART IMAGE) TO API
+     ============================================================ */
+
+  function sendVisualSearch(file, text, dataUrl) {
+    if (!file || isSending) return;
+
+    isSending = true;
+
+    const sendBtn = document.getElementById("rw-send");
+    if (sendBtn) sendBtn.disabled = true;
+
+    const displayText = text || "Tìm trang phục tương tự mẫu này";
+    appendUserMessage(displayText, dataUrl);
+    showTyping();
+
+    const formData = new FormData();
+    formData.append("image", file);
+    formData.append("session_id", SESSION_ID);
+    if (text) {
+      formData.append("message", text);
+    }
+
+    fetch(`${apiBaseUrl}/api/v1/products/visual-search`, {
+      method: "POST",
+      body: formData
+    })
+      .then((response) => {
+        if (!response.ok) {
+          throw new Error(`HTTP ${response.status}`);
+        }
+        return response.json();
+      })
+      .then((data) => {
+        appendBotResponse(data);
+      })
+      .catch((err) => {
+        appendBotResponse({
+          reply_message:
+            "Dạ hiện tại kết nối tìm kiếm hình ảnh đang bận. Nàng vui lòng thử lại sau hoặc nhắn trực tiếp Zalo để CSKH hỗ trợ Nàng nhé!",
           suggest_sales: true
         });
       })

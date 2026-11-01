@@ -22,6 +22,7 @@ __pycache__/
 .coverage
 htmlcov/
 .tox/
+tests/
 
 # IDE & OS Files
 .vscode/
@@ -36,6 +37,27 @@ desktop.ini
 *.log
 scratch/
 tmp/
+
+# Prompts, Scratch, Docs & Scripts
+[Pp]romt/
+[Pp]rompt/
+[Pp]rompts/
+scripts/
+docs/
+
+# CodeGraph & Knowledge Graph Indexing
+.codegraph/
+codegraph/
+.mcp.json
+*.mcp.json
+.mcp/
+
+# AI Assistant & IDE Agent Metadata
+.agents/
+.cursor/
+.claude/
+.codex/
+.gemini/
 
 # Data & Docker volume mounts (nếu có lưu local)
 data/

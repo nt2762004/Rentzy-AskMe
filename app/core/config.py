@@ -19,6 +19,7 @@ class Settings(BaseSettings):
     QDRANT_PORT: int = 6333
     QDRANT_API_KEY: Optional[str] = None
     QDRANT_COLLECTION_NAME: str = "rentzy_knowledge"
+    QDRANT_PRODUCT_COLLECTION_NAME: str = "rentzy_product_images"
     QDRANT_URL: str = "http://localhost:6333"
 
     # Redis Config
@@ -40,6 +41,12 @@ class Settings(BaseSettings):
     ]
     EMBEDDING_MODEL_NAME: str = "gemini-embedding-2"
     EMBEDDING_DIMENSION: int = 3072
+
+    # Feature Flags
+    ENABLE_PRODUCT_RECOMMENDATIONS: bool = False
+
+    # SerpApi (Google Lens Reverse Search) Config
+    SERPAPI_KEY: Optional[str] = None
 
     # Meta (Facebook Messenger & Instagram) Config
     META_VERIFY_TOKEN: str = "rentzy_meta_2026"

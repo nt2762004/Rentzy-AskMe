@@ -9,6 +9,9 @@ from app.db.qdrant import get_qdrant_client
 from app.core.config import settings
 from typing import List, Dict, Any, Optional
 import uuid
+import logging
+
+logger = logging.getLogger(__name__)
 
 class IngestionService:
     def __init__(self, qdrant_client: Optional[QdrantClient] = None):
@@ -49,9 +52,24 @@ class IngestionService:
 
         # 2. Tạo chunks
         chunks = text_chunker.chunk_document(doc_id=doc_id, doc=doc_create)
-        
+        if not chunks:
+            db.commit()
+            db.refresh(db_doc)
+            return db_doc
+
+        # Tạo vector embedding theo batch (tối đa 50 chunks/lần) để tăng tốc 15-20x
+        texts = [chk["content"] for chk in chunks]
+        batch_size = 50
+        vectors: List[List[float]] = []
+        for i in range(0, len(texts), batch_size):
+            batch_texts = texts[i:i + batch_size]
+            vectors.extend(embedding_service.generate_embeddings_batch(batch_texts))
+
+        if len(vectors) != len(chunks):
+            raise ValueError(f"Lỗi tạo vector: Số lượng vector ({len(vectors)}) không khớp với số lượng chunks ({len(chunks)})")
+
         qdrant_points = []
-        for chk in chunks:
+        for chk, vector in zip(chunks, vectors):
             # 3. Ghi DocumentChunk vào Postgres
             db_chunk = DocumentChunk(
                 id=str(uuid.uuid4()),
@@ -62,24 +80,36 @@ class IngestionService:
             )
             db.add(db_chunk)
 
-            # 4. Generate vector
-            vector = embedding_service.generate_embedding(chk["content"])
-
-            # 5. Payload cho Qdrant (Lưu toàn bộ Metadata & Tách riêng Question / Answer)
+            # 5. Payload cho Qdrant (Lưu toàn bộ Metadata theo cấu trúc mới)
+            m = chk["metadata"]
+            clean_content = chk.get("clean_content") or chk["content"]
             payload = {
                 "document_id": doc_id,
+                "document_title": m.document_title or db_doc.title,
+                "chunk_id": m.chunk_id,
                 "chunk_index": chk["chunk_index"],
-                "content": chk["content"],
-                "record_id": chk["metadata"].record_id,
-                "sub_topic": chk["metadata"].sub_topic,
-                "question": chk["metadata"].question,
-                "answer": chk["metadata"].answer,
-                "status": chk["metadata"].status,
-                "topic": chk["metadata"].topic,
-                "source_url": chk["metadata"].source_url,
-                "updated_at": chk["metadata"].updated_at,
-                "approver": chk["metadata"].approver,
-                "version": chk["metadata"].version
+                "total_chunks": m.total_chunks,
+                "prev_chunk_id": m.prev_chunk_id,
+                "next_chunk_id": m.next_chunk_id,
+                "section_title": m.section_title,
+                "parent_section": m.parent_section,
+                "heading_level": m.heading_level,
+                "breadcrumb": m.breadcrumb,
+                "content_type": m.content_type or "policy_rule",
+                "content": clean_content,
+                "key_terms": m.key_terms or [],
+                "record_id": m.record_id,
+                "topic": m.topic,
+                "sub_topic": m.sub_topic,
+                "target_audience": m.target_audience,
+                "status": m.status,
+                "version": m.version,
+                "effective_date": m.effective_date or m.updated_at,
+                "updated_at": m.updated_at,
+                "approver": m.approver,
+                "source_url": m.source_url,
+                "question": m.question,
+                "answer": m.answer,
             }
 
             qdrant_points.append(models.PointStruct(
@@ -147,5 +177,220 @@ class IngestionService:
             )
 
         return True
+
+    def delete_documents_batch(self, db: Session, doc_ids: List[str]) -> int:
+        """
+        Xóa hàng loạt tài liệu khỏi PostgreSQL và dọn sạch toàn bộ vector points liên quan trên Qdrant.
+        """
+        if not doc_ids:
+            return 0
+
+        # 1. Thu thập toàn bộ qdrant_point_id của các tài liệu
+        chunks = db.query(DocumentChunk).filter(DocumentChunk.document_id.in_(doc_ids)).all()
+        point_ids = [c.qdrant_point_id for c in chunks if c.qdrant_point_id]
+
+        # 2. Xóa tài liệu khỏi PostgreSQL (cascade tự xóa DocumentChunk)
+        deleted_count = db.query(Document).filter(Document.id.in_(doc_ids)).delete(synchronize_session=False)
+        db.commit()
+
+        # 3. Xóa vector points trên Qdrant Cloud theo batch
+        if point_ids:
+            try:
+                self.client.delete(
+                    collection_name=settings.QDRANT_COLLECTION_NAME,
+                    points_selector=models.PointIdsList(points=point_ids)
+                )
+            except Exception:
+                pass
+
+        return deleted_count
+
+    def update_document_content(self, db: Session, doc_id: str, doc_update: DocumentUpdate) -> Optional[Document]:
+        """
+        Cập nhật toàn diện nội dung hoặc metadata của tài liệu:
+        - Tự động xóa các vector cũ trên Qdrant.
+        - Cắt lại chunks mới theo cấu trúc phân cấp (Hierarchical Chunking).
+        - Tính toán lại vector embedding và cập nhật đồng bộ lên Qdrant Cloud.
+        """
+        db_doc = db.query(Document).filter(Document.id == doc_id).first()
+        if not db_doc:
+            return None
+
+        # 1. Cập nhật các trường cơ bản
+        if doc_update.title is not None:
+            db_doc.title = doc_update.title
+        if doc_update.topic is not None:
+            db_doc.topic = doc_update.topic
+        if doc_update.sub_topic is not None:
+            db_doc.sub_topic = doc_update.sub_topic
+        if doc_update.approver is not None:
+            db_doc.approver = doc_update.approver
+        if doc_update.version is not None:
+            db_doc.version = doc_update.version
+        if doc_update.status is not None:
+            db_doc.status = doc_update.status
+        if doc_update.source_url is not None:
+            db_doc.source_url = doc_update.source_url
+        if doc_update.updated_at is not None:
+            db_doc.updated_at = doc_update.updated_at
+
+        content_changed = doc_update.content is not None and doc_update.content != db_doc.content
+        if doc_update.content is not None:
+            db_doc.content = doc_update.content
+
+        # 2. Nếu nội dung hoặc tiêu đề thay đổi -> Re-chunk & Re-embed toàn bộ
+        if content_changed or doc_update.title is not None:
+            # Xóa các chunks cũ cả DB và Qdrant
+            old_chunks = db.query(DocumentChunk).filter(DocumentChunk.document_id == doc_id).all()
+            old_point_ids = [c.qdrant_point_id for c in old_chunks]
+
+            for c in old_chunks:
+                db.delete(c)
+            db.flush()
+
+            if old_point_ids:
+                try:
+                    self.client.delete(
+                        collection_name=settings.QDRANT_COLLECTION_NAME,
+                        points_selector=models.PointIdsList(points=old_point_ids)
+                    )
+                except Exception as e:
+                    logger.warning(f"Lỗi xóa vector cũ trên Qdrant ({e})")
+
+            # Tạo DocumentCreate giả lập để chạy HierarchicalChunker
+            from app.schemas.knowledge import DocumentMetadata, DocumentCreate
+            meta = DocumentMetadata(
+                record_id=db_doc.record_id,
+                document_title=db_doc.title,
+                topic=db_doc.topic,
+                sub_topic=db_doc.sub_topic,
+                status=db_doc.status,
+                version=db_doc.version,
+                updated_at=db_doc.updated_at,
+                approver=db_doc.approver,
+                source_url=db_doc.source_url,
+                breadcrumb=f"[{db_doc.title}]",
+                content_type="policy_rule",
+            )
+            doc_create = DocumentCreate(title=db_doc.title, content=db_doc.content, metadata=meta)
+
+            # Cắt chunks mới
+            new_chunks = text_chunker.chunk_document(doc_id=doc_id, doc=doc_create)
+            qdrant_points = []
+
+            if new_chunks:
+                texts = [chk["content"] for chk in new_chunks]
+                batch_size = 50
+                vectors: List[List[float]] = []
+                for i in range(0, len(texts), batch_size):
+                    batch_texts = texts[i:i + batch_size]
+                    vectors.extend(embedding_service.generate_embeddings_batch(batch_texts))
+
+                if len(vectors) != len(new_chunks):
+                    raise ValueError(f"Lỗi tạo vector: Số lượng vector ({len(vectors)}) không khớp với số lượng chunks ({len(new_chunks)})")
+
+                for chk, vector in zip(new_chunks, vectors):
+                    db_chunk = DocumentChunk(
+                        id=str(uuid.uuid4()),
+                        document_id=doc_id,
+                        chunk_index=chk["chunk_index"],
+                        content=chk["content"],
+                        qdrant_point_id=chk["point_id"]
+                    )
+                    db.add(db_chunk)
+
+                    m = chk["metadata"]
+                    clean_content = chk.get("clean_content") or chk["content"]
+
+                    payload = {
+                        "document_id": doc_id,
+                        "document_title": m.document_title or db_doc.title,
+                        "chunk_id": m.chunk_id,
+                        "chunk_index": chk["chunk_index"],
+                        "total_chunks": m.total_chunks,
+                        "prev_chunk_id": m.prev_chunk_id,
+                        "next_chunk_id": m.next_chunk_id,
+                        "section_title": m.section_title,
+                        "parent_section": m.parent_section,
+                        "heading_level": m.heading_level,
+                        "breadcrumb": m.breadcrumb,
+                        "content_type": m.content_type or "policy_rule",
+                        "content": clean_content,
+                        "key_terms": m.key_terms or [],
+                        "record_id": m.record_id,
+                        "topic": m.topic,
+                        "sub_topic": m.sub_topic,
+                        "target_audience": m.target_audience,
+                        "status": m.status,
+                        "version": m.version,
+                        "effective_date": m.effective_date or m.updated_at,
+                        "updated_at": m.updated_at,
+                        "approver": m.approver,
+                        "source_url": m.source_url,
+                        "question": m.question,
+                        "answer": m.answer,
+                    }
+
+                    qdrant_points.append(models.PointStruct(
+                        id=chk["point_id"],
+                        vector=vector,
+                        payload=payload
+                    ))
+
+            if qdrant_points:
+                self.client.upsert(
+                    collection_name=settings.QDRANT_COLLECTION_NAME,
+                    points=qdrant_points
+                )
+        else:
+            # Nếu chỉ đổi metadata (status, topic...), cập nhật payload các điểm hiện có
+            chunks = db.query(DocumentChunk).filter(DocumentChunk.document_id == doc_id).all()
+            point_ids = [c.qdrant_point_id for c in chunks]
+            if point_ids:
+                payload_patch = {}
+                if doc_update.status is not None:
+                    payload_patch["status"] = doc_update.status
+                if doc_update.topic is not None:
+                    payload_patch["topic"] = doc_update.topic
+                if doc_update.sub_topic is not None:
+                    payload_patch["sub_topic"] = doc_update.sub_topic
+                if doc_update.approver is not None:
+                    payload_patch["approver"] = doc_update.approver
+                if doc_update.version is not None:
+                    payload_patch["version"] = doc_update.version
+
+                if payload_patch:
+                    self.client.set_payload(
+                        collection_name=settings.QDRANT_COLLECTION_NAME,
+                        payload=payload_patch,
+                        points=point_ids
+                    )
+
+        db.commit()
+        db.refresh(db_doc)
+        return db_doc
+
+    def get_collection_stats(self, db: Session) -> Dict[str, Any]:
+        """Lấy số liệu thống kê thực tế giữa PostgreSQL và Qdrant Cloud."""
+        total_docs = db.query(Document).count()
+        active_docs = db.query(Document).filter(Document.status == "active").count()
+        inactive_docs = db.query(Document).filter(Document.status == "inactive").count()
+        total_chunks = db.query(DocumentChunk).count()
+
+        qdrant_points = 0
+        try:
+            info = self.client.get_collection(settings.QDRANT_COLLECTION_NAME)
+            qdrant_points = info.points_count
+        except Exception as e:
+            logger.warning(f"Không thể đọc stats từ Qdrant: {e}")
+
+        return {
+            "total_documents": total_docs,
+            "active_documents": active_docs,
+            "inactive_documents": inactive_docs,
+            "total_chunks": total_chunks,
+            "qdrant_points_count": qdrant_points,
+            "collection_name": settings.QDRANT_COLLECTION_NAME,
+        }
 
 ingestion_service = IngestionService()

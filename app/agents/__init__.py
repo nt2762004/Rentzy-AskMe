@@ -1,21 +1,34 @@
 """
-Rentzy Multi-Agent System Package
-=================================
-Mỗi sub-agent chịu trách nhiệm một domain nghiệp vụ riêng biệt, được tổ chức
-thành từng folder module hóa chuẩn (state, prompts, nodes, graph):
+Rentzy Multi-Agent System Package (4-Core Architecture)
+=======================================================
+Hệ thống Multi-Agent của Rentzy được tổ chức thành 4 Core Sub-Agents chuyên trách:
 
-Available Sub-Agents:
----------------------
-- `membership`: Quản lý gói hội viên & quyền lợi thành viên
-- `overview`: Quản lý thông tin giới thiệu thương hiệu, showroom, hotline
-- `support`: Quản lý tư vấn, CSKH, hotline và hỗ trợ đơn hàng
-- `policy`: Quản lý chính sách đặt cọc, hoàn cọc, giá thuê, giao nhận
-- `catalog`: Quản lý tìm kiếm sản phẩm, báo giá trang phục, thanh lý đồ
+1. `overview`: Đại sứ Tri thức toàn diện (Universal Knowledge Agent)
+   - Truy xuất toàn bộ tri thức của Rentzy trên Qdrant & DB (Giới thiệu, Showroom, Chính sách cọc, Hoàn cọc, Giá thuê, Giao nhận, Hàng nhập mới từ hãng, Gói Membership).
+
+2. `product`: Chuyên gia Sản phẩm & Stylist (Product & Stylist Agent)
+   - Tìm kiếm trang phục theo màu sắc, kích cỡ, dịp tiệc, ngân sách và tư vấn qua hình ảnh (Gemini Multimodal Vision).
+
+3. `booking`: Đặt lịch & Đăng ký gói (Booking & Membership Agent - Upcoming)
+   - Tiếp nhận các yêu cầu giữ đồ, đặt thuê theo ngày hoặc kích hoạt gói Membership.
+
+4. `support`: Kênh Chăm sóc khách hàng (Customer Support Agent)
+   - Xử lý khiếu nại, sự cố giao nhận, kết nối gặp nhân viên tư vấn/sale và thông tin Hotline.
 """
 
-from app.agents import membership, overview, support, policy, catalog
+from app.agents import overview, product, booking, support
 
-__all__ = ["membership", "overview", "support", "policy", "catalog"]
+# Backward-compatible references
+from app.agents import overview as policy
+from app.agents import overview as membership
+from app.agents import product as catalog
 
-
-
+__all__ = [
+    "overview",
+    "product",
+    "booking",
+    "support",
+    "policy",
+    "membership",
+    "catalog",
+]

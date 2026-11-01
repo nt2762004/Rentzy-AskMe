@@ -1,0 +1,29 @@
+from pydantic import BaseModel, Field
+from typing import Optional, List, Dict, Any
+
+
+class ProductCard(BaseModel):
+    product_id: str = Field(..., description="Mã sản phẩm SKU của Rentzy")
+    name: str = Field(..., description="Tên trang phục")
+    category: str = Field(..., description="Phân loại (dress, evening_dress, skirt, top, pants)")
+    color: Optional[str] = Field(default=None, description="Màu sắc chính")
+    rental_price: int = Field(..., description="Giá thuê niêm yết (VNĐ)")
+    brand_price: Optional[int] = Field(default=None, description="Giá mua mới thương hiệu")
+    available_sizes: List[str] = Field(default_factory=list, description="Danh sách size có sẵn (S, M, L, F)")
+    primary_image_url: Optional[str] = Field(default=None, description="Đường dẫn ảnh đại diện sản phẩm")
+    product_detail_url: Optional[str] = Field(default=None, description="Link xem chi tiết sản phẩm trên website Rentzy")
+    status: str = Field(default="active", description="Trạng thái sản phẩm (active)")
+    description: Optional[str] = Field(default="", description="Mô tả kiểu dáng, chất liệu")
+    similarity_score: float = Field(..., description="Độ tương đồng thị giác Cosine (0.00 -> 1.00)")
+    rerank_reason: Optional[str] = Field(default=None, description="Lý do đánh giá tương đồng của Stylist AI")
+
+
+class VisualSearchResponse(BaseModel):
+    session_id: str = Field(..., description="ID phiên hội thoại")
+    intent: str = Field(default="product_search", description="Mã Intent")
+    intent_title: str = Field(default="Tìm kiếm Trang phục bằng Hình ảnh", description="Tên Intent")
+    reply_message: str = Field(..., description="Lời thoại tư vấn của AI")
+    total_found: int = Field(default=0, description="Tổng số sản phẩm tìm thấy")
+    products: List[ProductCard] = Field(default_factory=list, description="Danh sách thẻ sản phẩm gợi ý")
+    suggested_options: Optional[List[str]] = Field(default=None, description="Gợi ý thao tác nhanh tiếp theo")
+    handled_by: str = Field(default="catalog_visual_agent", description="Agent xử lý")

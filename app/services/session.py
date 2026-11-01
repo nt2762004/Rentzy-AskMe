@@ -51,11 +51,14 @@ class SessionService:
                 if hash_data:
                     messages_raw = json.loads(hash_data.get("messages", "[]"))
                     messages = [ChatMessage(**m) for m in messages_raw]
+                    focused_raw = hash_data.get("focused_product")
+                    focused_product = json.loads(focused_raw) if focused_raw else None
                     return SessionState(
                         session_id=session_id,
                         messages=messages,
                         fallback_count=int(hash_data.get("fallback_count", 0)),
                         current_intent=hash_data.get("current_intent") or None,
+                        focused_product=focused_product,
                         created_at=hash_data.get("created_at", datetime.now().isoformat()),
                         updated_at=hash_data.get("updated_at", datetime.now().isoformat())
                     )
@@ -96,6 +99,7 @@ class SessionService:
             "session_id": session.session_id,
             "fallback_count": str(session.fallback_count),
             "current_intent": session.current_intent or "",
+            "focused_product": json.dumps(session.focused_product, ensure_ascii=False) if session.focused_product else "",
             "created_at": str(session.created_at),
             "updated_at": str(session.updated_at),
             "messages": messages_pretty_json
@@ -119,6 +123,18 @@ class SessionService:
             session.current_intent = intent
         self.save_session(session)
         return session
+
+    def set_focused_product(self, session_id: str, product: Optional[Dict[str, Any]]) -> SessionState:
+        """Lưu hoặc cập nhật sản phẩm đang được khách quan tâm vào phiên làm việc."""
+        session = self.get_session(session_id)
+        session.focused_product = product
+        self.save_session(session)
+        return session
+
+    def get_focused_product(self, session_id: str) -> Optional[Dict[str, Any]]:
+        """Lấy thông tin sản phẩm đang được thảo luận gần nhất trong phiên."""
+        session = self.get_session(session_id)
+        return session.focused_product
 
     def reset_fallback_count(self, session_id: str) -> SessionState:
         """Đặt lại biến đếm số lần thất bại (Fallback count = 0)."""

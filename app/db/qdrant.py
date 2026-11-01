@@ -53,11 +53,14 @@ def init_qdrant_collection(client: QdrantClient = None, force_recreate: bool = F
             )
         )
 
-    # Đánh chỉ mục Payload Index cho các trường Metadata quan trọng
+    # Đánh chỉ mục Payload Index cho các trường Metadata quan trọng phục vụ lọc nhanh
     payload_fields = [
         ("status", models.PayloadSchemaType.KEYWORD),
         ("topic", models.PayloadSchemaType.KEYWORD),
         ("sub_topic", models.PayloadSchemaType.KEYWORD),
+        ("content_type", models.PayloadSchemaType.KEYWORD),
+        ("target_audience", models.PayloadSchemaType.KEYWORD),
+        ("heading_level", models.PayloadSchemaType.INTEGER),
         ("record_id", models.PayloadSchemaType.KEYWORD),
         ("approver", models.PayloadSchemaType.KEYWORD),
         ("version", models.PayloadSchemaType.KEYWORD),
@@ -66,8 +69,72 @@ def init_qdrant_collection(client: QdrantClient = None, force_recreate: bool = F
     ]
 
     for field_name, field_type in payload_fields:
-        client.create_payload_index(
+        try:
+            client.create_payload_index(
+                collection_name=collection_name,
+                field_name=field_name,
+                field_schema=field_type
+            )
+        except Exception:
+            pass
+
+
+def init_product_image_collection(client: QdrantClient = None, force_recreate: bool = False) -> None:
+    """
+    Khởi tạo collection 'rentzy_product_images' trong Qdrant
+    chuyên lưu trữ Vector ảnh sản phẩm 3072 chiều và đánh Payload Index
+    cho các trường: product_id, category, color, status, rental_price, available_sizes.
+    """
+    try:
+        if client is None:
+            client = get_qdrant_client()
+
+        collection_name = settings.QDRANT_PRODUCT_COLLECTION_NAME
+
+        collections = client.get_collections().collections
+        collection_names = [c.name for c in collections]
+    except Exception as exc:
+        logger.warning(f"Không thể kết nối Qdrant ({exc}). Bỏ qua bước kiểm tra product collection.")
+        return
+
+    need_recreate = force_recreate
+    if collection_name in collection_names and not force_recreate:
+        info = client.get_collection(collection_name)
+        params = info.config.params
+        if hasattr(params.vectors, 'size') and params.vectors.size != settings.EMBEDDING_DIMENSION:
+            need_recreate = True
+
+    if need_recreate and collection_name in collection_names:
+        client.delete_collection(collection_name)
+        collection_names.remove(collection_name)
+
+    if collection_name not in collection_names:
+        logger.info(f"Khởi tạo Qdrant Collection mới: '{collection_name}' ({settings.EMBEDDING_DIMENSION} dims, Cosine)")
+        client.create_collection(
             collection_name=collection_name,
-            field_name=field_name,
-            field_schema=field_type
+            vectors_config=models.VectorParams(
+                size=settings.EMBEDDING_DIMENSION,
+                distance=models.Distance.COSINE
+            )
         )
+
+    # Đánh chỉ mục Payload Index phục vụ lọc nghiệp vụ nhanh
+    payload_fields = [
+        ("product_id", models.PayloadSchemaType.KEYWORD),
+        ("category", models.PayloadSchemaType.KEYWORD),
+        ("color", models.PayloadSchemaType.KEYWORD),
+        ("status", models.PayloadSchemaType.KEYWORD),
+        ("rental_price", models.PayloadSchemaType.INTEGER),
+        ("available_sizes", models.PayloadSchemaType.KEYWORD),
+    ]
+
+    for field_name, field_type in payload_fields:
+        try:
+            client.create_payload_index(
+                collection_name=collection_name,
+                field_name=field_name,
+                field_schema=field_type
+            )
+        except Exception:
+            pass
+

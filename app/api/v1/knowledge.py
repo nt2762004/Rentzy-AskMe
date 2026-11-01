@@ -1,17 +1,161 @@
-from fastapi import APIRouter, Depends, HTTPException, status, Query
-from sqlalchemy.orm import Session
-from typing import List, Optional
+from fastapi import APIRouter, Depends, HTTPException, status, Query, UploadFile, File, Form
+from sqlalchemy.orm import Session, selectinload
+from typing import List, Optional, Dict, Any
+from app.core.config import settings
 from app.db.postgres import get_db
-from app.models.document import Document
+from app.models.document import Document, DocumentChunk
 from app.schemas.knowledge import (
-    DocumentCreate, DocumentResponse, DocumentMetadata,
-    SearchRequest, SearchResponse
+    DocumentCreate, DocumentUpdate, DocumentResponse, DocumentMetadata,
+    SearchRequest, SearchResponse, BatchDeleteRequest, BatchDeleteResponse
 )
 from app.services.extractor import excel_extractor
+from app.services.docx_extractor import docx_extractor
 from app.services.ingestion import ingestion_service
 from app.services.search import search_service
 
 router = APIRouter(prefix="/knowledge", tags=["Knowledge Base"])
+
+
+@router.post("/upload-docx", summary="Tải lên và nạp tự động file Word (.docx) vào Knowledge Base")
+async def upload_docx_document(
+    file: UploadFile = File(..., description="File Word .docx của Rentzy"),
+    topic: Optional[str] = Form(None, description="Chủ đề chính (tùy chọn ghi đè, VD: Chính sách, Gói thành viên)"),
+    approver: Optional[str] = Form(None, description="Người phê duyệt (tùy chọn, mặc định: Rentzy Business Team)"),
+    db: Session = Depends(get_db),
+):
+    """
+    Tiếp nhận file .docx, tự động bóc tách:
+    - Tiêu đề, phân cấp Heading (H1, H2, H3), nội dung Bảng biểu (Markdown Table).
+    - Các ô chọn Dropdown / Selection Control (<w:sdt>).
+    - Tự động phân đoạn theo cấu trúc phân cấp (Hierarchical Chunking) kèm Breadcrumb Context.
+    - Lưu trữ Metadata vào PostgreSQL và Vector Embedding vào Qdrant Collection.
+    """
+    if not file.filename.lower().endswith(".docx"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Định dạng tệp không hợp lệ. Hệ thống chỉ hỗ trợ tệp Microsoft Word (.docx).",
+        )
+
+    try:
+        raw_bytes = await file.read()
+        if len(raw_bytes) == 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Tệp rỗng (0 bytes). Vui lòng chọn tệp Word hợp lệ.",
+            )
+
+        # 1. Trích xuất tài liệu có cấu trúc từ file .docx
+        doc_create = docx_extractor.extract_from_file(raw_bytes, filename=file.filename)
+
+        # 2. Ghi đè metadata nếu người dùng có cung cấp qua Form
+        if topic:
+            doc_create.metadata.topic = topic
+        if approver:
+            doc_create.metadata.approver = approver
+
+        # 3. Nạp vào PostgreSQL và Qdrant qua Ingestion Service
+        db_doc = ingestion_service.ingest_document(db, doc_create)
+
+        return {
+            "message": "Nạp tài liệu Word (.docx) thành công!",
+            "document_id": db_doc.id,
+            "title": db_doc.title,
+            "topic": db_doc.topic,
+            "sub_topic": db_doc.sub_topic,
+            "record_id": db_doc.record_id,
+            "version": db_doc.version,
+            "updated_at": db_doc.updated_at,
+            "status": db_doc.status,
+            "total_chunks": len(db_doc.chunks) if hasattr(db_doc, "chunks") and db_doc.chunks else 0,
+        }
+
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Lỗi khi xử lý nạp file Word (.docx): {str(exc)}",
+        )
+
+
+@router.post("/upload-docx-batch", summary="Tải lên và nạp hàng loạt file Word (.docx) vào Knowledge Base")
+async def upload_docx_batch(
+    files: List[UploadFile] = File(..., description="Danh sách các file Word .docx của Rentzy"),
+    topic: Optional[str] = Form(None, description="Chủ đề chính (áp dụng chung nếu điền, để trống sẽ tự động nhận diện từ từng file)"),
+    approver: Optional[str] = Form(None, description="Người phê duyệt (tùy chọn, mặc định: Rentzy Business Team)"),
+    db: Session = Depends(get_db),
+):
+    """
+    Tiếp nhận nhiều file .docx cùng một lúc:
+    - Lần lượt bóc tách cấu trúc từng file.
+    - Nếu để trống topic, tự động nhận diện chủ đề riêng theo từng file.
+    - Phân đoạn và đồng bộ vector lên Qdrant cho từng file.
+    - Báo cáo chi tiết số lượng thành công, thất bại và lỗi cụ thể.
+    """
+    if not files:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Vui lòng chọn ít nhất một file Word (.docx) để tải lên.",
+        )
+
+    results: List[Dict[str, Any]] = []
+    errors: List[Dict[str, Any]] = []
+
+    for file in files:
+        filename = file.filename or "unknown.docx"
+        if not filename.lower().endswith(".docx"):
+            errors.append({
+                "filename": filename,
+                "error": "Định dạng không hợp lệ. Chỉ hỗ trợ file .docx",
+            })
+            continue
+
+        try:
+            raw_bytes = await file.read()
+            if len(raw_bytes) == 0:
+                errors.append({
+                    "filename": filename,
+                    "error": "Tệp rỗng (0 bytes)",
+                })
+                continue
+
+            doc_create = docx_extractor.extract_from_file(raw_bytes, filename=filename)
+
+            if topic:
+                doc_create.metadata.topic = topic
+            if approver:
+                doc_create.metadata.approver = approver
+
+            db_doc = ingestion_service.ingest_document(db, doc_create)
+
+            results.append({
+                "filename": filename,
+                "document_id": db_doc.id,
+                "title": db_doc.title,
+                "topic": db_doc.topic,
+                "sub_topic": db_doc.sub_topic,
+                "record_id": db_doc.record_id,
+                "status": db_doc.status,
+                "total_chunks": len(db_doc.chunks) if hasattr(db_doc, "chunks") and db_doc.chunks else 0,
+            })
+        except Exception as exc:
+            errors.append({
+                "filename": filename,
+                "error": str(exc),
+            })
+
+    total_chunks_ingested = sum(r.get("total_chunks", 0) for r in results)
+
+    return {
+        "message": f"Xử lý hoàn tất: {len(results)}/{len(files)} tài liệu thành công.",
+        "total_files": len(files),
+        "successful_count": len(results),
+        "failed_count": len(errors),
+        "total_chunks_ingested": total_chunks_ingested,
+        "results": results,
+        "errors": errors,
+    }
+
 
 @router.post("/seed-excel", summary="Nạp toàn bộ dữ liệu từ file Excel Rentzy vào Postgres & Qdrant Cloud")
 def seed_excel_data(db: Session = Depends(get_db)):
@@ -73,6 +217,12 @@ def search_knowledge(search_req: SearchRequest):
     """
     return search_service.search_knowledge(search_req)
 
+@router.get("/stats", summary="Thống kê tổng quan dữ liệu Knowledge Base")
+def get_knowledge_stats(db: Session = Depends(get_db)):
+    """Trả về số liệu thống kê giữa PostgreSQL và Qdrant Cloud."""
+    return ingestion_service.get_collection_stats(db)
+
+
 @router.put("/documents/{doc_id}/status", summary="Cập nhật trạng thái Active/Inactive của tài liệu")
 def update_document_status(doc_id: str, new_status: str = Query(..., pattern="^(active|inactive)$"), db: Session = Depends(get_db)):
     """Cập nhật trạng thái tài liệu trong Postgres và đồng bộ tức thì trên Qdrant Cloud."""
@@ -85,14 +235,15 @@ def update_document_status(doc_id: str, new_status: str = Query(..., pattern="^(
         "new_status": new_status
     }
 
+
 @router.get("/documents", summary="Danh sách tài liệu trong PostgreSQL")
 def list_documents(
     topic: Optional[str] = None,
     status_filter: Optional[str] = Query(None, alias="status"),
     db: Session = Depends(get_db)
 ):
-    """Liệt kê danh sách tài liệu đang lưu trữ."""
-    query = db.query(Document)
+    """Liệt kê danh sách tài liệu đang lưu trữ kèm số lượng chunk."""
+    query = db.query(Document).options(selectinload(Document.chunks))
     if topic:
         query = query.filter(Document.topic == topic)
     if status_filter:
@@ -112,10 +263,108 @@ def list_documents(
             "status": d.status,
             "version": d.version,
             "approver": d.approver,
-            "updated_at": d.updated_at
+            "updated_at": d.updated_at,
+            "created_at": d.created_at.isoformat() if d.created_at else None,
+            "total_chunks": len(d.chunks) if d.chunks else 0,
         }
         for d in docs
     ]
+
+
+@router.get("/documents/{doc_id}", summary="Xem chi tiết một tài liệu kèm danh sách Chunks")
+def get_document_details(doc_id: str, db: Session = Depends(get_db)):
+    """Trả về chi tiết một văn bản cùng toàn bộ Chunks đã được phân đoạn và metadata từ Qdrant."""
+    doc = db.query(Document).filter(Document.id == doc_id).first()
+    if not doc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy tài liệu")
+    
+    chunks = db.query(DocumentChunk).filter(DocumentChunk.document_id == doc_id).order_by(DocumentChunk.chunk_index.asc()).all()
+    
+    # Lấy thêm metadata phong phú từ Qdrant nếu có
+    point_ids = [c.qdrant_point_id for c in chunks]
+    payload_map: Dict[str, Any] = {}
+    if point_ids:
+        try:
+            points_data = ingestion_service.client.retrieve(
+                collection_name=settings.QDRANT_COLLECTION_NAME,
+                ids=point_ids,
+                with_payload=True,
+                with_vectors=False
+            )
+            for p in points_data:
+                payload_map[str(p.id)] = p.payload or {}
+        except Exception:
+            pass
+
+    chunk_items = []
+    for c in chunks:
+        p_data = payload_map.get(c.qdrant_point_id, {})
+        chunk_items.append({
+            "id": c.id,
+            "chunk_index": c.chunk_index,
+            "content": c.content,
+            "qdrant_point_id": c.qdrant_point_id,
+            "chunk_id": p_data.get("chunk_id", f"chk_{doc.id[:8]}_{c.chunk_index:03d}"),
+            "breadcrumb": p_data.get("breadcrumb", f"[{doc.title}]"),
+            "section_title": p_data.get("section_title"),
+            "parent_section": p_data.get("parent_section"),
+            "heading_level": p_data.get("heading_level"),
+            "content_type": p_data.get("content_type", "policy_rule"),
+            "key_terms": p_data.get("key_terms", []),
+            "target_audience": p_data.get("target_audience"),
+            "total_chunks": p_data.get("total_chunks", len(chunks)),
+            "prev_chunk_id": p_data.get("prev_chunk_id"),
+            "next_chunk_id": p_data.get("next_chunk_id"),
+        })
+
+    return {
+        "id": doc.id,
+        "title": doc.title,
+        "content": doc.content,
+        "record_id": doc.record_id,
+        "topic": doc.topic,
+        "sub_topic": doc.sub_topic,
+        "question": doc.question,
+        "answer": doc.answer,
+        "source_url": doc.source_url,
+        "status": doc.status,
+        "version": doc.version,
+        "approver": doc.approver,
+        "updated_at": doc.updated_at,
+        "created_at": doc.created_at.isoformat() if doc.created_at else None,
+        "updated_at_dt": doc.updated_at_dt.isoformat() if doc.updated_at_dt else None,
+        "total_chunks": len(chunk_items),
+        "chunks": chunk_items,
+    }
+
+
+@router.put("/documents/{doc_id}", summary="Cập nhật toàn diện tài liệu & tự động nạp lại Vector vào Qdrant")
+def update_document(
+    doc_id: str,
+    doc_update: DocumentUpdate,
+    db: Session = Depends(get_db)
+):
+    """
+    Cập nhật nội dung hoặc metadata của tài liệu:
+    - Nếu nội dung hoặc tiêu đề thay đổi: Tự động xóa vector cũ, cắt lại Chunks phân cấp và nạp lại Vector Embedding mới lên Qdrant.
+    - Nếu chỉ cập nhật trạng thái/chủ đề: Đồng bộ payload tương ứng trên Qdrant.
+    """
+    updated_doc = ingestion_service.update_document_content(db, doc_id, doc_update)
+    if not updated_doc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy tài liệu để cập nhật")
+    
+    return {
+        "message": "Cập nhật tài liệu và đồng bộ Vector Qdrant thành công!",
+        "document_id": updated_doc.id,
+        "title": updated_doc.title,
+        "topic": updated_doc.topic,
+        "sub_topic": updated_doc.sub_topic,
+        "status": updated_doc.status,
+        "version": updated_doc.version,
+        "updated_at": updated_doc.updated_at,
+        "total_chunks": len(updated_doc.chunks) if updated_doc.chunks else 0,
+    }
+
 
 @router.delete("/documents/{doc_id}", summary="Xóa tài liệu khỏi hệ thống")
 def delete_document(doc_id: str, db: Session = Depends(get_db)):
@@ -124,3 +373,27 @@ def delete_document(doc_id: str, db: Session = Depends(get_db)):
     if not success:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy tài liệu để xóa")
     return {"message": "Đã xóa tài liệu và các vector liên quan thành công!", "document_id": doc_id}
+
+
+@router.post("/documents/batch-delete", response_model=BatchDeleteResponse, summary="Xóa hàng loạt tài liệu khỏi hệ thống")
+def delete_documents_batch_endpoint(
+    req: BatchDeleteRequest,
+    db: Session = Depends(get_db)
+):
+    """
+    Xóa nhiều tài liệu cùng một lúc:
+    - Xóa toàn bộ văn bản và các chunk con trong PostgreSQL.
+    - Xóa toàn bộ vector points liên quan trên Qdrant Cloud theo batch.
+    """
+    if not req.document_ids:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Danh sách ID tài liệu cần xóa không được để trống."
+        )
+
+    deleted_count = ingestion_service.delete_documents_batch(db, req.document_ids)
+    return BatchDeleteResponse(
+        message=f"Đã xóa thành công {deleted_count} tài liệu và dọn sạch các vector liên quan!",
+        deleted_count=deleted_count,
+        deleted_ids=req.document_ids,
+    )

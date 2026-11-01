@@ -17,6 +17,7 @@ class OverviewAgentState(TypedDict):
 
     # Overview-specific fields
     sub_intent: str
+    focused_product: Optional[Dict[str, Any]]
     retrieved_chunks: List[str]
     sources: List[Dict[str, Any]]
 
