@@ -60,5 +60,8 @@ codegraph/
 .gemini/
 
 # Data & Docker volume mounts (nếu có lưu local)
-data/
+/data/
 *.sqlite3
+!app/data/
+!app/data/**
+

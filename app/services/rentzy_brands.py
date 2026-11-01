@@ -138,10 +138,37 @@ class RentzyBrandService:
 
         self._load_brands()
 
+    def _fetch_brands_from_api(self) -> None:
+        """Fallback: Tải danh mục thương hiệu trực tiếp từ Rentzy API nếu file snapshot bị thiếu."""
+        try:
+            import httpx
+            url = "https://api.rentzy.vn/v1/brand"
+            with httpx.Client(timeout=10.0) as client:
+                res = client.get(url)
+                if res.status_code == 200:
+                    data = res.json()
+                    items = data.get("items", []) if isinstance(data, dict) else data if isinstance(data, list) else []
+                    if items:
+                        self._brands = items
+                        for b in self._brands:
+                            if "name" in b and isinstance(b["name"], str):
+                                b["name"] = b["name"].strip()
+                        logger.info("[RentzyBrandService:Fallback] Đã tải dự phòng %d thương hiệu từ api.rentzy.vn", len(self._brands))
+                        self._build_indexes()
+                        try:
+                            self.data_path.parent.mkdir(parents=True, exist_ok=True)
+                            with open(self.data_path, "w", encoding="utf-8") as f:
+                                json.dump(self._brands, f, ensure_ascii=False, indent=2)
+                        except Exception:
+                            pass
+        except Exception as exc:
+            logger.warning("[RentzyBrandService:FallbackError] Lỗi khi tải thương hiệu từ API: %s", exc)
+
     def _load_brands(self) -> None:
         """Đọc danh sách thương hiệu từ file snapshot json."""
         if not self.data_path.exists():
-            logger.warning("[RentzyBrandService] Không tìm thấy file snapshot: %s", self.data_path)
+            logger.warning("[RentzyBrandService] Không tìm thấy file snapshot: %s. Thử tải dự phòng từ API...", self.data_path)
+            self._fetch_brands_from_api()
             return
 
         try:
@@ -155,7 +182,8 @@ class RentzyBrandService:
             logger.info("[RentzyBrandService] Đã tải %d thương hiệu Rentzy từ %s", len(self._brands), self.data_path.name)
             self._build_indexes()
         except Exception as exc:
-            logger.error("[RentzyBrandService] Lỗi khi tải file thương hiệu: %s", exc)
+            logger.error("[RentzyBrandService] Lỗi khi tải file thương hiệu: %s. Thử tải dự phòng từ API...", exc)
+            self._fetch_brands_from_api()
 
     def _build_indexes(self) -> None:
         """Xây dựng chỉ mục tìm kiếm nhanh cho các thương hiệu và alias."""

@@ -1,0 +1,2590 @@
+[
+  {
+    "id": 440,
+    "name": " XCESSMODE",
+    "description": "Slow fashion sort of love.",
+    "logo": "/product/31cc7a0b-8b7e-4f3a-b4c6-c4edecb87611.png",
+    "isEnabled": true
+  },
+  {
+    "id": 14,
+    "name": "21SIX",
+    "description": "21SIX | ME & MY STYLE\nNơi bạn tìm thấy CHẤT riêng của chính mình.",
+    "logo": "/product/c6e06bbc-3e22-4776-9220-af01c35a43d7.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 450,
+    "name": "22GRAM CLUB",
+    "description": "22GRAM CLUB",
+    "logo": "/product/5af8b723-9cdf-4a35-840f-706c1111ff60.png",
+    "isEnabled": true
+  },
+  {
+    "id": 334,
+    "name": "2Fleurs",
+    "description": "You can have anything you want if you dress for it",
+    "logo": "/product/c364a369-8b05-4587-b6a3-d04e36af6839.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 466,
+    "name": "aaia.stusios",
+    "description": "Based in Ho Chi Minh City",
+    "logo": "/product/7eb530a7-146b-47da-adc7-511e23cfe54b.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 434,
+    "name": "AERE BIKINI & SWIMWEAR",
+    "description": "AERE BIKINI & SWIMWEAR",
+    "logo": "/product/36ac90d7-9916-4549-90ba-091eae2c4425.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 356,
+    "name": "Aesthete.stu",
+    "description": "Quần áo thương hiệu ",
+    "logo": "/product/28d461cc-43a3-44a4-8112-ef80b29dc5e8.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 470,
+    "name": "AEVA Atelier",
+    "description": "Design and Fashion",
+    "logo": "/product/c801e369-abef-48a3-bae7-01953ffa19ba.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 496,
+    "name": "Aiai Studio",
+    "description": "Feeling good, dressing better",
+    "logo": "/product/e7a482cb-05c7-4d50-b3f0-bd0300d4f449.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 436,
+    "name": "AIRÉ STUDIO",
+    "description": "BASE IN VIETNAM\nSHIPPING WORLDWIDE",
+    "logo": "/product/7c2405b4-b8a9-4b6d-90ea-e716681e6822.png",
+    "isEnabled": true
+  },
+  {
+    "id": 406,
+    "name": "Aleya ",
+    "description": "Online Store 10am - 9pm\nStore visit by appointment only",
+    "logo": "/product/d6064516-d884-43a8-b29a-b95437c4d54c.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 289,
+    "name": "AMELIE",
+    "description": "AMELIE -  Thiết kế thời trang",
+    "logo": "/product/b6a77c07-fbb0-4fd7-9005-04ed3e9024c2.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 324,
+    "name": "Amoi",
+    "description": "Quàn áo thương hiệu ",
+    "logo": "/product/61e44b39-24b8-4b01-9dc2-1b5cb800c92d.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 3,
+    "name": "Amy Store",
+    "description": "Amy store là nhãn hiệu thời trang thiết kế cao cấp, trẻ trung, hiện đại, nữ tính nhưng cũng không kém phần sang trọng. Các sản phẩm của Amy store luôn mang đến cho khách hàng sự tự tin, điểm khác biệt và nét cuốn hút rất riêng.",
+    "logo": "/product/6c5b1883-c7bc-4fa8-876e-37e2c5da3463.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 116,
+    "name": "Angeletta",
+    "description": "Thương hiệu thiết kế thời trang cao cấp",
+    "logo": "/product/d7e4c197-69b2-413f-8686-01ecaf084a10.png",
+    "isEnabled": true
+  },
+  {
+    "id": 261,
+    "name": "Áo dài CÁM",
+    "description": "Áo dài CÁM - Embrace the essence of graceful comfort, nurturing femininity and self-love",
+    "logo": "/product/515c37ae-3282-4c62-918c-90544987fb8d.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 285,
+    "name": "ARTI APPAREL",
+    "description": "Thiết kế & Thời trang",
+    "logo": "/product/3c705b9b-2880-49f5-8f3d-0373e1a072e4.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 166,
+    "name": "Ayserkris",
+    "description": "Based on Ha Noi",
+    "logo": "/product/f8caebe6-6735-4c16-a00e-4d5bdf8668ae.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 259,
+    "name": "Azureway Golf",
+    "description": "Azureway Golf - Thời trang & thiết kế",
+    "logo": "/product/554813b0-2d6d-4f28-8905-b604263e15e3.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 471,
+    "name": "Balmsóu",
+    "description": "Ig @balmsou_official",
+    "logo": "/product/73e2b9c5-849d-4563-b495-232e5a573040.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 151,
+    "name": "Bandage Dress",
+    "description": "Thời trang nữ US & UK & BANDAGE CAO CẤP",
+    "logo": "/product/fa4c7a3f-980a-492d-acf1-51c444ee396a.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 355,
+    "name": "BARC.GARMENT",
+    "description": "Embellishment Yourself !",
+    "logo": "/product/18695240-7be8-439c-8e86-a339105096ba.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 395,
+    "name": "BASIC ",
+    "description": "Be Stylish, Be Confident.",
+    "logo": "/product/401c7900-d43f-4c51-a2b1-7f99a4ef0e12.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 424,
+    "name": "BeachClub.Official",
+    "description": "Clothing brand\n-375 Huỳnh Văn Bánh,Phú Nhuận",
+    "logo": "/product/8df73c11-9c7c-4674-937b-13c8928f134a.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 5,
+    "name": "BEE WOOD Costume",
+    "description": "BEE WOOD Costume - Thời trang phái nữ",
+    "logo": "/product/d74f073a-b6a9-4b60-8a1c-198b3099a327.png",
+    "isEnabled": true
+  },
+  {
+    "id": 188,
+    "name": "BEL ANGE",
+    "description": "Cửa hàng quần áo nữ",
+    "logo": "/product/053a7e41-ac17-4357-b624-a4cecc95cbc6.jpeg",
+    "isEnabled": true
+  },
+  {
+    "id": 212,
+    "name": "BELLE PHUONG THAO",
+    "description": "Nhà thiết kế thời trang",
+    "logo": "/product/063e53f9-d14f-46f1-aa05-cd8a2c842f3d.jpeg",
+    "isEnabled": true
+  },
+  {
+    "id": 174,
+    "name": "Beloved",
+    "description": "Based on HN",
+    "logo": "/product/7338d8da-e0a6-435d-b864-12deb341db22.png",
+    "isEnabled": true
+  },
+  {
+    "id": 256,
+    "name": "BENJEFE",
+    "description": "BENJEFE - Thời trang thiết kế cao cấp",
+    "logo": "/product/34b5216a-887f-410f-8d4a-91ca0740cb1e.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 96,
+    "name": "BLKTEE GOLF",
+    "description": "Thời trang golf cao cấp",
+    "logo": "/product/33f8e7b6-6ba0-4f0b-a26b-cb633e197fed.png",
+    "isEnabled": true
+  },
+  {
+    "id": 388,
+    "name": "BONJOUR",
+    "description": "CONTEMPORARY - ELEGANT - CHARISMATIC\nhttps://www.facebook.com/bonjourindanang",
+    "logo": "/product/0809fb16-d278-4c8b-9658-7807b4d9afcc.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 168,
+    "name": "BRILLER",
+    "description": "Thương hiệu thời trang dành cho phái đẹp",
+    "logo": "/product/0814a022-a9ca-43a3-9449-39cfb2f745c9.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 359,
+    "name": "BUBBLE",
+    "description": "Quần áo thương hiệu",
+    "logo": "/product/adae8b43-56bb-4855-aac5-9c3807007c52.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 172,
+    "name": "BUPBES",
+    "description": "Based on Sai Gon. \nHotline: 0944994582\n",
+    "logo": "/product/818676f4-fe0b-4c84-8baa-1774e9acecb8.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 349,
+    "name": "BY IR",
+    "description": "Be your our trend ",
+    "logo": "/product/b419559c-fe84-4a90-94fe-05dbb314f7c6.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 310,
+    "name": "BY JENNY",
+    "description": "BY JENNY - Thiết kế & Thời trang",
+    "logo": "/product/a8a9149a-2704-4289-97b3-23be7f058502.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 126,
+    "name": "BYDI",
+    "description": "BYDI - đồng hành và tôn vinh vẻ đẹp của Nàng. Hotline 0867767576",
+    "logo": "/product/2407ae57-6477-4c65-b144-31edf3f7c95d.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 389,
+    "name": "Calissandra Atelier",
+    "description": "Where Elegance Meets Artistry \nhttps://www.facebook.com/calissandra.atelier\n",
+    "logo": "/product/7d53efeb-3957-4f95-b144-ceb5b051203e.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 129,
+    "name": "Calista De Minh Thanh",
+    "description": "Bất kì ai cũng có thể trở nên toả sáng, \nhãy để Calista giúp bạn làm điều đó.",
+    "logo": "/product/6d3d82d6-80d7-4f9d-9ea1-c2ae6c165f10.png",
+    "isEnabled": true
+  },
+  {
+    "id": 156,
+    "name": "CAOSTU",
+    "description": "Stubborn . Stupid . Studious",
+    "logo": "/product/f503bcec-9163-40d9-b299-d2ecc9c28c3c.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 255,
+    "name": "CASTELBAJAC",
+    "description": "CASTELBAJAC - Thời trang thiết kế cao cấp.",
+    "logo": "/product/78a139e6-1637-44c1-b1be-667f040cb3fd.png",
+    "isEnabled": true
+  },
+  {
+    "id": 383,
+    "name": "CÉCIL",
+    "description": "Address: 2nd Floor, 91 Nguyen Hy Quang, Dong Da, Ha Noi\nHotline: 0934474412\nInstagram: cecil.studios",
+    "logo": "/product/b61bc0f2-cdee-4941-933e-da31ac6b7b15.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 226,
+    "name": "Cellita.Corset",
+    "description": "Cellita là thương hiệu hướng tới sự cổ điển,sang trọng. Thiết kế thủ công,tinh xảo đậm chất hoàng gia",
+    "logo": "/product/422ed1b4-8f7b-4b14-ba7b-f732111fc2a9.jpeg",
+    "isEnabled": true
+  },
+  {
+    "id": 223,
+    "name": "CEM",
+    "description": ".CHỊ EM MÌNH. \ncemclub.vn",
+    "logo": "/product/8ad44f71-936f-4866-9e00-e0f0bae78b3b.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 163,
+    "name": "CÉNES",
+    "description": "Based on HN",
+    "logo": "/product/a523192f-f240-4572-b062-d3f2ef10862f.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 381,
+    "name": "CHAN CLUB",
+    "description": "Cửa hàng quần áo thiết kế",
+    "logo": "/product/f3361c54-6cbb-41ea-aa26-b79ed19f56c6.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 231,
+    "name": "Charles & Keith",
+    "description": ".",
+    "logo": "/product/237bf577-f94a-4ce9-9d4b-711bf19b03cd.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 335,
+    "name": "Charmanine by HHoa",
+    "description": "ᴛʜờɪ ᴛʀᴀɴɢ ᴛʜɪếᴛ ᴋế ɴữ ʜᴏàɴ ʜảᴏ - ᴛự ᴛɪɴ- ᴄᴜốɴ ʜúᴛ ᴍọɪ áɴʜ ɴʜìɴ",
+    "logo": "/product/b65dee4f-c412-44ab-b1ef-8df47cced65e.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 6,
+    "name": "CHATS / CDAM",
+    "description": "Chats - A creative Vietnamese fashion brand founded in Hanoi, designed by Cuong Dam. C.Dam - made of you!",
+    "logo": "/product/205f6ae9-b803-41bf-a233-90505fb59e0d.jpeg",
+    "isEnabled": true
+  },
+  {
+    "id": 82,
+    "name": "Chau Pham",
+    "description": "Brand Philosophy: \"Fashion changes, but style endures.\" is what we believe. Every designs and fabric are not only trend-orientation but also quality pursuing.",
+    "logo": "/product/df71ba27-278a-4d4a-b048-9ec946a95e39.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 444,
+    "name": "CHEN",
+    "description": "A Vietnamese fashion house rooted in Elegance and Sensuality",
+    "logo": "/product/ce807773-2ae1-41d4-8643-ea1b0dd0385c.png",
+    "isEnabled": true
+  },
+  {
+    "id": 426,
+    "name": "Chéri Laurent",
+    "description": "\nHanoi, Vietnam",
+    "logo": "/product/d4ee8f54-5d45-4e19-afea-2740175e7f13.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 474,
+    "name": "CHÉRIEON",
+    "description": "Chérieon\nWorldwide Shipping",
+    "isEnabled": true
+  },
+  {
+    "id": 165,
+    "name": "CHIC Studio",
+    "description": "Turn your closet into paradise",
+    "logo": "/product/009369e6-46be-49e6-9053-a872799b66e0.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 207,
+    "name": "ChimYen",
+    "description": "ChimYen by Yuki Nguyen\nSpecialized in Women's Wear",
+    "logo": "/product/4e73f495-67e8-44c4-9c2c-6569c5195bc2.jpeg",
+    "isEnabled": true
+  },
+  {
+    "id": 9,
+    "name": "Chloe Design",
+    "description": "Be Your Own Muse",
+    "logo": "/product/0648d39f-8efb-4416-ab9e-35f47263e15d.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 11,
+    "name": "CHYMEOCHY",
+    "description": "Designing and manufacturing clothes that make you look really good since 2013.",
+    "logo": "/product/5193366f-a7cd-47ab-8947-b5133da5e76b.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 10,
+    "name": "CICI",
+    "description": "Fashion brand designed by CICI - looks that radiate cool and bring style kudos with minimal effort.",
+    "logo": "/product/32b06c47-879d-4dfe-a508-d7159ea15272.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 250,
+    "name": "CIN",
+    "description": "CIN - Thiết kế & Thời trang",
+    "logo": "/product/521c67be-01ab-471c-876d-53f2d24622ab.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 12,
+    "name": "Cindy C",
+    "description": "Cindy C. - Where Dreams Come True",
+    "logo": "/product/0ce9c213-0312-49c9-b236-840f9eaa0c15.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 13,
+    "name": "Coco Jambo",
+    "description": "Thời thượng và thanh lịch, quyến rũ và bay bổng là cách mà Coco Jambo cùng diễn viên Diệp Lâm Anh để thời trang yêu chiều các nàng.",
+    "logo": "/product/a9985d29-c703-427d-a945-619310f939b4.png",
+    "isEnabled": true
+  },
+  {
+    "id": 77,
+    "name": "COCO SIN",
+    "description": "COCOSIN is Vietnamese fashion brand based in Ho Chi Minh since 2012. We offer splendidly trendy clothes for women with affordable price.",
+    "logo": "/product/a893373c-1438-4b83-b8c7-77d2b9c5c941.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 313,
+    "name": "CRUSHIE",
+    "description": "Thương hiệu thời trang thiết kế ",
+    "logo": "/product/7a0d5b3e-2224-4c50-99e5-1c9009e0a713.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 456,
+    "name": "Daisy and Rose",
+    "description": "Daisy.n.Rose\n•high-end tailor house\n•founded in 2016",
+    "logo": "/product/b7e8facd-7100-49c3-8fa7-9ed46459880d.png",
+    "isEnabled": true
+  },
+  {
+    "id": 162,
+    "name": "DANG HOANG",
+    "description": "Based on SG",
+    "logo": "/product/51a3457e-427a-4dad-a4b4-9408f4362e3d.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 160,
+    "name": "Daphale Studios",
+    "description": "DAPHALE Studios was established in Germany and is based on the principles of confidence, femininity and individuality. A Lingerie Brand for the woman unafraid to take risks, forge her own way and embrace a bit of adventure",
+    "logo": "/product/bc882a1c-c25d-4ec4-a010-8b64c27bc3f0.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 17,
+    "name": "Darling Diva",
+    "description": "Darling Diva nơi bạn tìm thấy sự quyến rũ của chính mình",
+    "logo": "/product/b1ef0791-a78a-409c-b494-bf1412e2eb4f.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 296,
+    "name": "darling.ism",
+    "description": "darling.ism",
+    "logo": "/product/bea07d81-9b1a-47bd-a7df-7e014302037b.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 111,
+    "name": "Das La Vie",
+    "description": "Design & tayloring measurements - limmited stock",
+    "logo": "/product/69abfcbb-0220-45bf-ba1b-4ebfe0793bd3.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 97,
+    "name": "DATT",
+    "description": "Thương hiệu thiết kế thời trang cao cấp.\nHotline: 0961919998",
+    "logo": "/product/e174b14b-febb-4d55-84db-9bb82e0ab143.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 15,
+    "name": "De Nio",
+    "description": "Women's Clothing.\nHotline: 0915935838\nStore HCM: 0964830411",
+    "logo": "/product/0d2c323b-5356-424c-839a-42ec509c1f77.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 459,
+    "name": "DE PURE",
+    "description": "Store in Saigon, VN\nWorldwide Shipping",
+    "logo": "/product/a6e00415-f66d-44b9-9707-1e6fa543d803.png",
+    "isEnabled": true
+  },
+  {
+    "id": 16,
+    "name": "DEAR JOSÉ",
+    "description": "Shop: www.dearjose.com\nCustomer Service: +84 79 845 0679\nStore: 0901437569",
+    "logo": "/product/3c1421f0-4389-4c0a-9955-6918cf96d8eb.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 326,
+    "name": "December Chris ",
+    "description": "We aim to redefine minimal and classy fashion for confident-independent-sophisticated women.",
+    "logo": "/product/20c8d237-2565-4de8-99d4-1067c021ecd3.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 88,
+    "name": "Delicate",
+    "description": "Making you more beautiful every day is our mission.",
+    "logo": "/product/840fa4b7-db56-4c26-a720-49162143c7ca.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 484,
+    "name": "DELICIAE",
+    "description": "Worldwide shipping",
+    "logo": "/product/0565a558-06c6-4ad3-94d1-251b9c1e775c.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 458,
+    "name": "DER MOND",
+    "description": "Empowering you with the beauty of WISDOM and CHARM in our CLASSIC design",
+    "logo": "/product/a4f5c4ee-26a7-44fc-b8b8-f78b147eae98.png",
+    "isEnabled": true
+  },
+  {
+    "id": 185,
+    "name": "Des Fleurs",
+    "description": "An apparel line that offering elegant & timeless pieces of clothing that you will cherish. Well-desi",
+    "logo": "/product/e742b923-0ec4-4afe-b031-6167647a3f5b.jpeg",
+    "isEnabled": true
+  },
+  {
+    "id": 487,
+    "name": "Dési Studio",
+    "description": "My soul in your choice",
+    "logo": "/product/12170bd2-1987-4204-9a65-a2f48c6d503c.png",
+    "isEnabled": true
+  },
+  {
+    "id": 473,
+    "name": "DeTHEIA",
+    "description": "DeTHEIA Store:\n• 77 Ba Trieu street, Cua Nam ward, Ha Noi \n• May 10 Store, 95 Bach Dang street, Hong Bang ward, Hai Phong City, Viet Nam\n• 1st floor/196 Nguyen Dinh Chieu street, Xuan Hoa ward, Ho Chi Minh City, Viet Nam\nHotline: +84 91 663 11 88",
+    "isEnabled": true
+  },
+  {
+    "id": 186,
+    "name": "DEVONS STUDIO",
+    "description": "Thiết kế & Thời trang",
+    "logo": "/product/c616f3a5-83f5-4392-aed2-dff360856b74.jpeg",
+    "isEnabled": true
+  },
+  {
+    "id": 479,
+    "name": "DINS Swimwear",
+    "description": "Swimwear Store",
+    "logo": "/product/431716b2-a9c6-421f-9d62-0afd6ad117c4.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 305,
+    "name": "DOCEMEO ",
+    "description": "DOCEMEO  - Thương hiệu thời trang DOCEMEO được sáng lập bởi nhà thiết kế TÚ BÔNG",
+    "logo": "/product/11dc6472-3547-445f-9c30-c4aa8e9a8dea.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 453,
+    "name": "DORO MAI SON",
+    "description": "Clothing brand",
+    "logo": "/product/5aa40492-820d-4873-882c-e17484426d30.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 340,
+    "name": "DOUBLEBIZZ",
+    "description": "doublebizz2022@gmail.com for more collaboration",
+    "logo": "/product/8cdb0ffd-3787-47e6-a84e-90f349525713.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 486,
+    "name": "Du Nhiên",
+    "description": "Du Nhiên tự hào là đơn vị trẻ tiên phong đưa “tơ tằm truyền thống Việt Nam” ứng dụng vào đời sống hiện đại.",
+    "logo": "/product/b4511fc4-6b9b-4568-b58d-26596007ea18.jpeg",
+    "isEnabled": true
+  },
+  {
+    "id": 448,
+    "name": "Dune De Label",
+    "description": "Bikini ~ Swimwear ~ Ready to wear",
+    "logo": "/product/f0c1a5ef-2c6f-42e0-b5f4-2d9ab5a55e07.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 445,
+    "name": "DUU.STU",
+    "description": " Lazy but chic",
+    "logo": "/product/d1c0eca3-5eaa-49ee-a82b-795479254764.png",
+    "isEnabled": true
+  },
+  {
+    "id": 19,
+    "name": "Dzung Biez",
+    "description": "Thương hiệu thời trang Dzung Biez ra đời năm 2011 do CEO kiêm NTK Biện Hồng Dung sáng lập. Với phương châm gửi tới quý khách hàng : Đến DzungBiez bạn sẽ trở lên xinh đẹp và tuyệt vời hơn nữa.",
+    "logo": "/product/97e536c8-698d-4f21-b093-36dfdc1eafcc.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 265,
+    "name": "ĐING ĐANG",
+    "description": "ĐING ĐANG - Nơi những xúc cảm xưa– nay gặp gỡ, những rung động hoài niệm cùng bản thể tự do bất quy tắc giao thoa",
+    "logo": "/product/62a0389e-f3a5-427f-bd06-dbb2ce8651c9.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 269,
+    "name": "EDINI",
+    "description": "EDINI - Ra đời để sắp xếp lại những giá trị và tôn vinh tinh thần “indie” trong mỗi cô gái hiện đại",
+    "logo": "/product/3938f142-9248-4d5a-b125-b15e65caebcd.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 20,
+    "name": "Elénii",
+    "description": "Thời trang thiết kế cao cấp.",
+    "logo": "/product/b7fb5de9-7f2e-4a25-994a-60afe5eb6f03.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 76,
+    "name": "Elise",
+    "description": "ELISE - Định hướng phong cách thời trang.",
+    "logo": "/product/01274332-32ef-477e-b4cd-88f953520ee2.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 257,
+    "name": "ELLE GOLF",
+    "description": "ELLE GOLF - Thời trang thiết kế cao cấp",
+    "logo": "/product/4f5b79b8-4e3d-45ee-af82-68afa4b53ff0.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 21,
+    "name": "Elpis Clothing",
+    "description": "ELPIS là thương hiệu thời trang thiết kế Việt dành cho phái đẹp. ELPIS mang đến tinh thần thiết kế: \"Nữ tính, lãng mạn, tinh tế và sang trọng.\" ELPIS - Breath Of Beauty.",
+    "logo": "/product/80dfdf25-df34-48d0-9d92-2bacf0df63a3.png",
+    "isEnabled": true
+  },
+  {
+    "id": 483,
+    "name": "em.MAD",
+    "description": "Based in Hanoi\n",
+    "logo": "/product/a691e91c-5ba6-4f85-9d25-46da3baf8ab9.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 264,
+    "name": "EMCHIC",
+    "description": "EMCHIC - Cửa hàng quần áo nữ",
+    "logo": "/product/1db350e2-c697-4cde-9221-57e911ef396c.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 469,
+    "name": "EMPAL",
+    "description": "Design and Fashion",
+    "logo": "/product/cbde74dc-2545-46e8-ac14-512cda334381.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 22,
+    "name": "Emwear",
+    "description": "Emwear là thương hiệu đồ ngủ thiết kế cao cấp. Sử dụng chính chất liệu lụa mịn màng, thiết kế quyến rũ, sang trọng. Đem đến sự tự tin, xinh đẹp và thoải mái cho phụ nữ.",
+    "logo": "/product/8da99fb8-b75f-4983-a916-9000c66a6042.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 182,
+    "name": "ENORA",
+    "description": "You are most beautiful when you are yourself",
+    "logo": "/product/2348d952-cf14-4648-88c5-693634025a57.jpeg",
+    "isEnabled": true
+  },
+  {
+    "id": 23,
+    "name": "ERYS STUDIO",
+    "description": "Elegance with a hint of sexiness, simplicity without banality, ERYS is doubtlessly a flawless reflection of modern women – young, stubborn but still immensely attractive with full of confidence.",
+    "logo": "/product/3b756f29-c84b-4eac-81e7-310db40794bb.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 227,
+    "name": "Eser de Léna",
+    "description": "Quần áo thương hiệu",
+    "logo": "/product/dce3da64-f5dc-4681-9383-80f4c284d158.jpeg",
+    "isEnabled": true
+  },
+  {
+    "id": 379,
+    "name": "ESMÉE Glamour",
+    "description": "INNER BLEND - GRACE OWNER ",
+    "logo": "/product/f82029ed-cecb-4f35-b448-d0fe33b2c512.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 396,
+    "name": "Esmere Atelier ",
+    "description": "ESMERE ATELIER\nPROUDLY MADE IN VIETNAM",
+    "logo": "/product/236f7fdd-4a36-430c-adbb-84376f4adc32.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 337,
+    "name": "ESTHER STUDIOS",
+    "description": "You’re becoming who you are meant to be….",
+    "logo": "/product/fcb3d5b0-6bd8-474c-a5ef-681bea0b8c70.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 206,
+    "name": "EVERCHIC",
+    "description": "Thương hiệu thời trang thiết kế\n",
+    "logo": "/product/c9102c22-3fab-4109-a601-a4f62192505f.jpeg",
+    "isEnabled": true
+  },
+  {
+    "id": 309,
+    "name": "FAIR LADY",
+    "description": "FAIR LADY - Let us make your day!",
+    "logo": "/product/65a36134-f88c-4937-b056-802db6ceeded.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 161,
+    "name": "FANCì CLUB",
+    "description": "VIETNAM BASED\nHotline: 075283991/ 0706540868",
+    "logo": "/product/a37c4443-2b5b-4c36-b303-98070f2b63b7.png",
+    "isEnabled": true
+  },
+  {
+    "id": 24,
+    "name": "FANCIER",
+    "description": "We can show you the world, shining shimmering splendid.",
+    "logo": "/product/34b30703-206d-49f1-87fb-30b0fcc13876.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 85,
+    "name": "FANTOM",
+    "description": "Thời trang thiết kế cao cấp.",
+    "logo": "/product/9fb8ae15-00f5-4257-957c-de0b332cd57b.png",
+    "isEnabled": true
+  },
+  {
+    "id": 472,
+    "name": "FEIIN Atelier",
+    "description": "Based in HCM",
+    "logo": "/product/8ebd532e-5ba9-4970-908f-05da5cf5c578.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 409,
+    "name": "Felixx Brand ",
+    "description": "Felixx Brand ",
+    "logo": "/product/622bd5c5-5863-407d-9114-101d0097477b.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 277,
+    "name": "FEMINIST.G",
+    "description": "FEMINIST.G - Thiết kế & Thời trang",
+    "logo": "/product/062930e9-b0d5-43ea-8a6f-7a80ea862e45.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 377,
+    "name": "FENG Atelier ",
+    "description": "Gió bên hiên nhà Maison LONG",
+    "logo": "/product/458b8c45-6374-4fda-a6c2-3d74fbbe9633.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 216,
+    "name": "Fetish brand",
+    "description": "Quần áo Thương hiệu",
+    "logo": "/product/ca674f98-72d1-473e-ba7e-da1f3b111879.jpeg",
+    "isEnabled": true
+  },
+  {
+    "id": 322,
+    "name": "Firefly Studio",
+    "description": "Firefly Studio",
+    "logo": "/product/5645603f-68e5-40ba-bee0-230ff998acfd.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 178,
+    "name": "FLANE",
+    "description": " Thiết kế & Thời trang",
+    "logo": "/product/98516f85-49fa-4de6-ab6a-54f03f2a9092.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 99,
+    "name": "Gardenia Official",
+    "description": "Thương hiệu thời trang thiết kế cao cấp",
+    "logo": "/product/220a3d10-a2fa-4c52-825a-7a2734c74be4.png",
+    "isEnabled": true
+  },
+  {
+    "id": 83,
+    "name": "GIANA",
+    "description": "Girl at heart.\nDiscover the world of #GIANA\nHotline: 0934192345",
+    "logo": "/product/a1c5ee10-7c44-4584-9cd3-a1e23d826b16.png",
+    "isEnabled": true
+  },
+  {
+    "id": 339,
+    "name": "GIANG DONNA",
+    "description": "25 Tran Quang Dieu, P13, Q3, Saigon",
+    "logo": "/product/7261558d-4483-4fcc-887e-588f4772d942.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 481,
+    "name": "GILL BABY",
+    "description": "JOIN OUR TRENDY CLUB!",
+    "logo": "/product/0c291319-5e7b-4411-ad7d-84577686be3b.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 26,
+    "name": "Glamdoll",
+    "description": "Fashion for girls by girl",
+    "logo": "/product/faf51c79-f2ec-4ed2-a6e4-9be4829b5755.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 123,
+    "name": "GLAMOUR",
+    "description": "Thời trang thiết kế cao cấp.",
+    "logo": "/product/8ded603d-0d93-4048-92d3-5334a0d2ae47.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 443,
+    "name": "Glossy Club",
+    "description": "Glossy Club",
+    "logo": "/product/de61ce4b-ae6f-408c-99d0-d2fb2a17ed22.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 332,
+    "name": "Guyehi Studios",
+    "description": "Thời trang thiết kế",
+    "logo": "/product/d8309c60-4990-4902-9369-c85b59101b88.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 232,
+    "name": "H&M",
+    "description": ".",
+    "isEnabled": true
+  },
+  {
+    "id": 110,
+    "name": "H2B à La Mode",
+    "description": "Thương hiệu thời trang thiết kế cao cấp.\nHotline: 0779958916",
+    "logo": "/product/ea5cf4cc-d74d-40dd-9217-01d99dd56766.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 27,
+    "name": "Hà Cúc",
+    "description": "Thời trang thiết kế cao cấp.",
+    "logo": "/product/65b186ed-16b8-4f6d-908c-88ecfb718761.png",
+    "isEnabled": true
+  },
+  {
+    "id": 90,
+    "name": "Hà Thanh Huy",
+    "description": "Thiết kế và May đo Thời trang cao cấp",
+    "logo": "/product/2195e1a2-54cb-467a-bf5c-0b050e5acaf6.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 225,
+    "name": "HA THANH VIET",
+    "description": "Nhà thiết kế thời trang",
+    "logo": "/product/df44bc31-83d7-41b2-b64a-18d08ca2ae20.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 28,
+    "name": "HA THONG",
+    "description": "Hà Thông chính thức ra mắt vào tháng 12 năm 2019 là thương hiệu thời trang được thành lập bởi ntk Hà Thông.",
+    "logo": "/product/e1195dd9-d61f-4bd8-9cc7-a4cd4b4493ff.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 262,
+    "name": "HA VU",
+    "description": "HA VU - Thiết kế & Thời trang",
+    "logo": "/product/3cda8b9f-bf8b-4b0c-8814-cc99e1b670e5.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 252,
+    "name": "HAIHA.Co",
+    "description": "HAIHA - Tôi vì bạn mà chăm sóc sản phẩm của mình. Mong bạn vì lý tưởng của mình mà chăm sóc bản thân",
+    "logo": "/product/83914a5e-4a36-4016-8bc9-9ae7e59c3526.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 352,
+    "name": "Hangkao",
+    "description": "Cửa hàng quần áo",
+    "logo": "/product/cedc37d4-e6ec-457b-b5a9-4567f192bf0b.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 86,
+    "name": "Hazzys",
+    "description": "Thời trang thiết kế cao cấp.",
+    "logo": "/product/51716bde-632c-414e-bb66-f325c3075c58.png",
+    "isEnabled": true
+  },
+  {
+    "id": 494,
+    "name": "HEBE Design",
+    "description": " HEBE stands for stylish glamorous fashion",
+    "logo": "/product/13b0fcba-f3eb-408f-aa4a-a19091b8e707.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 248,
+    "name": "HEIDI",
+    "description": "HEIDI - “The joy of a fashionista is a well-dressed customer”",
+    "logo": "/product/4a4c898b-760a-4ec3-aec9-6f30ab06421b.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 328,
+    "name": "HERZIG",
+    "description": "H E R Z I G R O O M\nLOFTY LADY - SIMPLY CHIC",
+    "logo": "/product/909f374b-420d-4993-8feb-1fe12ace65c8.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 153,
+    "name": "HI.M",
+    "description": "DRESS & VEST LUXURY",
+    "logo": "/product/b2beb55e-ac65-4734-b0fc-c0d57db26ef5.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 181,
+    "name": "HOBB Design",
+    "description": "The Infinite Dreams -  Guided by the stars",
+    "logo": "/product/ed6a5321-f6c3-4c54-b8e0-99032e36d2d7.jpeg",
+    "isEnabled": true
+  },
+  {
+    "id": 362,
+    "name": "HOIVU",
+    "description": "HOIVU - a fashion brand by HOI VU\nHotline : 0978616026",
+    "logo": "/product/062d004d-67eb-4562-a8e3-4522ecb7a154.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 114,
+    "name": "House of RYNA",
+    "description": "Luxury Womenswear.\nCreated By Women.\nQuality Over Everything.\nDress Like A Queen.",
+    "logo": "/product/e10c24fa-6904-4b5e-8c5b-4481ff6fce7e.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 425,
+    "name": "Huelleyhuelley",
+    "description": "Worldwide Shipping\n",
+    "logo": "/product/6c440b1d-9d76-49b3-9381-9919693407d2.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 196,
+    "name": "HUELLEYROSE",
+    "description": "@huelleyrose\nCửa hàng quần áo",
+    "logo": "/product/6e4e490b-37b0-48f4-9177-1be28a91a32b.jpeg",
+    "isEnabled": true
+  },
+  {
+    "id": 80,
+    "name": "Huong Boutique",
+    "description": "Định hướng phong cách thời trang.",
+    "logo": "/product/d2a23b14-e184-4610-bb9d-5f1d436e700c.JPG",
+    "isEnabled": true
+  },
+  {
+    "id": 30,
+    "name": "I Hate Fashion",
+    "description": "Thời trang thiết kế cao cấp.",
+    "logo": "/product/aeadc96f-01ba-4cb2-bd87-808478b9cdd1.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 286,
+    "name": "IAMCOCO",
+    "description": "IAMCOCO - Quần áo",
+    "logo": "/product/c428c51a-ab72-4929-9609-d222f046a37c.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 321,
+    "name": "ibiboss__",
+    "description": "ibiboss__",
+    "logo": "/product/3ec7b4b5-0306-401c-90cc-8bd4e8258744.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 370,
+    "name": "iebikinis",
+    "description": "Handcrafted one by one\nHotline:  0835699993",
+    "isEnabled": true
+  },
+  {
+    "id": 282,
+    "name": "INTO.EIGHT",
+    "description": "INTO.EIGHT - Trang phục & quần áo",
+    "logo": "/product/67fb23b1-be22-48ae-a56f-79d40e7c3c8e.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 32,
+    "name": "Jadeite T.H",
+    "description": "Made from Vietnamese. Young designer: Huyen Thu Duong.",
+    "logo": "/product/268c9014-2307-4ab4-98d0-20ebb4d244a2.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 301,
+    "name": "JAMIE ",
+    "description": "JAMIE - Thiết kế & Thời trang",
+    "logo": "/product/b0a2ffcb-f427-4269-983e-aab60abde3c7.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 33,
+    "name": "Jamie by Phan Yen",
+    "description": "Luôn đặt chữ TÂM lên hàng đầu!",
+    "logo": "/product/f82dc798-b3da-4aaa-97ed-a9fa74c493a0.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 272,
+    "name": "JENLIE TWINS",
+    "description": "JENLIE TWINS - Don't just be beautiful, stand out! Experience the trendiest tones, along with our exclusive mixes",
+    "logo": "/product/03ad63ef-5f10-483b-98e5-31d8826d3d85.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 201,
+    "name": "JENNI",
+    "description": "Quần áo thương hiệu",
+    "logo": "/product/78b834ce-02b7-4205-9c76-761cfc6a9746.jpeg",
+    "isEnabled": true
+  },
+  {
+    "id": 380,
+    "name": "JENNIE CHOO / JC de JC",
+    "description": "Forever an extra-ordinary princess",
+    "logo": "/product/cee66997-e0c8-4713-b0cd-c053f0b43537.jpeg",
+    "isEnabled": true
+  },
+  {
+    "id": 205,
+    "name": "JENNY K TRAN",
+    "description": "Jenny K Tran là nhà thiết kế tu nghiệp tại Anh Quốc",
+    "logo": "/product/6f96c690-426a-49db-9b82-f382609dee9a.jpeg",
+    "isEnabled": true
+  },
+  {
+    "id": 490,
+    "name": "JEOR",
+    "description": "Fashion that feels - fashion that gives",
+    "logo": "/product/5d12585e-b2e6-4c4d-ad95-1acd61c3d921.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 254,
+    "name": "JIRENE",
+    "description": "JIRENE - Thiết kế & Thời trang",
+    "logo": "/product/d3d8a427-0bea-44e8-8639-396f61de54b4.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 290,
+    "name": "JOIE DES ROSES",
+    "description": "JOIE DES ROSES - A local brand from Vietnam. We bring you fashionable items as the joy of roses",
+    "logo": "/product/e2088e73-35d1-4143-9667-c05819323b6d.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 268,
+    "name": "Joséphine ",
+    "description": "Joséphine  - Thiết kế & Thời trang",
+    "logo": "/product/519d90e2-ed8e-4306-aa73-98ef6e8d2d09.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 171,
+    "name": "JUBIN STUDIO",
+    "description": "Vẻ đẹp thanh lịch, sắc sảo cùng tinh thần chủ động, phóng khoáng cho các cô gái, Jubin ra đời với những thiết kế tối giản nhưng vẫn ấn tượng trong từng chi tiết",
+    "logo": "/product/2296e7ce-4948-4a3e-8e82-39c6e5230a41.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 34,
+    "name": "Just K",
+    "description": "Just K của nhà thiết kế Lưu Ngọc Kim Khanh với tiêu chí đem lại sự trẻ trung, hiện đại và tự tin cho tất cả các cô gái vào mọi ngày trong năm.",
+    "logo": "/product/8606533d-be83-423d-b76e-a234bb5f3d9b.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 115,
+    "name": "K CLOSET",
+    "description": "K CLOSET là thương hiệu thời trang thiết kế Việt dành cho phái đẹp. K CLOSET mang đến tinh thần thiết kế: \"Nữ tính, thanh lịch, tinh tế và sang trọng.\"",
+    "logo": "/product/723c4c6f-aefc-4b9c-8c4f-e06632302e00.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 489,
+    "name": "KAD Design",
+    "description": "KAD BRAND - Nơi chiếc váy kể câu chuyện của nàng.",
+    "logo": "/product/a920308c-c082-4c39-84c0-36da9cb3f5de.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 36,
+    "name": "KAMOSET",
+    "description": "We're KAMOSET, an online Women's Designer Clothing store. We elevate your inside-out beauty. Let be your own muse.",
+    "logo": "/product/027b253b-090f-4837-b489-20609a84a5e9.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 315,
+    "name": "KATHY Atelier",
+    "description": "L’atelier de KATHY",
+    "logo": "/product/fdd8731e-52aa-4946-92d7-c371b2ebb6c2.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 193,
+    "name": "KEIRA TONG",
+    "description": "Launched in September 2022, Keira Tong is a gift that elite women worldwide choose to give themselves",
+    "logo": "/product/1d292835-1ae1-4f43-a74c-c8e0ee54e0e0.jpeg",
+    "isEnabled": true
+  },
+  {
+    "id": 37,
+    "name": "KHA",
+    "description": "Founded in HoChiMinh in 2015, KHA represent high class designer party clothes. Besides, casual and basic outfit will be an attractive items.",
+    "logo": "/product/b685a4f9-8218-4542-a3a8-53c306cc74c8.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 385,
+    "name": "KHIẾT ",
+    "description": "Thời trang thiết kế\n",
+    "logo": "/product/408e13db-b45d-4106-8857-f5ee2ef98b8a.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 403,
+    "name": "KIMÉ ",
+    "description": "Worldwide Shipping",
+    "logo": "/product/34623055-0674-4b37-82ca-f29c1c0c8ac0.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 192,
+    "name": "KISSERINE",
+    "description": "Cửa hàng quần áo nữ",
+    "logo": "/product/d47a5d3e-dda0-4aed-b77c-15ea7a70380b.jpeg",
+    "isEnabled": true
+  },
+  {
+    "id": 131,
+    "name": "Klei Studio",
+    "description": "thương hiệu thời trang cao cấp dành cho phái nữ với định hướng “Women Empowerment” –  tôn vinh vẻ đẹp đa dạng phụ nữ trong xã hội hiện đại.",
+    "logo": "/product/e27a0ca7-292c-473a-b95e-06da7d2392b3.png",
+    "isEnabled": true
+  },
+  {
+    "id": 454,
+    "name": "KYCÉ",
+    "description": "Design & fashion",
+    "logo": "/product/f4b61e87-81d9-4dd2-8d21-a788d2ce3c23.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 179,
+    "name": "L Seoul / LSOUL",
+    "description": "Based in Viet Nam",
+    "logo": "/product/1942616a-5d3c-4dca-aa52-e183acfcc48c.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 311,
+    "name": "L'a Jessi",
+    "description": "L'a Jessi - Người ta sẽ chú ý đến bạn. Làm thế nào để khiến họ nhớ mãi? ❤️ L'a Jessi sẽ giúp bạn lựa chọn được phong cách phù hợp với chính mình ❤️",
+    "logo": "/product/2a6f9519-7a83-44ee-a364-b2da10918a07.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 107,
+    "name": "L'allée",
+    "description": "Thời trang thiết kế cao cấp.",
+    "logo": "/product/200829b9-8085-44f6-b5b1-9b124a5fa5a1.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 43,
+    "name": "L'espoir",
+    "description": "L’espoir is an elegantly modern style and fashion boutique based in Vietnam. Since in 2018.",
+    "logo": "/product/5c4ccde9-102d-498a-83c0-875a4be5d3ae.png",
+    "isEnabled": true
+  },
+  {
+    "id": 304,
+    "name": "LÀ MIN",
+    "description": "LÀ MIN - Established in 2015, an aspiring Vietnamese fashion house featuring Minimal ready-to-wear designs",
+    "logo": "/product/4b18e556-8c62-4155-ba2c-85b72d15f696.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 366,
+    "name": "LA REINE",
+    "description": "Fashionholic, it must be passion !!!",
+    "logo": "/product/62052f6a-21b9-4e7f-8c82-03ca934c49d8.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 330,
+    "name": "La Vierge ",
+    "description": "Where every tough ignites desire ",
+    "logo": "/product/1f1c4067-c256-4b62-9e37-8f935f36f258.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 368,
+    "name": "Lace.Lingerielover ",
+    "description": "Established in 2018, we are handmade lingerie brand with love",
+    "logo": "/product/193716d7-9d4a-4ad7-bdb8-70e6bb9245ad.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 100,
+    "name": "Lady K Sai Gon",
+    "description": "Handmade, Classic, Signature For Ladies. Made in Saigon by Lady K.",
+    "logo": "/product/99825dd0-b3f4-49b1-85f8-a2cca2137f13.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 233,
+    "name": "LAKING",
+    "description": "LAKING - Always be different to be irreplaceable",
+    "logo": "/product/4658121e-2362-4b67-b520-cf13fcbf19ff.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 495,
+    "name": "LALAVIS",
+    "description": "Design & fashion",
+    "logo": "/product/4052c1f7-05b9-4d62-946a-c3e84bbeb54f.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 177,
+    "name": "LALIN",
+    "description": "Lalin mong mỏi trở thành nơi gặp gỡ những niềm cảm hứng trên quãng thanh xuân của mỗi cô gái...",
+    "logo": "/product/7501b0eb-63bd-46b1-b5ae-859feaf936b8.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 279,
+    "name": "LALING",
+    "description": "LALING by LINH PHUNG BRAND",
+    "logo": "/product/0d332e6d-37e9-43d5-9e75-18ce2540b40a.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 38,
+    "name": "LAM KHUE Design",
+    "description": "LAM KHUE Design - Tuyệt tác từ đôi bàn tay!",
+    "logo": "/product/b2517904-2775-4274-82e1-543ee389e465.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 461,
+    "name": "lamoss.bikinii",
+    "description": "Bikini-Dress",
+    "logo": "/product/eac22317-7a97-4420-bc18-f91550d8d697.png",
+    "isEnabled": true
+  },
+  {
+    "id": 157,
+    "name": "LANCE",
+    "description": "LANCE by To Nhu",
+    "logo": "/product/a8c30e42-423d-444e-a510-16be69f235b4.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 230,
+    "name": "LANCHY",
+    "description": "Lanchyofficial.com",
+    "logo": "/product/737cc814-3667-498d-a546-6af2f46a0c93.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 308,
+    "name": "LANE Cì",
+    "description": "LANE Cì - thương hiệu thời trang nữ hướng tới tinh thần thiết kế: \" Nữ tính, hiện đại.\"",
+    "logo": "/product/2e041fb5-2bd4-4bfe-a1da-58804e7738ce.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 39,
+    "name": "LANE JT",
+    "description": "Women's Clothing.",
+    "logo": "/product/795a7222-243c-45d0-a6b3-932458249c6b.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 363,
+    "name": "LAPINBLANC",
+    "description": "Thời trang thiết kế",
+    "logo": "/product/259632b3-93ee-4e14-ac3c-094b43f10aaa.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 117,
+    "name": "Larmes",
+    "description": "Thương hiệu thiết kế thời trang Larmes với phong cách sang trọng, tinh tế cùng nàng diện từ công sở đến các buổi tiệc sang trọng.",
+    "logo": "/product/351650e5-058a-43ab-92b2-426dde308098.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 410,
+    "name": "Lasanra ",
+    "description": "Lasanra 84@ Trần Duy Hưng, Hà Nội ",
+    "logo": "/product/85f08a6e-4abf-4b83-821f-5040cf07c9cc.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 224,
+    "name": "LASAPRI",
+    "description": "Lasapri by Lanh Tho\nPersonal Fashion designer\nThe brand spirit: ELEGANCE and FEMINITY",
+    "logo": "/product/6825c3c6-8e00-4482-9803-7b79777f48b0.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 98,
+    "name": "LASSY",
+    "description": "Sản phẩm thời trang của LASSY luôn được thực hiện thủ công một cách tỉ mỉ và tinh tế với mong muốn tôn vinh người phụ nữ quyến rũ, hiện đại, căng tràn sức sống.",
+    "logo": "/product/abdc9fa3-2861-443c-a4d6-cd04f7c36645.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 200,
+    "name": "LATUI ATELIER",
+    "description": "Quần áo thương hiệu",
+    "logo": "/product/05560e5c-2e42-4665-95c5-272b064e9bff.jpeg",
+    "isEnabled": true
+  },
+  {
+    "id": 294,
+    "name": "LAVIEM",
+    "description": "LAVIEM - Thời trang và thiết kế",
+    "logo": "/product/023504a9-9564-4d2d-88f3-d469e4329b1e.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 208,
+    "name": "LAVIICI",
+    "description": "Thiết kế & Thời trang",
+    "logo": "/product/c448fe74-91ba-4407-82c0-7e02e9190ca3.jpeg",
+    "isEnabled": true
+  },
+  {
+    "id": 354,
+    "name": "LE CIEL",
+    "description": "Quần áo thương hiệu",
+    "logo": "/product/69c1c440-6a99-4130-abfe-a6f2d060f990.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 41,
+    "name": "LE COUTURE",
+    "description": "DARE TO BE FABULOUS.",
+    "logo": "/product/5e6252f8-9e31-4106-b407-3a35dd4fe5a1.png",
+    "isEnabled": true
+  },
+  {
+    "id": 159,
+    "name": "LE LAM",
+    "description": "Based on HA NOI",
+    "logo": "/product/5235a146-3a90-46eb-89b9-554b2e97f469.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 438,
+    "name": "Le Rose Design",
+    "description": "Quần áo thiết kế",
+    "logo": "/product/971d057f-e86b-43d6-8f21-e4fd1c166935.png",
+    "isEnabled": true
+  },
+  {
+    "id": 405,
+    "name": "LE SOLEIL",
+    "description": "LE SOLEIL là thương hiệu thời trang thiết kế cao cấp trẻ trung - hiện đại",
+    "logo": "/product/4c23bd3e-c0b1-49b3-8aae-86f57ec510d6.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 42,
+    "name": "LE’S ART",
+    "description": "Vietnamese Art and Design.",
+    "logo": "/product/c8345dd3-95f9-4743-bcb4-d635c8376deb.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 298,
+    "name": "Lecia",
+    "description": "Lecia",
+    "logo": "/product/77398d10-24cc-4191-930a-639d7d2cbdc8.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 113,
+    "name": "LÉGER",
+    "description": "\"Awake the muse inside you\"",
+    "logo": "/product/684f01b0-9359-4529-ae66-4607ce0c03c4.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 463,
+    "name": "LEMON LOVE",
+    "description": "LemonLove - Made of you",
+    "logo": "/product/e8169d30-0677-48d8-8655-8823a1c641fa.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 365,
+    "name": "Letitia Studios",
+    "description": "Letitia[li-tish-uh] \"Gift of Joy and Beauty\"",
+    "logo": "/product/0e11ca89-22b4-42a8-adbb-f1d2f466774f.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 158,
+    "name": "LEXXI LE",
+    "description": "LEXXI LE với mong muốn tạo nên dấu ấn riêng bằng những cách xử lý chất liệu độc đáo và có cá tính khác biệt trong từng mẫu thiết kế. Mang đến cho các quý cô LEXXI những thiết kế ấn tượng, tôn vinh nét đẹp bí ẩn thu hút mọi ánh nhìn.",
+    "logo": "/product/d5dbb381-428c-4291-841b-9fc9435ea856.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 267,
+    "name": "LIBRE",
+    "description": "Libre - Mang theo nguồn cảm hứng tới từ nước Pháp",
+    "logo": "/product/ed0c2692-7837-44a3-a748-9b0ee7b63bd4.jpeg",
+    "isEnabled": true
+  },
+  {
+    "id": 387,
+    "name": "LIÊU THIÊN",
+    "description": "Phụ nữ là phong thuỷ của gia đình",
+    "logo": "/product/c51a3d51-0fff-438d-b5f0-abf4f7ccc763.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 137,
+    "name": "LINH DOAN",
+    "description": "Thương hiệu thời trang thiết kế cao cấp cho phái nữ bởi NTK Linh Đoàn",
+    "logo": "/product/2ccc72df-ad24-45c2-8199-c7a18392a049.png",
+    "isEnabled": true
+  },
+  {
+    "id": 78,
+    "name": "LINH PHUNG BRAND",
+    "description": "LINH PHUNG là đứa con tinh thần đầu tiên của Linh, với niềm đam mê và mong muốn mang đến cho khách hàng những trải nghiệm hoàn toàn khác biệt trong thị trường thời trang thiết kế tại Việt Nam.",
+    "logo": "/product/1fbc7b01-dba0-4af4-96f3-d9733ad09247.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 316,
+    "name": "LINISS.OFFICIAL",
+    "description": "Liniss là thương hiệu thời trang nữ theo định hướng hiện đại và cá tính mang trong mình sự khác biệt và nét đặc trưng riêng.\nCác thiết kế của Liniss thể hiện vẻ đẹp đa chiều, tôn vinh sự quyến rũ, nữ quyền và độc lập.",
+    "logo": "/product/b0be343b-cf64-41ba-a35c-092390f7cb98.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 44,
+    "name": "LINN Design",
+    "description": "\"I want people to see the dress. but focus on the women.\"",
+    "logo": "/product/67a7dcfb-ad70-49b8-9a39-d736c1dcdf9e.png",
+    "isEnabled": true
+  },
+  {
+    "id": 45,
+    "name": "Lobbster",
+    "description": "Lobbster is a pioneer fashion brand that has been leading the fashion design trends in Vietnam. Over 5 years of construction and development, we are proud to say that our products have been helping thousands of women become more confident and attractive.",
+    "logo": "/product/fcaf0fa5-288e-4d12-b000-6ad4ad18802c.png",
+    "isEnabled": true
+  },
+  {
+    "id": 46,
+    "name": "LONG NG/ PHUNG MINH LONG",
+    "description": "Enjoy your life with LONG NG - Life with so many interesting things that need you to discover, we will bring the happiest & most meaningful things for you.",
+    "logo": "/product/fc5bbf60-3c15-40f4-b924-b6a1ea4b8557.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 112,
+    "name": "Lovelyn",
+    "description": "Asian Designer Brand",
+    "logo": "/product/846e67cf-8aef-45ca-b604-d15555086fa7.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 281,
+    "name": "LUCIANA",
+    "description": "LUCIANA - Thiết kế & Thời trang",
+    "logo": "/product/4ba02bed-9e68-47a6-97a8-7517b2653d28.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 468,
+    "name": "LUCILLA ",
+    "description": "LUCILLA by JOSÉPHINE",
+    "logo": "/product/81e953d9-e259-4876-8f18-b8eaa7e22cff.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 485,
+    "name": "Lueysor",
+    "description": "Instagram: lueysor.official",
+    "logo": "/product/c9680e22-9dc4-4123-a0c8-07d654e679e7.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 125,
+    "name": "Lylia",
+    "description": "Thời trang thiết kế cao cấp.",
+    "logo": "/product/1b774606-c884-4a67-a405-52c4c067893f.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 121,
+    "name": "Ma Chérie",
+    "description": "Một định nghĩa mới về sức mạnh nữ tính: Thông minh và độc lập. Mạnh mẽ, Khôn ngoan và Tự tin. Được Tự do và đương đại. Thanh lịch, kín đáo và đẳng cấp.\n\n",
+    "logo": "/product/84297da9-3471-4fd8-a4fd-b8d15c48a613.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 397,
+    "name": "MAC DUONG",
+    "description": "MAC DUONG - áo dài thủ công,nơi truyền thống gặp gỡ vẻ đẹp hiện đại.",
+    "logo": "/product/2384f9ca-3b6f-4e3d-b870-3ee4bbcf7846.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 51,
+    "name": "Mạch Nha Đường",
+    "description": "Stay up to date with the most attractive affordable women's clothing house of Saigon. We are looking to dress you sexy girls up for all occasion all year long!",
+    "logo": "/product/a1b8b74c-d240-4e61-b2df-373eab499db5.png",
+    "isEnabled": true
+  },
+  {
+    "id": 92,
+    "name": "MADDY HATES ROSE",
+    "description": "Ngọt ngào - Lãng mạn -Mộng mơ\nThời trang thiết kế dành cho phái đẹp",
+    "logo": "/product/fbb06d3a-04be-4ee5-a366-d1aea2ef7057.png",
+    "isEnabled": true
+  },
+  {
+    "id": 134,
+    "name": "Maël Femme",
+    "description": "Sẵn sàng giúp các nàng toả sáng tại mọi bữa tiệc dù ngoài trời hay trong nhà. ",
+    "logo": "/product/1ea54f0c-1c2f-4bd1-baa4-1873ff509b1b.png",
+    "isEnabled": true
+  },
+  {
+    "id": 492,
+    "name": "Mailei Solie",
+    "description": "Mailéi Solie\n",
+    "logo": "/product/4b98739e-44e6-43e0-ab57-e88f98132d91.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 375,
+    "name": "Maison Des Copains ",
+    "description": "Nhà thiết kế thời trang",
+    "logo": "/product/466be405-f24c-4864-ae9c-7e857ce88acb.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 312,
+    "name": "MANGATA",
+    "description": "MANGATA - Thiết kế & Thời Trang",
+    "logo": "/product/d1b2c250-ca24-492b-9ee1-fdc85b826b6f.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 333,
+    "name": "Marble Rose ",
+    "description": "Thương hiệu hướng tới sự tối giản, tính trường tồn và nâng niu trải nghiệm người mặc.",
+    "logo": "/product/bd617f8e-283b-4710-9a4b-90df899e387d.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 275,
+    "name": "MARE",
+    "description": "MARE - Quần áo nữ",
+    "logo": "/product/9963001a-849f-443b-a1e5-64e59ef07d39.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 475,
+    "name": "Méli",
+    "description": "110B1 PHẠM NGỌC THẠCH, TRUNG TỰ, HÀ NỘI\nTẦNG 2, 56 BÀ TRIỆU, PHƯỜNG CỬA NAM, HÀ NỘI\nTẦNG 2, 132 NGUYỄN TRÃI, PHƯỜNG BẾN THÀNH, TP. HỒ CHÍ MINH",
+    "logo": "/product/5c3ed867-2cdd-4dda-8a13-5b49307d57e4.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 351,
+    "name": "MER BLEUE Swimwear ",
+    "description": "MER BLEUE - timeless swimwear pieces\nSaigon made with love",
+    "logo": "/product/5f3e4a7a-3847-4980-bb13-8d39ffb7695f.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 204,
+    "name": "MIN swimwear",
+    "description": "Swimwear",
+    "logo": "/product/f012ed46-d5d2-4ea7-9075-f173681cff0d.jpeg",
+    "isEnabled": true
+  },
+  {
+    "id": 300,
+    "name": "MINELEGANCE",
+    "description": "MINELEGANCE - Quần áo",
+    "logo": "/product/e136daf0-285f-45d9-8979-8a893b889c49.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 369,
+    "name": "MIRAE",
+    "description": "Woman's clothing store",
+    "logo": "/product/a4789675-6bfe-427e-9400-b24d927bd2f1.jpeg",
+    "isEnabled": true
+  },
+  {
+    "id": 50,
+    "name": "Mita Boutique",
+    "description": "“Hãy trao cho một cô gái bộ váy phù hợp và cô ấy có thể chinh phục cả thế giới”.",
+    "logo": "/product/faf2fe78-9c3c-4526-9e47-eda56fd3ff34.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 150,
+    "name": "MOLLYNISTA",
+    "description": "Các sản phẩm và hình ảnh được thiết kế và đăng ký độc quyền thuộc tài sản của MOLLYNISTA. Mọi sự sao chép dưới bất cứ hình thức là vi phạm luật sở hữu trí tuệ Việt Nam.",
+    "logo": "/product/c1d66bdf-c1e6-4a82-baaf-67782de74168.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 297,
+    "name": "MONICO",
+    "description": "MONICO",
+    "logo": "/product/1f0a9f1c-535a-4140-918d-dc26673af239.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 276,
+    "name": "MONTSAND",
+    "description": "MONTSAND - Thiết kế & Thời trang",
+    "logo": "/product/93a9fda2-7bd7-43cc-9b4b-4732c8a88038.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 371,
+    "name": "MOOCHOO",
+    "description": "Girls in town - fashionable - chic - confident souls",
+    "logo": "/product/b4affae5-a5a5-4468-99c7-b86611e8ddd1.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 446,
+    "name": "MOOD.EMODE",
+    "description": "Tailor House - Atelie",
+    "logo": "/product/7a046b31-5070-42c3-ac4b-d3367e36d584.png",
+    "isEnabled": true
+  },
+  {
+    "id": 284,
+    "name": "MOORIS",
+    "description": "A designed fashion brand estanlished in 2022 and proundly made in Vietnam",
+    "logo": "/product/b9b277ad-5532-44dc-b6aa-03e834061fa7.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 319,
+    "name": "Moulinrose.stu ",
+    "description": "We’re Moulinrose",
+    "logo": "/product/aa674713-e1d5-477c-a429-c80930366a23.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 411,
+    "name": "Mộc Trà ",
+    "description": "Mộc Trà - Nghệ thuật của sự tinh xảo thầm lặng",
+    "logo": "/product/a6861535-4ea0-4ba7-b1fe-50efc04ed1f7.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 317,
+    "name": "MƠ MÀNG",
+    "description": "Hãy để MƠ MÀNG thể hiện vẻ đẹp của nàng qua lụa là...",
+    "logo": "/product/3baffad1-acae-4e30-8ae5-f3b85e279f4c.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 91,
+    "name": "Muse Dress",
+    "description": "Thời trang thiết kế cao cấp.",
+    "logo": "/product/cfb841a3-8963-4726-aa63-78edce5da78d.png",
+    "isEnabled": true
+  },
+  {
+    "id": 54,
+    "name": "MUST HAVE",
+    "description": "Thương hiệu thời trang thiết kế MUST HAVE - mang tới sự mới mẻ trong phong cách xoay quanh gam màu chủ đạo trắng và đen, những phom dáng, đường nét táo bạo nhưng vẫn không kém phần tinh tế, sang trọng.",
+    "logo": "/product/7518aa87-debe-45a9-b8fe-ae1d278041ad.png",
+    "isEnabled": true
+  },
+  {
+    "id": 132,
+    "name": "MyCi Design",
+    "description": "Với những chất liệu phong phú, cùng nhiều màu sắc tươi mát, nhã nhặn, đa dạng hoạ tiết và hoa lá... MyCi đã thiết kế lên những trang phục mang nét thời thượng, trẻ trung và tôn lên đẳng cấp, sang trọng trong từng sản phẩm",
+    "logo": "/product/db68c09e-e31d-4251-890f-f343549b8147.jpeg",
+    "isEnabled": true
+  },
+  {
+    "id": 367,
+    "name": "Mys.P",
+    "description": "Make your style perfect",
+    "logo": "/product/2f08894d-6295-41c0-9327-2141dec6801a.png",
+    "isEnabled": true
+  },
+  {
+    "id": 376,
+    "name": "N’90 OFFICIAL",
+    "description": "Take me back to the 90s",
+    "logo": "/product/55b30043-2479-4c24-b2c5-83f5ec1b85f7.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 477,
+    "name": "N27 CORNER",
+    "description": "N27 CORNER",
+    "logo": "/product/f5b299db-8424-4c6b-b22d-78cdaf37b38b.png",
+    "isEnabled": true
+  },
+  {
+    "id": 293,
+    "name": "NAN_atelier",
+    "description": "NAN - Thiết kế & Thời trang",
+    "logo": "/product/dda9d46a-e40e-4921-a6e8-9ff87854ff8d.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 130,
+    "name": "NG 3.5 Studio",
+    "description": "TOẢ SÁNG VÀ QUYẾN RŨ",
+    "logo": "/product/b7db61fa-1664-4950-bce5-10aa0330b3ed.jpeg",
+    "isEnabled": true
+  },
+  {
+    "id": 394,
+    "name": "NGỌC NGHIÊN ",
+    "description": "NGỌC NGHIÊN  – Áo dài từ lụa tơ tằm cao cấp thế hệ mới.\nHo Chi Minh City.",
+    "logo": "/product/d628aeb9-ca52-4de8-b5d6-5f37eec30995.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 56,
+    "name": "Ngoc Trinh Fashion",
+    "description": "Thời trang thiết kế cao cấp.",
+    "logo": "/product/535b43ec-d49f-48d8-a965-ad019ccef069.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 104,
+    "name": "Nguyễn Tùng Chinh",
+    "description": "Thời trang thiết kế cao cấp.",
+    "logo": "/product/d03fef2b-216c-46e1-911a-e8c9cf86034e.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 320,
+    "name": "Nhà Tờ Rang",
+    "description": "Nhà Tờ Rang",
+    "logo": "/product/9f9380bb-821a-4f2c-8027-711d6d1110d3.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 270,
+    "name": "NINISESI",
+    "description": "NINISESI - Quần áo chính hãng",
+    "logo": "/product/1ca77e6c-7703-49c4-b3f1-26c570389a4f.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 170,
+    "name": "NN STUDIO",
+    "description": "Based on Sai Gon",
+    "logo": "/product/5acc6663-5163-4ac0-ac2e-fa33a8491528.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 384,
+    "name": "NO BRAND",
+    "description": "No brand",
+    "isEnabled": true
+  },
+  {
+    "id": 108,
+    "name": "Nosbyn-studio",
+    "description": "Nosbyn Studio is a contemporary brand that carries a vision to bring modern clothing pieces to all women, founded in 2019.",
+    "logo": "/product/1bd6450f-5eda-4a49-8172-e1c9f166e0af.png",
+    "isEnabled": true
+  },
+  {
+    "id": 29,
+    "name": "NTK Huy Tran",
+    "description": "NTK Huy Trần - Nơi chia sẻ niềm đam mê thời trang và những cập nhật mới nhất về hành trình thời trang của NTK Huy Trần.",
+    "logo": "/product/45178093-43f8-430a-a0ea-4cfe5089a069.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 464,
+    "name": "NUDEE",
+    "description": "NÜDEE",
+    "logo": "/product/69c58d08-7852-48ff-9960-ab56031e4bf6.png",
+    "isEnabled": true
+  },
+  {
+    "id": 95,
+    "name": "NYA",
+    "description": "“We use costume to create happiness - Happiness in your soul and in your life”",
+    "logo": "/product/46bb491b-c7ca-46bc-8cc5-7d7055609fd3.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 57,
+    "name": "Oceana London",
+    "description": "OCEANA is a design studio established in 2007 by designer & human Ms. Dang Thuy Duong.",
+    "logo": "/product/9df7bd76-4208-45f2-9a95-df1b0f8e2b73.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 58,
+    "name": "Oh Polly",
+    "description": "Thời trang thiết kế cao cấp.",
+    "logo": "/product/f6717626-743a-41b8-8357-8593405a5bca.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 198,
+    "name": "OÍA STUDIOS",
+    "description": "Quần áo thương hiệu",
+    "logo": "/product/80a84c0b-d991-414e-9f0f-1f53f2f66a16.jpeg",
+    "isEnabled": true
+  },
+  {
+    "id": 400,
+    "name": "OLV",
+    "description": "Cửa hàng quần áo nữ",
+    "logo": "/product/a54ee487-8d79-4e14-9460-28d8e128bae6.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 103,
+    "name": "OnOn MADE / ONONMM",
+    "description": "Thương hiệu thời trang thiết kế cao cấp",
+    "logo": "/product/54731ded-2c08-4804-8f63-8aa2a85512b8.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 374,
+    "name": "Ouah Studios ",
+    "description": "Mua sắm & bán lẻ",
+    "logo": "/product/3d372280-9473-4320-998e-3c27fe00e50d.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 378,
+    "name": "Ours.studio ",
+    "description": "Instagram: Ours_stu\nBase in Saigon",
+    "logo": "/product/7c5250a3-f36e-4d18-bd66-a513843efc65.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 189,
+    "name": "Páramo",
+    "description": "- Thời trang thiết kế có tính ứng dụng cao.\n- Các thiết kế Páramo được ra đời dựa trên đặc trưng cơ thể phụ nữ Việt Nam",
+    "logo": "/product/73150ee2-59dc-4e1a-a6ae-14687672bf03.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 184,
+    "name": "PARIS BUI",
+    "description": "Quần áo thương hiệu",
+    "logo": "/product/c940e46e-a82a-4b52-a285-a3471817b5dd.jpeg",
+    "isEnabled": true
+  },
+  {
+    "id": 87,
+    "name": "PASSARDI",
+    "description": "Thời trang thiết kế cao cấp",
+    "logo": "/product/32faa323-f1b3-4016-9dc4-cf5775715e8e.png",
+    "isEnabled": true
+  },
+  {
+    "id": 61,
+    "name": "PEARLY GATES",
+    "description": "Thời trang thiết kế cao cấp.",
+    "logo": "/product/8aec93a4-ea01-445f-9bc3-53375e5c2f2c.png",
+    "isEnabled": true
+  },
+  {
+    "id": 295,
+    "name": "PER MOMENT",
+    "description": "PER MOMENT",
+    "logo": "/product/13ecbb24-1cc4-4f24-a381-a8fd67d27f25.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 291,
+    "name": "PERLA CI",
+    "description": "PERLA CI - Quần áo",
+    "logo": "/product/59834d05-243f-4a8d-bfa0-69d4a23383dd.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 183,
+    "name": "PESTY STUDIO",
+    "description": "Quần áo thương hiệu",
+    "logo": "/product/bcc5e11d-a4af-46a6-85ec-b3a38a194fab.jpeg",
+    "isEnabled": true
+  },
+  {
+    "id": 386,
+    "name": "Petbychang",
+    "description": "Thời trang thiết kế\n",
+    "logo": "/product/ebe45128-8cbf-4953-aee4-7b3c3793e399.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 287,
+    "name": "PHAM",
+    "description": "Quần áo nữ",
+    "logo": "/product/86bdb678-f841-4122-9d65-115a7b169661.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 79,
+    "name": "PHAM ANH DUNG",
+    "description": "PHAM ANH DUNG will be released in May 2021. Is the fashion brand of the designer of the same name and co-founder of the RoseedeMatin brand.\nFemininity, elegance, simplicity are what you will find in us.",
+    "logo": "/product/42674960-d060-4188-83b1-11e5ac019439.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 398,
+    "name": "PHAM STUDIO ",
+    "description": "Classic & Sexy Gurls\nONLINE STORE BASE IN SAIGON",
+    "logo": "/product/9d51d3ed-e306-4b67-ace3-52c34b49f9b1.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 307,
+    "name": "PHAN LINH CHI",
+    "description": "PHAN LINH CHI - Fashion has two purposes: comfort and love. Beauty comes when fashion succeeds",
+    "logo": "/product/3dfdcfc5-96f7-4e23-a381-abc4434d8957.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 452,
+    "name": "PHOEBE Atelier",
+    "description": "PHOEBE Atelier",
+    "logo": "/product/6d0a63fa-1c5d-4714-9304-dd20a054051b.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 288,
+    "name": "POEM",
+    "description": "POEM - Quần áo thời trang",
+    "logo": "/product/38856ba4-949d-477e-a976-682f1f0700a1.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 493,
+    "name": "Princssclub",
+    "description": "Princssclub",
+    "isEnabled": true
+  },
+  {
+    "id": 149,
+    "name": "Q TRAN",
+    "description": "Một bộ váy tuyệt vời có thể khiến bạn ghi nhớ những gì đẹp đẽ về cuộc sống",
+    "logo": "/product/5595ef4e-037e-4680-be99-0770a766de67.png",
+    "isEnabled": true
+  },
+  {
+    "id": 59,
+    "name": "QTRAN",
+    "description": "“Một bộ váy tuyệt vời có thể khiến bạn ghi nhớ những gì đẹp đẽ về cuộc sống”.",
+    "logo": "/product/9da470e9-26f2-412d-ba40-3a15824bbec1.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 299,
+    "name": "Queen Swimsuits ",
+    "description": "Queen Swimsuits  - Bikinis & Straw Bags",
+    "logo": "/product/a5f2e972-a752-4585-aef6-d3e4b992322d.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 60,
+    "name": "Raffiné",
+    "description": "Design Fashion House based in the metropolitan of Vietnam - Hanoi. Our products focus on elegant and classic designs with basic and neutral tones.",
+    "logo": "/product/70d6137c-0c0c-4da5-95a8-7793d31c0cc1.png",
+    "isEnabled": true
+  },
+  {
+    "id": 435,
+    "name": "RAFFINI Swim",
+    "description": "RAFFINI Swim",
+    "logo": "/product/ec1ace55-1ba9-432d-9b86-f3273473a4d8.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 154,
+    "name": "Rare & Rate",
+    "description": "Thương hiệu thiết kế",
+    "logo": "/product/c2277a13-8e8a-4738-a087-76d97a2f7e78.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 202,
+    "name": "RECHIC",
+    "description": "Vietnamese designed fashion brand",
+    "logo": "/product/20da81dc-d91e-4e06-9486-b07b68bb3523.jpeg",
+    "isEnabled": true
+  },
+  {
+    "id": 329,
+    "name": "REINA",
+    "description": "Thiết kế và Thời Trang",
+    "logo": "/product/f6c5ffa1-f763-4908-b8ed-8ebcb18b8ed6.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 399,
+    "name": "REINE.Studio",
+    "description": "Her Story -  Wear your story",
+    "logo": "/product/ac58181b-c2f8-471e-af26-627008fbf18c.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 404,
+    "name": "Remmus ",
+    "description": "Remmus là Thương Hiệu thời trang (Local Brand) Thiết Kế dành cho các bạn nữ trẻ trung, năng động.",
+    "logo": "/product/9e74b01e-af1e-4191-a073-192266804b17.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 229,
+    "name": "RENEÉ",
+    "description": "THE VIETNAM FASHION BRAND since 2020\n#focusonrenee",
+    "logo": "/product/177a38e2-5432-4357-a3e9-e9dd8e29a976.jpeg",
+    "isEnabled": true
+  },
+  {
+    "id": 128,
+    "name": "RENTZY",
+    "description": "Bạn là người thích sự độc đáo, sự khác biệt hãy cùng Rentzy trải nghiệm những tuyệt phẩm của các nhà thiết kế trẻ tài năng. Hãy cùng Rentzy trải nghiệm một thế giới mới đầy màu sắc nhé.",
+    "logo": "/product/6aa7385a-9767-44bb-88f7-d91414cf57cd.jpeg",
+    "isEnabled": true
+  },
+  {
+    "id": 451,
+    "name": "RÉSEL STUDIO",
+    "description": "Slow fasion • Produced in-house",
+    "logo": "/product/68d92efd-ba0d-41aa-bade-b48a7b2239c4.png",
+    "isEnabled": true
+  },
+  {
+    "id": 327,
+    "name": "RIDKID",
+    "description": "Dresses do not define yourself, but the best one does",
+    "logo": "/product/7a913598-f0f6-4e36-a5b8-960f3480b657.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 62,
+    "name": "Ritara Closet",
+    "description": "Thời trang thiết kế cao cấp RITARA",
+    "logo": "/product/3afd6095-359f-4675-920b-07d4e699c9c8.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 124,
+    "name": "Rosie",
+    "description": "Thiết kế thời trang",
+    "logo": "/product/111346ca-37bd-4a55-a82d-85488222b35f.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 364,
+    "name": "RUBIES",
+    "description": "Rubies Rubies ra đời năm 2015 với sứ mệnh \"tạo ra những sản phẩm thời trang nữ với chất lượng tốt nhất\"",
+    "logo": "/product/38206173-269c-438c-ab01-bd71a8653cf1.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 482,
+    "name": "RUE de RUE",
+    "description": "Design & fashion",
+    "logo": "/product/176cbbfc-743a-4341-b6dd-1541e6f5aab4.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 331,
+    "name": "SANDY Studios ",
+    "description": "Thời trang thiết kế ",
+    "logo": "/product/1f4ace3b-3795-405b-90d4-8bb6f1e17d6a.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 491,
+    "name": "SANT SOUSI",
+    "description": "Clothing Brand",
+    "logo": "/product/9670d741-63b2-4aa5-9b0c-be69c9d3c6b8.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 361,
+    "name": "SAUVEE",
+    "description": "In order to be irreplaceable one must always be different",
+    "logo": "/product/2d618185-631a-477b-9362-22a8669cd48a.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 447,
+    "name": "SAY Studios ",
+    "description": "SAY Studios",
+    "logo": "/product/7a70e43d-5d51-49dd-8126-cdf9b447fa4c.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 64,
+    "name": "SBHN",
+    "description": "\"I want to regenerate and explore contemporary fashion on a manual heritage platform\" Hoa Nguyen.",
+    "logo": "/product/293938d0-6cd9-43b3-8a8d-4921297c48e1.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 190,
+    "name": "Season Studios",
+    "description": "Season Studios",
+    "isEnabled": true
+  },
+  {
+    "id": 449,
+    "name": "SeaSoul",
+    "description": "Swim in - Spin out",
+    "logo": "/product/5568b3b4-190f-4d27-87bb-5a18437600f8.png",
+    "isEnabled": true
+  },
+  {
+    "id": 222,
+    "name": "Sensore.studio",
+    "description": "Sensore studio",
+    "isEnabled": true
+  },
+  {
+    "id": 457,
+    "name": "SERA",
+    "description": "serabyqh@gmail.com",
+    "logo": "/product/dede11b0-ff10-4090-9682-bbcdd62065d2.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 278,
+    "name": "SEXY M",
+    "description": "SEXY M - Nội Y và Đồ đi biển thiết kế",
+    "logo": "/product/f73d1269-5a8f-477d-9997-c327953d499d.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 169,
+    "name": "SHE BY",
+    "description": "Based on Ha Noi",
+    "logo": "/product/ed03e00c-e3d5-467f-8652-36b085fdc8df.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 462,
+    "name": "SHE BY SHJ",
+    "description": "A clothing brand which based in Vietnam with a whole idea of on-trend and fashionable clothing.",
+    "logo": "/product/88372070-9951-4d05-af00-7ecb904a745a.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 465,
+    "name": "SIMOI.design",
+    "description": "SI MOI - Chuyên thiết kế, based online in HaNoi",
+    "logo": "/product/30b2cf26-a888-4eb4-9ac1-a4a412606bac.png",
+    "isEnabled": true
+  },
+  {
+    "id": 135,
+    "name": "Sissy Nation",
+    "description": "Sissy Nation là đứa con tinh thần của 2 cô gái Việt Nam với mong muốn mang đến những thiết kế thời thượng quyến rũ nhưng không kém phần sang trọng cá tính ",
+    "logo": "/product/8eeec6a9-671f-4c4e-af97-69f7141e3fdd.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 65,
+    "name": "Sò Vintage",
+    "description": "Theo đuổi phong cách vintage - bohemian phóng khoáng và đầy màu sắc, Sò Vintage vẫn luôn làm mới mình từng ngày để trở thành một thương hiệu đặc biệt cho những cô gái theo đuổi phong cách cũng rất đặc biệt này.",
+    "logo": "/product/cad22486-565e-4631-9b0f-ad56a2957513.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 155,
+    "name": "SO YOUNG",
+    "description": "SO YOUNG là một trong các thương hiệu của SYBSY Ltd.",
+    "isEnabled": true
+  },
+  {
+    "id": 292,
+    "name": "Sodópe.CLUB ",
+    "description": "Sodope.CLUB is a fashion brand base in Vietnam. Shop our signature designer clothing with a catalog of mini skirts, corsets, crop tops, dresses.\n\nHotline: 0775 753 655\n",
+    "logo": "/product/e0432713-bc22-4cbe-9014-af1368d6ff38.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 66,
+    "name": "STEFANNI",
+    "description": "Thời trang thiết kế cao cấp.",
+    "logo": "/product/701820eb-b6c2-41b6-9dc1-030b87063732.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 67,
+    "name": "Stella Bui",
+    "description": "Nhiệm vụ của chúng tôi là mang lại cho bạn vẻ ngoài sang trọng, tươi mới nhất. Còn phong cách, là bạn lựa chọn. Chúng tôi đam mê cái đẹp và luôn sáng tạo không ngừng để làm tôn vinh cái đẹp đó.",
+    "logo": "/product/9b445077-0d58-405f-b207-79a9378719eb.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 467,
+    "name": "StressMama",
+    "description": "WELCOME TO STRESSMAMA",
+    "logo": "/product/95a6fcce-1260-4893-a56d-9a2d367aad0f.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 358,
+    "name": "Sweetea Official",
+    "description": "Sweetea - To be soft is to be strong\nHotline CSKH: 0961853168",
+    "logo": "/product/7d771687-4275-4961-899b-ed304f646358.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 437,
+    "name": "swessy.ss",
+    "description": "Quần áo thiết kế\n",
+    "logo": "/product/4456b7ef-63bd-4a9e-b2fb-6a531b26574a.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 476,
+    "name": "TEBI",
+    "description": "Welcome to the world of Tebi. The only licensed seller of Oh Polly and Bo+Tee brands in Vietnam.\n",
+    "logo": "/product/939abac4-dab7-47bd-b613-cb050d732343.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 283,
+    "name": "THAT",
+    "description": "We cherish and turn every soul into a better visual or artwork that thrives in this living world",
+    "logo": "/product/a4d7acf9-4681-4a93-b52a-0ba07567d5de.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 382,
+    "name": "The Aodai by Jessi",
+    "description": "The Aodai by Jessie",
+    "logo": "/product/b6ac579f-9785-445d-8c89-237343d7a0f3.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 69,
+    "name": "The Country Boutiques",
+    "description": "Created to make beautiful girls. Stay gorgeous !!!",
+    "logo": "/product/9d27f859-5457-4207-ad51-134326724179.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 48,
+    "name": "The MAVEN",
+    "description": "MAVEN is a local brand founded in the heart of Ho Chi Minh - Vietnam with an aim to bring the valuable and meaningful things from our creative designers and meticulous hands of our industrious tailors.",
+    "logo": "/product/6e37e7e9-75c4-470d-831d-2b15d5254327.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 253,
+    "name": "THE SOUL",
+    "description": "THE SOUL - Làm mới từ những điều đã cũ",
+    "logo": "/product/4206d8e3-711e-4179-8ac5-006cc05eaaab.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 210,
+    "name": "The Soul Basic",
+    "description": "Ra đời với cảm hứng từ những người phụ nữ độc lập và dịu dàng ngoài kia",
+    "logo": "/product/d4830de8-bfa9-4d5f-b48f-e59e647029c0.jpeg",
+    "isEnabled": true
+  },
+  {
+    "id": 314,
+    "name": "The SWAN Ateliere",
+    "description": "The Swan Ateliere Vietnam\nInstagram: @theswanateliere",
+    "logo": "/product/577b2d8a-77d9-4334-a3d1-0aae0309d82e.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 263,
+    "name": "The.azamm.project",
+    "description": "The.azamm.project - Mua sắm và bán lẻ",
+    "logo": "/product/ceba2d82-1524-44d8-beb2-dca8cd7173a1.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 373,
+    "name": "THÉSONG",
+    "description": "Thời trang và Thiết kế ",
+    "logo": "/product/bf2adf64-f3e9-4353-b4a1-b629d8abad17.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 402,
+    "name": "Thiên Hoa Ngọc Diệp",
+    "description": "Thời trang thiết kế\n",
+    "logo": "/product/6958a39f-4c16-4e06-90e3-9defffedeb75.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 372,
+    "name": "Those Studios",
+    "description": "All designs in our collection are uniquely crafted by our in house team.",
+    "logo": "/product/e7593ea6-2f99-4c77-80f6-3305a305d4a9.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 187,
+    "name": "Thuyvantran.clothes",
+    "description": "Thuyvantran.clothes",
+    "logo": "/product/a4647267-f98c-4914-b509-f20dbf23b301.jpeg",
+    "isEnabled": true
+  },
+  {
+    "id": 336,
+    "name": "TINH Atelier",
+    "description": "TINH means “Quintessential - Delicate - Skilled - Spiritual”",
+    "logo": "/product/58ba04a0-57ff-4ade-bb51-8ee5fce882fd.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 442,
+    "name": "Tinymood.official",
+    "description": "LEADING YOU TO YOURSELF",
+    "logo": "/product/6e0211e8-178a-4343-90c4-648c9ae474ea.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 427,
+    "name": "TITLEIST",
+    "description": "The Gold Standard in Golf",
+    "logo": "/product/e2dc4b88-695e-4501-bf76-a58a6c0a7e4c.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 408,
+    "name": "TRANG KYO ",
+    "description": "TRANGKYO chỉ sử dụng ảnh THẬT được sản xuất bởi team Media của brand!",
+    "logo": "/product/59849f23-a510-4159-bed9-99509b3a1768.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 105,
+    "name": "Trio Ji",
+    "description": "Trio Ji khai thác hình ảnh người phụ nữ độc lập, mạnh mẽ nhưng vẫn đầy chất tinh tế của các cô gái hiện đại.",
+    "logo": "/product/2120bf7a-0779-48ac-8a3b-74d86d3288df.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 439,
+    "name": "TSUN.SG",
+    "description": "Quần áo (Thương hiệu)",
+    "logo": "/product/7a912f9c-07c8-4bea-9f7d-a6a804c67574.png",
+    "isEnabled": true
+  },
+  {
+    "id": 271,
+    "name": "TU BY CATU",
+    "description": "TU BY CATU - Thiết kế & Thời trang",
+    "logo": "/product/9f74eec0-5be3-4749-bdf4-b8c51d356245.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 70,
+    "name": "Vananhscarlet Design",
+    "description": "VANANHSCARLET với tâm huyết và sự tỉ mỉ trong từng thiết kế, sẽ luôn đáp ứng mong muốn cũng như yêu cầu của những người phụ nữ đương đại.",
+    "logo": "/product/0b693047-c4f2-43ba-9cd0-3b16e04d941b.png",
+    "isEnabled": true
+  },
+  {
+    "id": 217,
+    "name": "VANVAN V.V",
+    "description": "Cô gái của “VÂN VÂN …” xinh đẹp không chỉ vì ánh nhìn ai khác",
+    "logo": "/product/072209dd-e09f-4706-b8bb-958220fb6d41.jpeg",
+    "isEnabled": true
+  },
+  {
+    "id": 497,
+    "name": "VELVET VENOM",
+    "description": "Slow Fashion - Handcrafted",
+    "logo": "/product/630a82fc-5cd9-4441-9123-bcff92e789d8.png",
+    "isEnabled": true
+  },
+  {
+    "id": 422,
+    "name": "VEO'S",
+    "description": "Veo by Khanh",
+    "logo": "/product/afe7ab9a-0572-4e1e-affe-1d277c46f89d.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 302,
+    "name": "Viery",
+    "description": "Viery - Thiết kế & Thời trang",
+    "logo": "/product/7a9248ac-8504-4e15-9484-3afbaa1865da.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 478,
+    "name": "Vintage.Gout",
+    "description": "15 Hai Ba Trung (Q3), Xuan Hoa Ward, Ho Chi Minh city\n10:00AM-10:00PM\n0938997829",
+    "logo": "/product/6101521d-6c32-4cb6-b9d1-0cf841aa8fa9.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 323,
+    "name": "Vontier De Montier",
+    "description": "A gift to indulge yourself and embody elegance in every momentq",
+    "logo": "/product/644e7972-397e-408c-979d-636fa790bf7c.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 350,
+    "name": "WAVE Resort Wear ",
+    "description": "Cửa hàng đồ bơi · Cửa hàng quần áo · Phụ kiện thời trang\n",
+    "logo": "/product/321a439f-a6f0-4814-a1d9-9c986e22c69e.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 72,
+    "name": "WEPHOBIA",
+    "description": "WEPHOBIA is a contemporary fashion brand based in Hanoi. WE focus on silhouette and material, bring out neat & carefully handmade garments. Published in 2012,",
+    "logo": "/product/15a2b469-aaf7-4ae4-a65d-6c38f0427ba7.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 306,
+    "name": "WEWEAR",
+    "description": "WEWEAR - Thiết kế & Thời trang",
+    "logo": "/product/2b0abb4d-24f2-44b9-95aa-86d32aaec89d.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 280,
+    "name": "WHITE ANT",
+    "description": "WHITE ANT - Local Brand thời trang cao cấp, định hướng thời trang bền vững",
+    "logo": "/product/8459571e-52fa-4cbf-acc4-e8d722131e97.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 73,
+    "name": "WHITE PLAN",
+    "description": "Thời trang thiết kế cao cấp.",
+    "logo": "/product/34304850-49bb-438b-83f2-fc33c7b0be24.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 441,
+    "name": "Xcessmode",
+    "description": "Xcessmode ",
+    "logo": "/product/b59e2e9b-821f-4fba-8d9a-1541039f8c48.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 164,
+    "name": "XÉO XỌ",
+    "description": "Xéo Xọ thành lập rất ngẫu nhiên bởi Hương và Hằng, trong một ngày bình thường ở Hà Nội, chúng tôi đi bên nhau và nghĩ mình nên làm gì đó, suy nghĩ lúc ấy rất đơn giản, muốn làm quần áo, muốn ai cũng có đồ đẹp để mặc. ",
+    "logo": "/product/77eda94b-ab53-4b68-857c-584554ad8e8c.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 455,
+    "name": "XINHHA",
+    "description": "Ready-to-wear Design",
+    "logo": "/product/8e293070-0c7b-4e96-ac84-3e288cd97b4f.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 194,
+    "name": "XIPI",
+    "description": "XIPI là thương hiệu thời trang thiết kế và sản xuất tại Việt Nam. Chúng tôi tập trung vào những mẫu thiết kế tinh tế, sang trọng phù hợp với những người phụ nữ hiện đại.\n",
+    "logo": "/product/21587a9a-20d4-40cb-a46c-9e3eb50f2e10.jpeg",
+    "isEnabled": true
+  },
+  {
+    "id": 74,
+    "name": "XITA",
+    "description": "Thời trang XITA là sự lựa chon hoàn hảo cho các quý cô Hiện đại, Tự tin, yêu thích phong cách Gợi Cảm mà Thanh Lịch.",
+    "logo": "/product/16609cf0-1b3f-4eb7-a682-8f1b116d8ac9.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 215,
+    "name": "XY BYMYXY",
+    "description": "Thời trang & Thiết Kế.\nMay mặc (Thương hiệu)",
+    "logo": "/product/9b0820b9-8d26-4adc-a3b8-6af50695c167.jpeg",
+    "isEnabled": true
+  },
+  {
+    "id": 353,
+    "name": "Yenla.Studio",
+    "description": "LA BOUTIQUE - Vẻ đẹp tràn đầy sức sống, thanh lịch và nữ tính của cô nàng hiện đại",
+    "logo": "/product/f7952b54-df74-43e0-a406-d593caa09094.jpg",
+    "isEnabled": true
+  },
+  {
+    "id": 75,
+    "name": "ZARA",
+    "description": "Zara là một trong những công ty thời trang quốc tế lớn nhất. Zara thuộc Inditex, một trong những tập đoàn phân phối lớn nhất thế giới.",
+    "logo": "/product/0f7efcff-6c18-40d9-b62c-1a57b7c6d1cd.jpg",
+    "isEnabled": true
+  }
+]
