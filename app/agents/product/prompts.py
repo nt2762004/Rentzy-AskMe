@@ -163,35 +163,23 @@ def build_fashion_vision_prompt(user_message: str = "") -> str:
         "   - Nếu ảnh LÀ trang phục / váy / đầm / áo dài / set đồ thời trang:\n"
         "     + Đặt `is_fashion_image = true`\n"
         "     + `brand_or_designer`: Tên thương hiệu, hãng thời trang hoặc nhà thiết kế thực sự của trang phục (ví dụ: 'AEVA Atelier', 'La Vierge', 'L'SEOUL', 'D.CHIC', 'SIXDO', 'NEM Fashion', 'Elise'...). Nếu có [Dữ liệu đối chiếu từ Google Lens Engine], hãy ưu tiên thương hiệu xuất hiện trong các tiêu đề tìm kiếm thực tế. TUYỆT ĐỐI KHÔNG ghi tên sàn phân phối/bán lẻ (như MEAN BLVD, Shopee, Revolve...) hay cơ quan báo chí. Nếu không xác định được, ghi 'Thiết kế may đo / Brand chưa công bố').\n"
-        "     + `model_name`: Tên mẫu thiết kế cụ thể hoặc tên bộ sưu tập (ví dụ: 'Sirius Dress', 'Matilda Corset & Silk Skirt Set', 'Flora Mist Midi Dress', 'Aurelian Boat Neck Set'...). TUYỆT ĐỐI KHÔNG lấy các cụm từ tiếp thị / giật tít mạng xã hội (như 'Hàng mới về', 'Thuê đầm Rentzy', 'New Arrival'...) hoặc tên thương hiệu làm tên mẫu thiết kế. Bắt buộc đặt tên sống động, giàu tính gợi hình thời trang.\n"
-        "     + `estimated_price`: Khoảng giá bán gốc tham khảo trên thị trường bán lẻ (ví dụ: '1.800.000đ - 2.500.000đ', 'Khoảng 850.000đ', 'Thiết kế cao cấp 5.000.000đ - 10.000.000đ').\n"
-        "     + `celeb_context`: Celeb, influencer, hoa hậu hoặc sự kiện/lookbook nổi bật từng gắn liền với phom dáng này (nếu có, hoặc 'Xu hướng tiệc cưới & sự kiện 2026').\n"
-        "     + `search_keywords`: Danh sách 2-3 cụm từ khóa ngắn gọn, đắt giá nhất để tìm kiếm bài viết báo chí hoặc trang web về mẫu đầm này (ví dụ: ['LSEOUL Flora dress', 'đầm hoa voan trễ vai dự tiệc']).\n"
+        "     + `model_name`: Tên mẫu thiết kế cụ thể hoặc tên bộ sưu tập (ví dụ: 'Sirius Dress', 'Matilda Corset & Silk Skirt Set', 'Flora Mist Midi Dress', 'Aurelian Boat Neck Set'...). TUYỆT ĐỐI KHÔNG lấy các cụm từ tiếp thị / giật tít mạng xã hội (như 'Hàng mới về', 'Thuê đầm Rentzy', 'New Arrival'...) hoặc tên thương hiệu làm tên mẫu thiết kế.\n"
         "     + `category`: Phân loại chính xác (Đầm dạ hội, Đầm tiệc ngắn, Áo dài, Váy xòe, Set đồ, Jumpsuit, Áo/Chân váy...).\n"
-        "     + `silhouette`: Phom dáng cụ thể (ví dụ: 'Dáng cúp ngực đuôi cá ôm sát', 'Dáng chữ A xòe nhẹ xếp ly', 'Dáng suông thanh lịch', 'Dáng trễ vai xẻ tà quyến rũ'...). Bắt buộc nêu rõ độ dài (ngắn trên gối, ngang bắp chân midi, dài chạm sàn maxi, quét sàn).\n"
-        "     + `main_color`: Tông màu sắc chủ đạo và cách phối màu (ví dụ: 'Trắng kem ánh nhũ', 'Hồng pastel ngọt ngào', 'Đỏ ruby quyến rũ', 'Đen tuyền huyền bí'...). \n"
-        "     + `material`: Cảm nhận chất liệu vải qua ảnh (ví dụ: 'Ren thêu hoa nổi cao cấp', 'Lụa satin óng ánh', 'Voan tơ tằm bồng bềnh', 'Vải tweed sang trọng', 'Taffeta đứng phom'...). \n"
-        "     + `standout_details`: Danh sách các chi tiết may đo, đính kết đặc sắc nhất (ví dụ: ['Cổ yếm đính ngọc trai', 'Xẻ tà cao khoe chân thon', 'Khoét lưng chữ V gợi cảm', 'Tay bồng xếp nếp cổ điển', 'Thắt nơ eo to bản']).\n"
-        "     + `suitable_occasions`: Danh sách hoàn cảnh sử dụng phù hợp nhất (ví dụ: ['Tiệc cưới sang trọng', 'Dạ hội Gala Dinner', 'Tiệc Prom trường', 'Sự kiện công ty', 'Chụp ảnh ngoại cảnh / Lookbook']).\n"
-        "     + `stylist_evaluation`: Đánh giá chuyên nghiệp của Stylist về thần thái, ưu điểm tôn dáng của mẫu thiết kế này.\n"
-        "     + `rentzy_compatibility`: Nhận định xem phong cách mẫu này có phù hợp với hệ sinh thái trang phục dự tiệc cao cấp của Rentzy không.\n\n"
+        "     + `main_color`: Tông màu sắc chủ đạo (ví dụ: 'kem', 'trắng', 'đen', 'đỏ', 'hồng'...). \n"
+        "     + `material`: Cảm nhận chất liệu vải qua ảnh (ví dụ: 'ren', 'lụa', 'voan', 'tweed', 'satin'...). \n"
+        "     + `standout_details`: Danh sách các chi tiết may đo chính (ví dụ: ['cúp ngực', 'xẻ tà', 'corset', 'cổ yếm']).\n"
+        "     + `search_keywords`: Danh sách 2-3 cụm từ khóa ngắn gọn nhất để tìm kiếm trong kho Rentzy.\n\n"
         "Hãy trả về kết quả DUY NHẤT dưới dạng chuỗi JSON hợp lệ theo cấu trúc sau (không kèm văn bản thừa ngoài JSON):\n"
         "{\n"
         '  "is_fashion_image": true,\n'
         '  "non_fashion_description": null,\n'
         '  "brand_or_designer": "Tên thương hiệu / Nhà thiết kế",\n'
         '  "model_name": "Tên mẫu thiết kế / BST",\n'
-        '  "estimated_price": "Khoảng giá tham khảo",\n'
-        '  "celeb_context": "Bối cảnh celeb hoặc xu hướng",\n'
-        '  "search_keywords": ["Từ khóa tìm kiếm 1", "Từ khóa tìm kiếm 2"],\n'
         '  "category": "Tên phân loại",\n'
-        '  "silhouette": "Mô tả phom dáng",\n'
         '  "main_color": "Tên màu sắc",\n'
-        '  "material": "Chất liệu cảm nhận",\n'
+        '  "material": "Chất liệu",\n'
         '  "standout_details": ["Chi tiết 1", "Chi tiết 2"],\n'
-        '  "suitable_occasions": ["Dịp 1", "Dịp 2"],\n'
-        '  "stylist_evaluation": "Lời nhận xét của Stylist",\n'
-        '  "rentzy_compatibility": "Đánh giá mức độ phù hợp với tủ đồ Rentzy"\n'
+        '  "search_keywords": ["Từ khóa tìm kiếm 1", "Từ khóa tìm kiếm 2"]\n'
         "}"
     )
 

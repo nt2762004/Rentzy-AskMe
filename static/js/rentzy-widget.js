@@ -2243,8 +2243,8 @@
       <div class="rw-visual-progress-bubble">
         <div class="rw-progress-spinner"></div>
         <div class="rw-progress-text-wrap">
-          <span id="rw-progress-status" class="rw-progress-status-text">🔍 Đang quét thị giác trang phục qua Google Lens...</span>
-          <span class="rw-progress-subtext">Nàng đợi Rentzy vài giây nhé ✨</span>
+          <span id="rw-progress-status" class="rw-progress-status-text">Đang tìm kiếm thông tin mẫu trang phục...</span>
+          <span class="rw-progress-subtext">Nàng đợi Rentzy một chút nhé</span>
         </div>
       </div>
     `;
@@ -2254,11 +2254,10 @@
 
     const startTime = Date.now();
     const steps = [
-      { at: 3000, text: "👗 Đang phân tích phom dáng, chất liệu và phối màu..." },
-      { at: 9000, text: "✨ Đang đối chiếu với 441 thương hiệu tại kho Rentzy..." },
-      { at: 18000, text: "💎 Đang thẩm định phom dáng chuẩn xác và giá thuê tốt nhất..." },
-      { at: 30000, text: "⏳ Nàng đợi Rentzy chút xíu nhé, hệ thống đang hoàn tất kết quả..." },
-      { at: 55000, text: "🌸 Mẫu thiết kế độc đáo đang được đối chiếu chi tiết, sắp xong rồi Nàng nhé..." },
+      { at: 3000, text: "Đang nhận diện phom dáng và thương hiệu thiết kế..." },
+      { at: 9000, text: "Đang đối chiếu trang phục với tủ đồ Rentzy..." },
+      { at: 18000, text: "Đang kiểm tra tính sẵn có và mức giá thuê tốt nhất..." },
+      { at: 30000, text: "Hệ thống đang hoàn tất kết quả tư vấn cho Nàng..." },
     ];
 
     let currentStep = 0;

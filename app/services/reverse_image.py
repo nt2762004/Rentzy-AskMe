@@ -505,10 +505,10 @@ def score_visual_match(item: Dict[str, Any]) -> float:
     matched_partner = rentzy_brand_service.match_brand(raw_title) or rentzy_brand_service.match_brand(link) or rentzy_brand_service.match_brand(source)
     if matched_partner:
         score += 100.0
-        # BONUS ĐẶC BIỆT: Nếu tiêu đề chứa cả thương hiệu đối tác VÀ tên mẫu thiết kế/thời trang cụ thể
+        # BONUS: Nếu tiêu đề chứa cả thương hiệu đối tác VÀ tên mẫu thiết kế/thời trang cụ thể
         cand_model = extract_model_from_title(raw_title, brand=matched_partner.get("name"))
         if cand_model and not is_invalid_model_name(cand_model) and len(cand_model.split()) >= 2:
-            score += 150.0  # Nguồn cực kỳ giá trị: Brand + Model ăn khớp hoàn hảo!
+            score += 50.0  # Điểm cộng cân bằng cho nguồn chứa cả Brand và Model
 
     # 3. Tên miền Việt Nam (.vn)
     if any(d in link for d in [".vn/", ".com.vn", ".vn?", ".vn#"]) or link.endswith(".vn"):
@@ -910,7 +910,7 @@ class GoogleLensReverseSearchService:
             rentzy_match = rentzy_brand_service.match_brand(title) or rentzy_brand_service.match_brand(link) or rentzy_brand_service.match_brand(source)
             if rentzy_match:
                 cand_m = extract_model_from_title(title, brand=rentzy_match["name"])
-                model_synergy = 2.0 if (cand_m and not is_invalid_model_name(cand_m) and len(cand_m.split()) >= 2) else 1.0
+                model_synergy = 1.3 if (cand_m and not is_invalid_model_name(cand_m) and len(cand_m.split()) >= 2) else 1.0
                 add_brand_candidate(rentzy_match["name"], 50.0 * rank_multiplier * model_synergy)
 
             # Biểu quyết thương hiệu từ tiêu đề (trọng số 4.0 * rank_multiplier)

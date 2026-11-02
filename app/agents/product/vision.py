@@ -288,36 +288,6 @@ class ProductVisionAnalyzer:
         raw_brand = analysis.get("brand_or_designer")
         brand = "Thiết kế may đo / Brand chưa công bố" if not raw_brand or is_invalid_brand_name(raw_brand) else raw_brand
         model_name = analysis.get("model_name") or "Trang phục dạ hội / dự tiệc"
-        price = analysis.get("estimated_price") or "Đang cập nhật"
-        celeb_context = analysis.get("celeb_context") or "Xu hướng thời trang tiệc cưới & sự kiện"
-
-        cat = analysis.get("category") or "Trang phục thiết kế"
-        silhouette = analysis.get("silhouette") or "Thiết kế tôn dáng thanh lịch"
-        color = analysis.get("main_color") or "Tiêu chuẩn"
-        material = analysis.get("material") or "Chất liệu cao cấp"
-
-        details = analysis.get("standout_details") or []
-        if isinstance(details, list) and details:
-            details_str = ", ".join(details)
-        else:
-            details_str = str(details) if details else "Đường may tỉ mỉ, phom dáng chuẩn"
-
-        occasions = analysis.get("suitable_occasions") or []
-        if isinstance(occasions, list) and occasions:
-            occasions_str = ", ".join(occasions)
-        else:
-            occasions_str = str(occasions) if occasions else "Dự tiệc cưới, sự kiện sang trọng"
-
-        stylist_eval = analysis.get("stylist_evaluation") or "Mẫu thiết kế mang phong cách thanh lịch, quyến rũ và tôn vinh vóc dáng người mặc."
-        rentzy_compat = analysis.get("rentzy_compatibility") or "Thiết kế rất hài hòa với phong cách tủ đồ dự tiệc của Rentzy."
-
-        # Tổng hợp đặc trưng thiết kế gọn gàng
-        shape = silhouette if silhouette and silhouette != "Thiết kế tôn dáng thanh lịch" else cat
-        feature_desc = f"{shape}, chất liệu {material}"
-        if details_str and details_str != "Đường may tỉ mỉ, phom dáng chuẩn":
-            feature_desc += f"; điểm nhấn {details_str}"
-        if color and color != "Tiêu chuẩn":
-            feature_desc += f" (Màu {color})"
 
         brand_line = f"• **Thương hiệu:** {brand}"
         if analysis.get("is_in_rentzy"):
@@ -329,7 +299,6 @@ class ProductVisionAnalyzer:
             "Dạ Rentzy đã nhận diện trang phục trong ảnh của Nàng:\n",
             brand_line,
             f"• **Mẫu thiết kế / BST:** {model_name}",
-            f"• **Đặc trưng:** {feature_desc}",
         ]
 
         rentzy_prod = analysis.get("rentzy_product")
