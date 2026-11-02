@@ -282,6 +282,14 @@ class RentzyCatalogService:
                     queries.append(f"{raw_brand} {clean_model}")
                     queries.append(clean_model)
 
+                    # Bổ sung: Trích xuất các cụm 2 từ và 3 từ đầu của tên mẫu thiết kế (Proper Noun N-grams)
+                    # Ví dụ: "La Tierra Misma Draped Mini Dress" -> "La Tierra", "La Tierra Misma"
+                    m_words = [w for w in re.sub(r"[^\w\s]", " ", clean_model).split() if len(w) >= 2]
+                    if len(m_words) >= 2 and m_words[0].lower() not in ["dress", "skirt", "corset", "dam", "vay"]:
+                        queries.append(f"{m_words[0]} {m_words[1]}")
+                    if len(m_words) >= 3 and m_words[0].lower() not in ["dress", "skirt", "corset", "dam", "vay"]:
+                        queries.append(f"{m_words[0]} {m_words[1]} {m_words[2]}")
+
             # 3. Phân cấp Token định danh riêng biệt (Proper Noun Tokenization) để kháng lỗi chính tả kho hàng
             for tok in distinctive_tokens:
                 queries.append(tok)
@@ -644,7 +652,17 @@ class RentzyCatalogService:
 
         # Sinh các truy vấn thị giác cốt lõi
         v_queries = []
-        fashion_details = ["corset", "cúp ngực", "xẻ tà", "ren", "lụa", "cổ yếm", "đính hoa", "trễ vai", "hai dây", "xếp ly", "dạ hội"]
+
+        # 0. Ưu tiên cao nhất: Tên mẫu thiết kế hoặc các cụm từ định danh (Proper Noun N-grams)
+        model_name = str(analysis_data.get("model_name") or "").strip()
+        if model_name:
+            m_words = [w for w in re.sub(r"[^\w\s]", " ", model_name).split() if len(w) >= 2]
+            if len(m_words) >= 2 and m_words[0].lower() not in ["dress", "skirt", "corset", "dam", "vay"]:
+                v_queries.append(f"{m_words[0]} {m_words[1]}")
+            if len(m_words) >= 3 and m_words[0].lower() not in ["dress", "skirt", "corset", "dam", "vay"]:
+                v_queries.append(f"{m_words[0]} {m_words[1]} {m_words[2]}")
+
+        fashion_details = ["ngắn tà dài", "tà dài", "xẻ tà", "corset", "cúp ngực", "ren", "lụa", "cổ yếm", "đính hoa", "trễ vai", "hai dây", "xếp ly", "dạ hội"]
         matched_details = [d for d in fashion_details if d in details_str or d in mat]
 
         fashion_colors = ["kem", "trắng", "nâu", "đen", "đỏ", "xanh", "vàng", "hồng", "be", "tím", "cam"]

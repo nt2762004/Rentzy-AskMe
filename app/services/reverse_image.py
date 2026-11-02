@@ -92,6 +92,16 @@ RETAILER_MARKETPLACE_BLACKLIST = {
     "ebay", "etsy", "shopify", "myshopify", "hstatic", "haravan", "woocommerce",
 }
 
+# Các nền tảng thời trang thiết kế đa thương hiệu cao cấp (chuyên phân phối đồ thiết kế NTK VN và quốc tế)
+# Những sàn này không được dùng làm Brand Name, nhưng TIÊU ĐỀ của chúng chứa thông tin mẫu thiết kế chuẩn
+DESIGNER_MARKETPLACE_PLATFORMS = {
+    "mean blvd", "meanblvd", "meanblvd.com",
+    "revolve", "revolve.com",
+    "farfetch", "farfetch.com",
+    "ssense", "ssense.com",
+    "w concept", "wconcept", "wconcept.com",
+}
+
 # Danh sách các cơ quan báo chí, tạp chí tin tức, sàn TMĐT, sàn bán lẻ và mạng xã hội KHÔNG ĐƯỢC coi là thương hiệu thời trang
 MEDIA_AND_PLATFORM_BLACKLIST = {
     # Search engines, social networks, video platforms
@@ -516,12 +526,18 @@ def score_visual_match(item: Dict[str, Any]) -> float:
     if any(kw in link or kw in title for kw in ["lookbook", "collection", "runway", "atelier", "couture", "bộ sưu tập"]):
         score += 20.0
 
-    # 7. Phạt điểm sàn bán lẻ / marketplace nằm trong blacklist (ngoại trừ rentzy)
     netloc = ""
     try:
         netloc = urlparse(link).netloc.lower()
     except Exception:
         pass
+
+    # 6.5. Nền tảng thời trang thiết kế đa thương hiệu (Mean BLVD, Revolve, Farfetch...)
+    is_designer_platform = any(dp in source or dp in netloc for dp in DESIGNER_MARKETPLACE_PLATFORMS)
+    if is_designer_platform:
+        score += 60.0
+
+    # 7. Phạt điểm sàn bán lẻ / marketplace nằm trong blacklist (ngoại trừ rentzy)
 
     is_blacklisted = False
     for bl in RETAILER_MARKETPLACE_BLACKLIST:
@@ -537,6 +553,8 @@ def score_visual_match(item: Dict[str, Any]) -> float:
     if is_blacklisted:
         if matched_partner:
             score -= 20.0  # Sàn bán lẻ đa thương hiệu đang bán hàng đối tác Rentzy -> chỉ trừ nhẹ
+        elif is_designer_platform:
+            score -= 10.0  # Sàn thiết kế uy tín -> trừ nhẹ để nhường vị trí #1 cho Rentzy/.vn nhưng giữ nguyên Model Name
         else:
             score -= 150.0
 
@@ -795,18 +813,30 @@ class GoogleLensReverseSearchService:
                     is_bl = True
                     break
 
-            if is_bl:
+            is_designer_platform = any(dp in s or dp in netloc for dp in DESIGNER_MARKETPLACE_PLATFORMS)
+
+            if is_bl and not is_designer_platform:
                 if rentzy_brand_service.match_brand(t) or rentzy_brand_service.match_brand(l):
                     target_matches.append(item)
                 continue
 
-            if is_target_platform(l, s) or rentzy_brand_service.match_brand(t) or rentzy_brand_service.match_brand(l) or rentzy_brand_service.match_brand(s):
+            if (
+                is_target_platform(l, s)
+                or is_designer_platform
+                or rentzy_brand_service.match_brand(t)
+                or rentzy_brand_service.match_brand(l)
+                or rentzy_brand_service.match_brand(s)
+            ):
                 target_matches.append(item)
 
         # Nếu có kết quả thuộc target platform, chỉ dùng target_matches để loại bỏ hoàn toàn nhiễu từ các shop bán lẻ nước ngoài
         use_matches = target_matches if target_matches else [
             m for m in raw_visual_matches
-            if not any(bl in (m.get("source") or "").lower() or bl in (m.get("link") or "").lower() for bl in RETAILER_MARKETPLACE_BLACKLIST if bl != "rentzy")
+            if not any(
+                bl in (m.get("source") or "").lower() or bl in (m.get("link") or "").lower()
+                for bl in RETAILER_MARKETPLACE_BLACKLIST
+                if bl != "rentzy" and bl not in DESIGNER_MARKETPLACE_PLATFORMS
+            )
         ]
 
         # Áp dụng Hybrid Re-ranking: Đẩy Rentzy, web .vn và mạng xã hội Lookbook lên đầu
@@ -921,18 +951,39 @@ class GoogleLensReverseSearchService:
                 is_in_rentzy = False
 
         # 3. Thuật toán trích xuất TÊN MẪU THIẾT KẾ (Fashion Model Extraction)
-        # Sử dụng độ tương đồng hình ảnh thị giác (position) kết hợp tín hiệu trang sản phẩm
-        # Ưu tiên danh sách visual_matches đã được Re-rank (ưu tiên nguồn Việt Nam, Lookbook, shop thiết kế VN)
+        # Sử dụng độ tương đồng hình ảnh thị giác (raw position từ Google Lens) kết hợp tín hiệu trang sản phẩm
+        # Ưu tiên các kết quả Top 1-15 của Google Lens và các sàn thời trang thiết kế uy tín
         matches_for_model = visual_matches if visual_matches else raw_visual_matches
         candidates: Dict[str, float] = {}
         for idx, m in enumerate(matches_for_model):
             t = m.get("title", "").strip()
             l = m.get("link", "").strip()
             s = (m.get("source") or "").strip().lower()
-            pos = idx + 1
+            
+            # Vị trí gốc trong kết quả thị giác Google Lens (raw visual match index)
+            try:
+                raw_pos = raw_visual_matches.index(m) + 1
+            except ValueError:
+                raw_pos = idx + 1
+
+            # Bỏ qua các kết quả quá xa (từ vị trí 25 trở đi) để tránh nhiễu từ các phụ kiện hoặc đồ tương tự khác
+            if raw_pos > 25:
+                continue
+
             cand = extract_model_from_title(t, brand=brand) or extract_model_from_url(l)
             if cand and not is_invalid_model_name(cand):
-                cand_score = max(0.0, 100.0 - pos * 3.0)
+                # Điểm thị giác tỷ lệ nghịch với vị trí gốc của Google Lens
+                cand_score = max(0.0, 120.0 - raw_pos * 4.0)
+
+                # Top 5 thị giác xuất sắc nhất của Google Lens
+                if raw_pos <= 5:
+                    cand_score += 40.0
+
+                # Sàn thời trang thiết kế cao cấp (Mean BLVD, Farfetch, Revolve...)
+                is_designer = any(dp in s or dp in l.lower() for dp in DESIGNER_MARKETPLACE_PLATFORMS)
+                if is_designer:
+                    cand_score += 50.0
+
                 # Link sản phẩm thương mại điện tử thực sự (phân biệt với post Instagram / Facebook / TikTok)
                 is_social_post = any(sm in l or sm in s for sm in ["instagram.com", "facebook.com", "tiktok.com", "threads.net"])
                 if any(p in l for p in ["/products/", "/product/", "/item/"]) or ("/p/" in l and not is_social_post):
