@@ -2226,11 +2226,73 @@
     }
   }
 
+  let visualProgressTimer = null;
+
+  function showVisualProgress() {
+    const container = document.getElementById("rw-messages");
+    if (!container) return;
+
+    hideVisualProgress();
+    hideTyping();
+
+    const element = document.createElement("div");
+    element.id = "rw-visual-progress";
+    element.className = "rw-typing-wrap rw-visual-progress-wrap";
+    element.innerHTML = `
+      <div class="rw-bot-icon" aria-hidden="true">R</div>
+      <div class="rw-visual-progress-bubble">
+        <div class="rw-progress-spinner"></div>
+        <div class="rw-progress-text-wrap">
+          <span id="rw-progress-status" class="rw-progress-status-text">🔍 Đang quét thị giác trang phục qua Google Lens...</span>
+          <span class="rw-progress-subtext">Nàng đợi Rentzy vài giây nhé ✨</span>
+        </div>
+      </div>
+    `;
+
+    container.appendChild(element);
+    scrollToBottom();
+
+    const startTime = Date.now();
+    const steps = [
+      { at: 3000, text: "👗 Đang phân tích phom dáng, chất liệu và phối màu..." },
+      { at: 9000, text: "✨ Đang đối chiếu với 441 thương hiệu tại kho Rentzy..." },
+      { at: 18000, text: "💎 Đang thẩm định phom dáng chuẩn xác và giá thuê tốt nhất..." },
+      { at: 30000, text: "⏳ Nàng đợi Rentzy chút xíu nhé, hệ thống đang hoàn tất kết quả..." },
+      { at: 55000, text: "🌸 Mẫu thiết kế độc đáo đang được đối chiếu chi tiết, sắp xong rồi Nàng nhé..." },
+    ];
+
+    let currentStep = 0;
+    visualProgressTimer = setInterval(() => {
+      const elapsed = Date.now() - startTime;
+      const statusEl = document.getElementById("rw-progress-status");
+      while (currentStep < steps.length && elapsed >= steps[currentStep].at) {
+        if (statusEl) {
+          statusEl.textContent = steps[currentStep].text;
+          statusEl.classList.add("rw-fade-in");
+          setTimeout(() => statusEl.classList.remove("rw-fade-in"), 500);
+        }
+        currentStep++;
+      }
+    }, 1000);
+  }
+
+  function hideVisualProgress() {
+    if (visualProgressTimer) {
+      clearInterval(visualProgressTimer);
+      visualProgressTimer = null;
+    }
+    const element = document.getElementById("rw-visual-progress");
+    if (element) {
+      element.remove();
+    }
+  }
+
   /* ============================================================
      APPEND BOT RESPONSE (WITH PRODUCT CARDS SUPPORT)
      ============================================================ */
 
   function appendBotResponse(data) {
+    hideVisualProgress();
     hideTyping();
 
     const container = document.getElementById("rw-messages");
@@ -2427,7 +2489,7 @@
 
     const displayText = text || "Tìm trang phục tương tự mẫu này";
     appendUserMessage(displayText, dataUrl);
-    showTyping();
+    showVisualProgress();
 
     const formData = new FormData();
     formData.append("image", file);
@@ -2436,17 +2498,23 @@
       formData.append("message", text);
     }
 
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 180000); // 180s (3 phút) timeout
+
     fetch(`${apiBaseUrl}/api/v1/products/visual-search`, {
       method: "POST",
-      body: formData
+      body: formData,
+      signal: controller.signal
     })
       .then((response) => {
+        clearTimeout(timeoutId);
         if (!response.ok) {
           throw new Error(`HTTP ${response.status}`);
         }
         return response.json();
       })
       .then((data) => {
+        hideVisualProgress();
         if (data && data.session_id && data.session_id !== SESSION_ID) {
           SESSION_ID = data.session_id;
           localStorage.setItem(STORAGE_KEY_SESSION, SESSION_ID);
@@ -2454,13 +2522,19 @@
         appendBotResponse(data);
       })
       .catch((err) => {
+        clearTimeout(timeoutId);
+        hideVisualProgress();
+        const isTimeout = err && (err.name === "AbortError" || String(err).toLowerCase().includes("timeout") || String(err).includes("504"));
+        const errMsg = isTimeout
+          ? "Dạ hệ thống tìm kiếm hình ảnh phản hồi hơi lâu do đường truyền mạng quốc tế. Nàng vui lòng thử gửi lại ảnh hoặc nhắn trực tiếp Zalo để CSKH hỗ trợ Nàng ngay nhé!"
+          : "Dạ hiện tại kết nối tìm kiếm hình ảnh đang bận. Nàng vui lòng thử lại sau hoặc nhắn trực tiếp Zalo để CSKH hỗ trợ Nàng nhé!";
         appendBotResponse({
-          reply_message:
-            "Dạ hiện tại kết nối tìm kiếm hình ảnh đang bận. Nàng vui lòng thử lại sau hoặc nhắn trực tiếp Zalo để CSKH hỗ trợ Nàng nhé!",
+          reply_message: errMsg,
           suggest_sales: true
         });
       })
       .finally(() => {
+        hideVisualProgress();
         isSending = false;
         if (sendBtn) sendBtn.disabled = false;
       });

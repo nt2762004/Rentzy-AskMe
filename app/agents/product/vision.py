@@ -105,6 +105,7 @@ class ProductVisionAnalyzer:
         )
 
         # 4. Thực thi gọi Gemini qua llm_service
+        t_llm_start = time.perf_counter()
         try:
             response = llm_service.generate_content(contents=contents, config=config)
             raw_text = response.text.strip() if response and response.text else "{}"
@@ -112,7 +113,7 @@ class ProductVisionAnalyzer:
             logger.error("  └── [ProductVision:Error] Gọi Gemini Vision thất bại: %s", exc)
             return self._build_fallback_response("Không thể kết nối đến mô hình thị giác AI.")
 
-        t_elapsed = (time.perf_counter() - t0) * 1000
+        t_elapsed = (time.perf_counter() - t_llm_start) * 1000
         logger.info("  ├── [ProductVision:Done] Gemini Vision phản hồi thành công trong %.1fms", t_elapsed)
 
         # 5. Trích xuất JSON từ phản hồi của model

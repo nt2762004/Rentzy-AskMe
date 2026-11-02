@@ -37,8 +37,8 @@ class VisualProductReranker:
         Đánh giá và sắp xếp lại danh sách ứng viên dựa trên ảnh gốc của khách và thông tin sản phẩm.
         Nếu gặp sự cố hoặc candidates <= 1, tự động fallback về thứ tự Cosine ban đầu.
         """
-        if not candidates or len(candidates) <= 1:
-            return candidates[:top_k]
+        if not candidates:
+            return []
 
         start_time = time.perf_counter()
 
@@ -153,6 +153,17 @@ class VisualProductReranker:
                     score_map[pid_str] = {
                         "rerank_score": norm_score,
                         "rerank_reason": item.get("reason", "Phong cách tương đồng"),
+                    }
+
+            # Safeguard cho trường hợp chỉ có 1 ứng viên: nếu LLM trả về kết quả nhưng mã ID lệch format
+            if len(candidates) == 1 and rerank_items:
+                single_pid = str(candidates[0]["product_id"]).strip()
+                if single_pid not in score_map:
+                    first_item = rerank_items[0]
+                    raw_sc = float(first_item.get("score", 70))
+                    score_map[single_pid] = {
+                        "rerank_score": round(max(0.0, min(100.0, raw_sc)) / 100.0, 4),
+                        "rerank_reason": first_item.get("reason", "Mẫu thiết kế tương đồng"),
                     }
 
             # Cập nhật điểm cho ứng viên (chuẩn hóa key thành string)

@@ -167,59 +167,76 @@ class RentzyCatalogService:
             logger.warning("[RentzyCatalog:Error] Lỗi khi tra cứu product ID %s: %s", product_id, exc)
             return None
 
-    def search_products(self, query: str, page: int = 1, page_size: int = 10) -> List[Dict[str, Any]]:
-        """Truy vấn danh sách sản phẩm từ Rentzy Consumer API theo từ khóa tìm kiếm."""
+    def search_products(self, query: str, page: int = 1, page_size: int = 10, max_pages: int = 2) -> List[Dict[str, Any]]:
+        """Truy vấn danh sách sản phẩm từ Rentzy Consumer API theo từ khóa tìm kiếm (hỗ trợ pagination lồng nhau)."""
         clean_query = query.strip()
         if not clean_query:
             return []
 
-        payload = {
-            "search": clean_query,
-            "page": page,
-            "pageSize": page_size,
-        }
+        all_results: List[Dict[str, Any]] = []
+        seen_pids = set()
 
         try:
             with httpx.Client(timeout=self.timeout) as client:
-                res = client.post(self._search_url, json=payload)
-                if res.status_code != 200:
-                    logger.warning("[RentzyCatalog] Query '%s' HTTP %d: %s", clean_query, res.status_code, res.text[:100])
-                    return []
+                current_page = page
+                while current_page <= max_pages:
+                    payload = {
+                        "search": clean_query,
+                        "pagination": {
+                            "page": current_page,
+                            "pageSize": page_size,
+                        },
+                    }
+                    res = client.post(self._search_url, json=payload)
+                    if res.status_code != 200:
+                        logger.warning("[RentzyCatalog] Query '%s' (Page %d) HTTP %d: %s", clean_query, current_page, res.status_code, res.text[:100])
+                        break
 
-                data = res.json()
-                raw_items = data.get("items", []) or []
-                results: List[Dict[str, Any]] = []
+                    data = res.json()
+                    raw_items = data.get("items", []) or []
+                    if not raw_items:
+                        break
 
-                for it in raw_items:
-                    bid = it.get("brandId")
-                    brand_info = rentzy_brand_service.get_brand_by_id(bid) if bid else None
-                    brand_name = brand_info.get("name") if brand_info else f"Brand #{bid}" if bid else "Thương hiệu đối tác Rentzy"
+                    for it in raw_items:
+                        pid = it.get("id")
+                        if not pid or pid in seen_pids:
+                            continue
+                        seen_pids.add(pid)
+                        bid = it.get("brandId")
+                        brand_info = rentzy_brand_service.get_brand_by_id(bid) if bid else None
+                        brand_name = brand_info.get("name") if brand_info else f"Brand #{bid}" if bid else "Thương hiệu đối tác Rentzy"
 
-                    img_path = it.get("primaryImageUrl") or ""
-                    full_img = f"https://img.rentzy.vn{img_path}" if img_path.startswith("/") else img_path
+                        img_path = it.get("primaryImageUrl") or ""
+                        full_img = f"https://img.rentzy.vn{img_path}" if img_path.startswith("/") else img_path
 
-                    results.append({
-                        "product_id": it.get("id"),
-                        "name": it.get("name"),
-                        "product_code": it.get("productCode"),
-                        "brand_id": bid,
-                        "brand_name": brand_name,
-                        "category_id": it.get("categoryId"),
-                        "category": it.get("categoryName") or "Đầm",
-                        "color": clean_query,
-                        "description": it.get("description", "") or "",
-                        "primary_image_url": full_img,
-                        "detail_url": f"https://rentzy.vn/product/{it.get('id')}",
-                        "rental_price": it.get("rentalPrice"),
-                        "sale_price": it.get("salePrice"),
-                        "original_price": it.get("originalPrice"),
-                    })
+                        all_results.append({
+                            "product_id": pid,
+                            "name": it.get("name"),
+                            "product_code": it.get("productCode"),
+                            "brand_id": bid,
+                            "brand_name": brand_name,
+                            "category_id": it.get("categoryId"),
+                            "category": it.get("categoryName") or "Đầm",
+                            "color": clean_query,
+                            "description": it.get("description", "") or "",
+                            "primary_image_url": full_img,
+                            "detail_url": f"https://rentzy.vn/product/{pid}",
+                            "rental_price": it.get("rentalPrice"),
+                            "sale_price": it.get("salePrice"),
+                            "original_price": it.get("originalPrice"),
+                        })
 
-                return results
+                    total = data.get("total", 0)
+                    if len(seen_pids) >= total or len(raw_items) < page_size:
+                        break
+
+                    current_page += 1
+
+            return all_results
 
         except Exception as exc:
             logger.warning("[RentzyCatalog:Error] Lỗi khi gọi search Rentzy cho '%s': %s", clean_query, exc)
-            return []
+            return all_results
 
     def extract_fashion_attributes(self, text: str) -> Dict[str, List[str]]:
         """Bóc tách màu sắc, chất liệu và chi tiết trang phục từ chuỗi mô tả thị giác."""

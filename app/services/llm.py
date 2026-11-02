@@ -66,10 +66,13 @@ class LLMService:
         contents: Any,
         config: Optional[types.GenerateContentConfig] = None,
         primary_model: Optional[str] = None,
+        timeout: float = 25.0,
     ) -> Any:
         """
-        Gọi generate_content với cơ chế tự động chuyển đổi qua lại giữa 4 model.
+        Gọi generate_content với cơ chế tự động chuyển đổi qua lại giữa các model và timeout bảo vệ 25s.
         """
+        import concurrent.futures
+
         models = self.get_model_pool(primary_model)
         last_error = None
 
@@ -77,21 +80,28 @@ class LLMService:
             try:
                 if idx > 0:
                     logger.warning(
-                        "  [LLMService:Failover] Model trước quá tải. Tự động chuyển sang model dự phòng: [%s]",
+                        "  [LLMService:Failover] Model trước quá tải/chậm. Tự động chuyển sang model dự phòng: [%s]",
                         model_name,
                     )
 
-                response = self.client.models.generate_content(
-                    model=model_name,
-                    contents=contents,
-                    config=config,
-                )
+                with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+                    future = executor.submit(
+                        self.client.models.generate_content,
+                        model=model_name,
+                        contents=contents,
+                        config=config,
+                    )
+                    response = future.result(timeout=timeout)
 
                 if idx > 0:
                     logger.info("  [LLMService:Failover] Model dự phòng [%s] phản hồi THÀNH CÔNG!", model_name)
 
                 return response
 
+            except concurrent.futures.TimeoutError:
+                last_error = TimeoutError(f"Model [{model_name}] vượt quá giới hạn timeout {timeout}s.")
+                logger.warning("  [LLMService:Timeout] Model [%s] phản hồi quá lâu (>%.1fs) -> Chuyển ngay model khác!", model_name, timeout)
+                continue
             except Exception as exc:
                 last_error = exc
                 if self._is_recoverable_error(exc) and idx < len(models) - 1:

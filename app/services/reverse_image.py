@@ -537,10 +537,10 @@ def score_visual_match(item: Dict[str, Any]) -> float:
     if is_designer_platform:
         score += 60.0
 
-    # 7. Phạt điểm sàn bán lẻ / marketplace nằm trong blacklist (ngoại trừ rentzy)
+    # 7. Phạt điểm sàn bán lẻ / marketplace / báo chí nằm trong blacklist (ngoại trừ rentzy)
 
     is_blacklisted = False
-    for bl in RETAILER_MARKETPLACE_BLACKLIST:
+    for bl in MEDIA_AND_PLATFORM_BLACKLIST:
         if bl == "rentzy":
             continue
         if source == bl or source.startswith(bl + " ") or source.endswith(" " + bl):
@@ -803,7 +803,7 @@ class GoogleLensReverseSearchService:
                 pass
 
             is_bl = False
-            for bl in RETAILER_MARKETPLACE_BLACKLIST:
+            for bl in MEDIA_AND_PLATFORM_BLACKLIST:
                 if bl == "rentzy":
                     continue
                 if s == bl or s.startswith(bl + " ") or s.endswith(" " + bl):

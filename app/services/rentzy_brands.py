@@ -87,6 +87,9 @@ COMPOUND_PHRASE_COLLISIONS: Dict[str, Set[str]] = {
     "cin": {
         "cinema", "cindy"
     },
+    "musa": {
+        "la musa", "your musa", "yourmusa"
+    },
 }
 
 
