@@ -62,6 +62,9 @@
   // Visual search can involve multiple external AI/search services. Keep a
   // finite client-side deadline so a stalled request cannot lock the widget.
   const VISUAL_SEARCH_TIMEOUT_MS = 5 * 60 * 1000;
+  const VISUAL_SEARCH_RECOVERY_WINDOW_MS = 90 * 1000;
+  const VISUAL_SEARCH_RECOVERY_POLL_MS = 3 * 1000;
+  const CHAT_HISTORY_REQUEST_TIMEOUT_MS = 8 * 1000;
 
   /* ============================================================
      CSS INJECTION (LINK + INLINE CRITICAL FALLBACK)
@@ -1633,6 +1636,57 @@
       .catch(() => {});
   }
 
+  async function fetchChatHistorySnapshot() {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(
+      () => controller.abort(),
+      CHAT_HISTORY_REQUEST_TIMEOUT_MS
+    );
+    try {
+      const response = await fetch(`${apiBaseUrl}/api/v1/chat/history/${SESSION_ID}`, {
+        cache: "no-store",
+        signal: controller.signal
+      });
+      if (!response.ok) return null;
+      const data = await response.json();
+      return Array.isArray(data.chat_history) ? data.chat_history : null;
+    } catch (_) {
+      return null;
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  }
+
+  function getLatestAssistantAfter(historyList, startIndex) {
+    if (!Array.isArray(historyList) || !Number.isInteger(startIndex)) return null;
+    for (let index = historyList.length - 1; index >= startIndex; index--) {
+      const message = historyList[index];
+      if (message && message.role === "assistant" && message.content) {
+        return message;
+      }
+    }
+    return null;
+  }
+
+  async function recoverVisualSearchFromHistory(baselineMessageCount) {
+    if (!Number.isInteger(baselineMessageCount)) return null;
+
+    const deadline = Date.now() + VISUAL_SEARCH_RECOVERY_WINDOW_MS;
+    while (Date.now() < deadline) {
+      const history = await fetchChatHistorySnapshot();
+      const recovered = getLatestAssistantAfter(history, baselineMessageCount);
+      if (recovered) {
+        return {
+          reply_message: recovered.content,
+          suggested_options: recovered.suggested_options || [],
+          products: recovered.products || []
+        };
+      }
+      await new Promise((resolve) => setTimeout(resolve, VISUAL_SEARCH_RECOVERY_POLL_MS));
+    }
+    return null;
+  }
+
   /* ============================================================
      EVENT LISTENERS SETUP
      ============================================================ */
@@ -2484,7 +2538,7 @@
      SEND VISUAL SEARCH (MULTIPART IMAGE) TO API
      ============================================================ */
 
-  function sendVisualSearch(file, text, dataUrl) {
+  async function sendVisualSearch(file, text, dataUrl) {
     if (!file || isSending) return;
 
     isSending = true;
@@ -2496,6 +2550,14 @@
     const previewSrc = dataUrl || (file ? URL.createObjectURL(file) : null);
     appendUserMessage(text || null, previewSrc);
     showVisualProgress();
+
+    // Capture the session boundary before starting the long request. If the
+    // HTTP response is disconnected while the backend continues processing,
+    // this lets the widget recover only the newly persisted assistant reply.
+    const baselineHistory = await fetchChatHistorySnapshot();
+    const baselineMessageCount = Array.isArray(baselineHistory)
+      ? baselineHistory.length
+      : null;
 
     const formData = new FormData();
     formData.append("image", file);
@@ -2510,30 +2572,36 @@
       VISUAL_SEARCH_TIMEOUT_MS
     );
 
-    fetch(`${apiBaseUrl}/api/v1/products/visual-search`, {
-      method: "POST",
-      body: formData,
-      signal: controller.signal
-    })
-      .then((response) => {
-        clearTimeout(timeoutId);
-        if (!response.ok) {
-          throw new Error(`HTTP ${response.status}`);
-        }
-        return response.json();
-      })
-      .then((data) => {
-        hideVisualProgress();
-        if (data && data.session_id && data.session_id !== SESSION_ID) {
-          SESSION_ID = data.session_id;
-          localStorage.setItem(STORAGE_KEY_SESSION, SESSION_ID);
-        }
-        appendBotResponse(data);
-      })
-      .catch((err) => {
-        clearTimeout(timeoutId);
-        hideVisualProgress();
-        const isTimeout = err && (err.name === "AbortError" || String(err).toLowerCase().includes("timeout") || String(err).includes("504"));
+    try {
+      const response = await fetch(`${apiBaseUrl}/api/v1/products/visual-search`, {
+        method: "POST",
+        body: formData,
+        signal: controller.signal
+      });
+      clearTimeout(timeoutId);
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+
+      const data = await response.json();
+      if (data && data.session_id && data.session_id !== SESSION_ID) {
+        SESSION_ID = data.session_id;
+        localStorage.setItem(STORAGE_KEY_SESSION, SESSION_ID);
+      }
+      appendBotResponse(data);
+    } catch (err) {
+      clearTimeout(timeoutId);
+      console.warn("[RentzyWidget:VisualSearch] Primary response failed; checking session history.", err);
+
+      const recoveredResponse = await recoverVisualSearchFromHistory(baselineMessageCount);
+      if (recoveredResponse) {
+        appendBotResponse(recoveredResponse);
+      } else {
+        const isTimeout = err && (
+          err.name === "AbortError" ||
+          String(err).toLowerCase().includes("timeout") ||
+          String(err).includes("504")
+        );
         const errMsg = isTimeout
           ? "Dạ hệ thống tìm kiếm hình ảnh phản hồi hơi lâu do đường truyền mạng quốc tế. Nàng vui lòng thử gửi lại ảnh hoặc nhắn trực tiếp Zalo để CSKH hỗ trợ Nàng ngay nhé!"
           : "Dạ hiện tại kết nối tìm kiếm hình ảnh đang bận. Nàng vui lòng thử lại sau hoặc nhắn trực tiếp Zalo để CSKH hỗ trợ Nàng nhé!";
@@ -2541,12 +2609,13 @@
           reply_message: errMsg,
           suggest_sales: true
         });
-      })
-      .finally(() => {
-        hideVisualProgress();
-        isSending = false;
-        if (sendBtn) sendBtn.disabled = false;
-      });
+      }
+    } finally {
+      clearTimeout(timeoutId);
+      hideVisualProgress();
+      isSending = false;
+      if (sendBtn) sendBtn.disabled = false;
+    }
   }
 
   /* ============================================================
