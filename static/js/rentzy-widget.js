@@ -59,6 +59,10 @@
     apiBaseUrl = assetBaseUrl || window.location.origin;
   }
 
+  // Visual search can involve multiple external AI/search services. Keep a
+  // finite client-side deadline so a stalled request cannot lock the widget.
+  const VISUAL_SEARCH_TIMEOUT_MS = 5 * 60 * 1000;
+
   /* ============================================================
      CSS INJECTION (LINK + INLINE CRITICAL FALLBACK)
      ============================================================ */
@@ -2501,7 +2505,10 @@
     }
 
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 180000); // 180s (3 phút) timeout
+    const timeoutId = setTimeout(
+      () => controller.abort(),
+      VISUAL_SEARCH_TIMEOUT_MS
+    );
 
     fetch(`${apiBaseUrl}/api/v1/products/visual-search`, {
       method: "POST",
