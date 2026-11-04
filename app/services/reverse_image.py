@@ -16,7 +16,9 @@ import unicodedata
 from urllib.parse import urlparse, unquote
 
 from app.core.config import settings
+from app.services.brand_resolution import BrandEvidence, resolve_brand_evidence
 from app.services.rentzy_brands import rentzy_brand_service
+from app.services.rentzy_urls import extract_rentzy_product_id
 
 logger = logging.getLogger(__name__)
 
@@ -213,15 +215,27 @@ def extract_brand_from_domain_or_link(link: str) -> Optional[str]:
         netloc = parsed.netloc.lower()
         path = parsed.path.strip("/")
 
-        # 1. Instagram / Threads / TikTok handle
-        if any(sm in netloc for sm in ["instagram.com", "threads.net", "tiktok.com"]):
+        # 1. Mạng xã hội thời trang Lookbook: Facebook, Instagram, Threads, TikTok handle
+        if any(sm in netloc for sm in ["facebook.com", "instagram.com", "threads.net", "tiktok.com"]):
             raw_parts = [p for p in path.split("/") if p]
-            # Nếu URL có dạng /p/{id} hoặc /reel/{id} thì không chứa username handle
-            if raw_parts and raw_parts[0] in ["p", "reel", "reels", "stories", "tv", "explore", "share"]:
-                return None
-            if raw_parts:
+            social_sys_slugs = {
+                "p", "reel", "reels", "stories", "tv", "explore", "share",
+                "groups", "watch", "marketplace", "events", "photo", "photos",
+                "media", "permalink", "hashtag", "pages", "post", "posts"
+            }
+            if raw_parts and raw_parts[0].lower() not in social_sys_slugs:
                 handle = raw_parts[0]
-                if 3 <= len(handle) <= 30 and not is_invalid_brand_name(handle):
+                # Bỏ qua ID số thuần túy (vd /100066527204080/photos/)
+                if handle.isdigit():
+                    return None
+                # Chuẩn hóa tiền tố DesignbyXYZ / MadebyXYZ -> Design by XYZ
+                m_pre = re.match(r"^(design|made|created)\s*by\s*(.+)$", handle, re.IGNORECASE)
+                if m_pre:
+                    handle = f"{m_pre.group(1).title()} by {m_pre.group(2).strip()}"
+                if 3 <= len(handle) <= 35 and not is_invalid_brand_name(handle):
+                    matched_rentzy = rentzy_brand_service.match_brand(handle)
+                    if matched_rentzy:
+                        return matched_rentzy["name"]
                     return handle
 
         # 2. Domain chính hãng (ví dụ benni.us, aevaatelier.vn, leistudio.vn, laviergeofficial.com)
@@ -269,12 +283,20 @@ def extract_brand_from_title(title: str) -> Optional[str]:
         return None
 
     # 1. Kiểm tra cấu trúc 'by [Brand]' (ví dụ: 'Matilda Corset by AEVA Atelier on MEAN BLVD')
-    m_by = re.search(r"\bby\s+([A-Za-zÀ-ỹ0-9\s'\.!]+?)(?:\s+(?:on|at)\b|[-–|•,]|$)", title, re.IGNORECASE)
+    m_by = re.search(r"\bby\s+([A-Za-zÀ-ỹ0-9\s'\.!]+?)(?:\s+(?:on|at)\b|[-–|•,:]|$)", title, re.IGNORECASE)
     if m_by:
         cand = m_by.group(1).strip()
         if not is_invalid_brand_name(cand) and 1 <= len(cand.split()) <= 4:
             if not any(fn in cand.lower() for fn in FASHION_MODEL_NOUNS):
                 return cand.strip()
+
+    # 1.5. Kiểm tra cấu trúc 'Design by [Brand]' / 'Designed by [Brand]'
+    m_dby = re.search(r"\b(?:design|designed|made)\s*by\s+([A-Za-zÀ-ỹ0-9\s'\.!]+?)(?:\s*[-–|•,:]|\s+on|\s+at|$)", title, re.IGNORECASE)
+    if m_dby:
+        cand = m_dby.group(1).strip()
+        if not is_invalid_brand_name(cand) and 1 <= len(cand.split()) <= 4:
+            if not any(fn in cand.lower() for fn in FASHION_MODEL_NOUNS):
+                return f"Design by {cand}"
 
     # 2. Kiểm tra cấu trúc 'Brand: XYZ' hoặc 'Thương hiệu: XYZ'
     m_brand = re.search(
@@ -311,6 +333,12 @@ def extract_brand_from_title(title: str) -> Optional[str]:
                 clean,
                 flags=re.IGNORECASE,
             ).strip()
+
+            # Chuẩn hóa tiền tố dính liền phổ biến ở các Fanpage Studio thời trang (DesignbyXYZ -> Design by XYZ)
+            m_pre = re.match(r"^(design|made|created)\s*by\s*(.+)$", clean_brand, re.IGNORECASE)
+            if m_pre:
+                clean_brand = f"{m_pre.group(1).title()} by {m_pre.group(2).strip()}"
+
             if 2 <= len(clean_brand) <= 35 and 1 <= len(clean_brand.split()) <= 4:
                 clean_lower = clean_brand.lower()
                 # Phân đoạn thương hiệu KHÔNG ĐƯỢC chứa danh từ thời trang
@@ -378,6 +406,20 @@ def normalize_fashion_text(text: Optional[str]) -> str:
     return unicodedata.normalize("NFC", decomposed).strip()
 
 
+def extract_social_brand_handle(text: Optional[str]) -> Optional[str]:
+    """Extract an explicit @handle as an unverified brand hint."""
+    if not text:
+        return None
+    match = re.search(r"(?<![\w.])@([A-Za-z0-9][A-Za-z0-9._-]{2,34})", str(text))
+    if not match:
+        return None
+    handle = match.group(1).strip("._-")
+    if not handle or is_invalid_brand_name(handle):
+        return None
+    partner = rentzy_brand_service.match_brand_candidate(handle)
+    return partner.get("name") if partner else handle
+
+
 def is_invalid_model_name(name: Optional[str]) -> bool:
     """Kiểm tra xem tên mẫu có bị dính cụm từ tiếp thị, giật tít, rác mạng xã hội hay không."""
     if not name or not isinstance(name, str):
@@ -388,6 +430,18 @@ def is_invalid_model_name(name: Optional[str]) -> bool:
     if any(m in clean for m in MARKETING_HEADLINE_BLACKLIST):
         return True
     if is_invalid_brand_name(clean):
+        return True
+    # Không thể là danh từ thời trang chung chung đi kèm với giá tiền/mã số (ví dụ: 'Chân váy dài 799', 'Đầm 199k')
+    if re.search(r"\b\d{2,}\s*(?:k|vnd|đ)?\b", clean):
+        without_num = re.sub(r"\b\d+\s*(?:k|vnd|đ)?\b", "", clean).strip()
+        if without_num in [fn.lower() for fn in FASHION_MODEL_NOUNS] or without_num in ["chân váy dài", "chân váy ngắn", "đầm xòe", "áo vest"]:
+            return True
+    # Tên mẫu không thể chỉ là danh từ chủng loại trang phục chung chung đơn lẻ thiếu tên định danh
+    if clean in {
+        "chân váy", "chan vay", "chân váy dài", "chân váy ngắn", "đầm", "dam", "váy", "vay",
+        "áo", "ao", "áo vest", "ao vest", "set đồ", "set do", "bộ vest", "bo vest", "bộ đồ",
+        "dress", "skirt", "suit", "blazer", "set", "top", "pants", "clothes", "clothing"
+    }:
         return True
     # Tên chỉ chứa từ định danh studio/nhà mốt mà không có danh từ thời trang thì không phải tên mẫu
     if any(w in clean for w in ["atelier", "studio", "house of", "couture", "boutique", "official"]) and not any(fn in clean for fn in FASHION_MODEL_NOUNS):
@@ -493,30 +547,31 @@ def score_visual_match(item: Dict[str, Any]) -> float:
 
     score = 0.0
 
-    # 1. Nguồn Rentzy
-    if "rentzy.vn" in link or "rentzy" in source:
-        # Nếu chỉ là trang danh mục chung chung (all-categories, must-have, etc.) thì không cộng điểm tối đa
-        if any(cat in link for cat in ["all-categories", "categories=", "danh-muc", "collections"]):
-            score += 50.0
+    # 1. Nguồn Rentzy (rentzy.vn, thanhly.rentzy.vn) - Tiên quyết số 1 tuyệt đối của hệ thống Chatbot Rentzy
+    if is_rentzy_url(link) or source.strip() == "rentzy":
+        # Mọi kết quả tìm thấy trực tiếp trên hệ sinh thái Rentzy đều được ưu tiên tối đa
+        if any(p in link for p in ["/product/", "/san-pham/", "/item/", "/products/"]):
+            score += 200.0
         else:
-            score += 150.0
+            score += 180.0
 
     # 2. Khớp trực tiếp thương hiệu đối tác Rentzy
     matched_partner = rentzy_brand_service.match_brand(raw_title) or rentzy_brand_service.match_brand(link) or rentzy_brand_service.match_brand(source)
     if matched_partner:
-        score += 100.0
+        score += 80.0
         # BONUS: Nếu tiêu đề chứa cả thương hiệu đối tác VÀ tên mẫu thiết kế/thời trang cụ thể
         cand_model = extract_model_from_title(raw_title, brand=matched_partner.get("name"))
         if cand_model and not is_invalid_model_name(cand_model) and len(cand_model.split()) >= 2:
-            score += 50.0  # Điểm cộng cân bằng cho nguồn chứa cả Brand và Model
+            score += 40.0
 
-    # 3. Tên miền Việt Nam (.vn)
-    if any(d in link for d in [".vn/", ".com.vn", ".vn?", ".vn#"]) or link.endswith(".vn"):
-        score += 80.0
+    # 3. Tên miền Việt Nam (.vn) ngoài Rentzy (tránh cộng dồn kép cho rentzy.vn)
+    if not is_rentzy_url(link):
+        if any(d in link for d in [".vn/", ".com.vn", ".vn?", ".vn#"]) or link.endswith(".vn"):
+            score += 80.0
 
     # 4. Mạng xã hội Lookbook thời trang chính thức (Instagram, Facebook, TikTok, Threads)
     if any(s in link or s in source for s in ["instagram.com", "facebook.com", "tiktok.com", "threads.net"]):
-        score += 50.0
+        score += 60.0
 
     # 5. Có thông tin giá bán sản phẩm chính hãng (Merchant Product Signal)
     if item.get("price"):
@@ -568,6 +623,43 @@ def rerank_visual_matches(visual_matches: List[Dict[str, Any]]) -> List[Dict[str
     return sorted(visual_matches, key=score_visual_match, reverse=True)
 
 
+def is_rentzy_url(url: Optional[str]) -> bool:
+    """Return True only for the Rentzy apex domain or a real subdomain."""
+    if not url:
+        return False
+    try:
+        hostname = (urlparse(url).hostname or "").lower().rstrip(".")
+    except Exception:
+        return False
+    return hostname == "rentzy.vn" or hostname.endswith(".rentzy.vn")
+
+
+def is_rentzy_product_url(url: Optional[str]) -> bool:
+    if not is_rentzy_url(url):
+        return False
+    try:
+        path = (urlparse(url or "").path or "").lower()
+    except Exception:
+        return False
+    return any(segment in path for segment in ("/product/", "/products/", "/san-pham/", "/item/"))
+
+
+def build_lens_search_variants(base_params: Dict[str, Any]) -> List[tuple[str, Dict[str, Any]]]:
+    """Build the ordered, localized Lens queries used for every image."""
+    localized = {
+        **base_params,
+        "hl": settings.LENS_LANGUAGE,
+        "country": settings.LENS_COUNTRY,
+        "type": "visual_matches",
+        "safe": "active",
+        "auto_crop": "false",
+    }
+    return [
+        ("rentzy_first", {**localized, "q": settings.LENS_RENTZY_QUERY}),
+        ("general_vn", localized),
+    ]
+
+
 class GoogleLensReverseSearchService:
     """Service tìm kiếm ngược bằng hình ảnh qua Google Lens Engine (SerpApi)."""
 
@@ -617,36 +709,97 @@ class GoogleLensReverseSearchService:
     def _get_image_hash(self, image_bytes: bytes) -> str:
         return hashlib.sha256(image_bytes).hexdigest()
 
-    def _prepare_image_for_upload(self, image_bytes: bytes, max_kb: int = 480, max_dimension: int = 1200) -> bytes:
-        """Nén nhẹ hoặc thu nhỏ ảnh nếu dung lượng quá 500KB hoặc kích thước quá lớn."""
+    def _prepare_image_for_upload(
+        self,
+        image_bytes: bytes,
+        max_bytes: int = 480 * 1024,
+        max_dimension: int = 1600,
+        max_kb: Optional[int] = None,
+    ) -> bytes:
+        """
+        Chuẩn hóa dung lượng ảnh đảm bảo TUYỆT ĐỐI KHÔNG vượt quá giới hạn cứng 500KB của SerpApi.
+        NGUYÊN TẮC BẤT DI BẤT DỊCH:
+        1. TUYỆT ĐỐI KHÔNG CROP (không cắt/xén ảnh) để giữ nguyên vẹn 100% bố cục, chi tiết váy và phụ kiện.
+        2. Nếu dung lượng gốc <= max_bytes (480KB) và kích thước <= max_dimension: giữ nguyên bytes gốc.
+        3. Nếu vượt quá, co tỷ lệ đồng dạng (uniform rescale) giữ nguyên aspect ratio w/h, kết hợp nén
+           thích ứng JPEG (adaptive step-down quality) đến khi đạt <= max_bytes (thường trong khoảng 300KB - 480KB).
+        """
+        # Backward compatibility for callers that used the former kilobyte-based
+        # limit. Keep one canonical byte limit internally.
+        if max_kb is not None:
+            max_bytes = max(1, int(max_kb)) * 1024
+
         try:
             with Image.open(io.BytesIO(image_bytes)) as img:
                 w, h = img.size
-                if len(image_bytes) <= max_kb * 1024 and max(w, h) <= max_dimension:
+                if len(image_bytes) <= max_bytes and max(w, h) <= max_dimension:
+                    logger.info("  ├── [GoogleLens:ImagePrep] Ảnh gốc đã đạt chuẩn (Size: %.1f KB, Dim: %dx%d, No-crop)", len(image_bytes) / 1024, w, h)
                     return image_bytes
 
                 if img.mode in ("RGBA", "P"):
                     img = img.convert("RGB")
 
-                # Resize nếu kích thước vượt quá max_dimension
-                if max(w, h) > max_dimension:
-                    scale = max_dimension / max(w, h)
-                    img = img.resize((int(w * scale), int(h * scale)), Image.Resampling.LANCZOS)
+                cur_w, cur_h = w, h
+                # Co tỷ lệ đồng dạng nếu kích thước lớn hơn 1600px (giữ nguyên aspect ratio w/h, KHÔNG CROP)
+                if max(cur_w, cur_h) > max_dimension:
+                    scale = max_dimension / max(cur_w, cur_h)
+                    cur_w = max(1, int(round(cur_w * scale)))
+                    cur_h = max(1, int(round(cur_h * scale)))
+                    img = img.resize((cur_w, cur_h), Image.Resampling.LANCZOS)
+
+                # Vòng lặp nén thích ứng chất lượng ảnh JPEG (step-down quality) không làm mất pixel
+                quality_steps = [92, 86, 80, 75, 70, 65, 55, 45]
+                for q in quality_steps:
+                    buf = io.BytesIO()
+                    img.save(buf, format="JPEG", quality=q, optimize=True)
+                    out_bytes = buf.getvalue()
+                    if len(out_bytes) <= max_bytes:
+                        logger.info(
+                            "  ├── [GoogleLens:ImagePrep] Đã nén thích ứng không crop: %.1f KB -> %.1f KB (Quality: %d, Dim: %dx%d)",
+                            len(image_bytes) / 1024, len(out_bytes) / 1024, q, cur_w, cur_h
+                        )
+                        return out_bytes
+
+                # Trường hợp ảnh hoa văn cực kỳ dày đặc: tiếp tục co tỷ lệ đồng dạng từng bước 15% (giữ nguyên w/h)
+                while max(cur_w, cur_h) > 600:
+                    cur_w = int(cur_w * 0.85)
+                    cur_h = int(cur_h * 0.85)
+                    img = img.resize((cur_w, cur_h), Image.Resampling.LANCZOS)
+                    buf = io.BytesIO()
+                    img.save(buf, format="JPEG", quality=70, optimize=True)
+                    out_bytes = buf.getvalue()
+                    if len(out_bytes) <= max_bytes:
+                        logger.info(
+                            "  ├── [GoogleLens:ImagePrep] Đã thu nhỏ đồng dạng không crop: %.1f KB -> %.1f KB (Dim: %dx%d)",
+                            len(image_bytes) / 1024, len(out_bytes) / 1024, cur_w, cur_h
+                        )
+                        return out_bytes
 
                 buf = io.BytesIO()
-                img.save(buf, format="JPEG", quality=82, optimize=True)
-                return buf.getvalue()
+                img.save(buf, format="JPEG", quality=65, optimize=True)
+                out_bytes = buf.getvalue()
+                logger.info(
+                    "  ├── [GoogleLens:ImagePrep] Hoàn tất chuẩn hóa an toàn không crop: %.1f KB -> %.1f KB (Dim: %dx%d)",
+                    len(image_bytes) / 1024, len(out_bytes) / 1024, cur_w, cur_h
+                )
+                return out_bytes
         except Exception as exc:
-            logger.warning("[GoogleLens:Warning] Lỗi nén ảnh trước upload: %s", exc)
+            logger.warning("[GoogleLens:Warning] Lỗi chuẩn bị ảnh trước upload: %s", exc)
             return image_bytes
 
-    def search_by_image(self, image_bytes: bytes) -> Optional[Dict[str, Any]]:
+    def search_by_image(self, image_bytes: Optional[bytes] = None, image_url: Optional[str] = None) -> Optional[Dict[str, Any]]:
         """
         Gửi ảnh lên Google Lens qua SerpApi.
+        Hỗ trợ 2 phương thức:
+        - image_url: Gửi trực tiếp Public URL của ảnh (nhanh hơn 1 chặng mạng, không bị giới hạn 500KB của SerpApi).
+        - image_bytes: Gửi binary bytes (tự động nén thích ứng không crop an toàn < 480KB).
         Hỗ trợ xoay vòng đa key (Multi-Key Rotation Pool):
         - Nếu key hiện tại hết hạn quota (429 hoặc out of searches), tự động chuyển sang key tiếp theo.
         - Nếu toàn bộ key đều cạn kiệt, âm thầm fallback sang Gemini Vision.
         """
+        if not image_bytes and not image_url:
+            return None
+
         api_keys = self._get_api_keys()
         if not api_keys:
             logger.info("  ├── [GoogleLens:Info] Chưa cấu hình SERPAPI_KEY trong .env -> Bỏ qua Reverse Search")
@@ -659,7 +812,15 @@ class GoogleLensReverseSearchService:
             self._exhausted_keys.clear()
             available_keys = api_keys
 
-        img_hash = self._get_image_hash(image_bytes)
+        image_identity = image_url.strip() if image_url else self._get_image_hash(image_bytes)
+        cache_descriptor = "|".join([
+            image_identity,
+            str(settings.LENS_CACHE_VERSION),
+            str(settings.LENS_COUNTRY),
+            str(settings.LENS_LANGUAGE),
+            str(settings.LENS_RENTZY_QUERY),
+        ])
+        img_hash = hashlib.sha256(cache_descriptor.encode("utf-8")).hexdigest()
         now = time.time()
         cached = self._cache.get(img_hash)
         if cached and (now - cached.get("timestamp", 0) < self._cache_ttl):
@@ -668,7 +829,7 @@ class GoogleLensReverseSearchService:
 
         try:
             logger.info("  ├── [GoogleLens:Start] Bắt đầu quét ảnh ngược qua Google Lens Engine (%d keys cấu hình)...", len(api_keys))
-            prepared_bytes = self._prepare_image_for_upload(image_bytes)
+            prepared_bytes = self._prepare_image_for_upload(image_bytes) if image_bytes else None
 
             with httpx.Client(timeout=self.timeout) as client:
                 total_avail = len(available_keys)
@@ -679,102 +840,126 @@ class GoogleLensReverseSearchService:
                     masked_key = f"{current_key[:6]}...{current_key[-4:]}" if len(current_key) > 10 else "***"
                     logger.info("  ├── [GoogleLens:Key] Đang dùng Key %d/%d (%s)...", idx, len(ordered_keys), masked_key)
 
-                    # 1. Upload ảnh lấy image_id
-                    try:
-                        upload_resp = client.post(
-                            self.upload_url,
-                            files={"image": ("dress.jpg", prepared_bytes, "image/jpeg")},
-                            data={"api_key": current_key},
-                        )
-                    except Exception as upload_err:
-                        logger.warning("  ├── [GoogleLens:NetworkError] Lỗi kết nối khi upload ảnh: %s", upload_err)
-                        continue
-
-                    upload_json = None
-                    try:
-                        upload_json = upload_resp.json()
-                    except Exception:
-                        pass
-
-                    if upload_resp.status_code != 200 or not upload_json or not upload_json.get("image_id"):
-                        if self._is_quota_exhausted_error(upload_resp.status_code, upload_resp.text, upload_json):
-                            logger.warning(
-                                "  ├── [GoogleLens:KeyExhausted] Key %s đã hết lượt tìm kiếm (HTTP %d). Tự động xoay vòng sang key tiếp theo!",
-                                masked_key,
-                                upload_resp.status_code
-                            )
-                            self._exhausted_keys.add(current_key)
-                            continue
-                        else:
-                            logger.warning(
-                                "  └── [GoogleLens:Warning] Upload ảnh thất bại HTTP %d: %s",
-                                upload_resp.status_code,
-                                upload_resp.text[:120]
-                            )
-                            continue
-
-                    image_id = upload_json.get("image_id")
-
-                    # 2. Truy vấn kết quả Google Lens với Geolocation Việt Nam (gl=vn, location=Vietnam, google_domain=google.com.vn)
                     search_params = {
                         "engine": "google_lens",
-                        "image_id": image_id,
                         "api_key": current_key,
-                        "hl": "vi",
-                        "gl": "vn",
-                        "google_domain": "google.com.vn",
-                        "location": "Vietnam",
                     }
-                    try:
-                        search_resp = client.get(self.search_url, params=search_params)
-                    except Exception as search_err:
-                        logger.warning("  ├── [GoogleLens:NetworkError] Lỗi kết nối khi query Lens: %s", search_err)
-                        continue
 
-                    search_json = None
-                    try:
-                        search_json = search_resp.json()
-                    except Exception:
-                        pass
-
-                    if search_resp.status_code != 200:
-                        if self._is_quota_exhausted_error(search_resp.status_code, search_resp.text, search_json):
-                            logger.warning(
-                                "  ├── [GoogleLens:KeyExhausted] Key %s hết quota khi query Lens (HTTP %d). Đổi sang key khác...",
-                                masked_key,
-                                search_resp.status_code
+                    # Cách 1: Sử dụng Direct URL trực tiếp nếu có
+                    if image_url:
+                        search_params["url"] = image_url.strip()
+                    else:
+                        # Cách 2: Upload nhị phân an toàn lấy image_id
+                        try:
+                            upload_resp = client.post(
+                                self.upload_url,
+                                files={"image": ("dress.jpg", prepared_bytes, "image/jpeg")},
+                                data={"api_key": current_key},
                             )
-                            self._exhausted_keys.add(current_key)
+                        except Exception as upload_err:
+                            logger.warning("  ├── [GoogleLens:NetworkError] Lỗi kết nối khi upload ảnh: %s", upload_err)
                             continue
-                        else:
+
+                        upload_json = None
+                        try:
+                            upload_json = upload_resp.json()
+                        except Exception:
+                            pass
+
+                        if upload_resp.status_code != 200 or not upload_json or not upload_json.get("image_id"):
+                            if self._is_quota_exhausted_error(upload_resp.status_code, upload_resp.text, upload_json):
+                                logger.warning(
+                                    "  ├── [GoogleLens:KeyExhausted] Key %s đã hết lượt tìm kiếm (HTTP %d). Tự động xoay vòng sang key tiếp theo!",
+                                    masked_key,
+                                    upload_resp.status_code
+                                )
+                                self._exhausted_keys.add(current_key)
+                                continue
+                            else:
+                                logger.warning(
+                                    "  └── [GoogleLens:Warning] Upload ảnh thất bại HTTP %d (Size: %.1f KB): %s",
+                                    upload_resp.status_code,
+                                    len(prepared_bytes) / 1024 if prepared_bytes else 0,
+                                    upload_resp.text[:150]
+                                )
+                                continue
+
+                        search_params["image_id"] = upload_json.get("image_id")
+                    key_exhausted = False
+                    last_result: Optional[Dict[str, Any]] = None
+                    variants = build_lens_search_variants(search_params)
+
+                    for query_mode, variant_params in variants:
+                        logger.info(
+                            "  ├── [GoogleLens:Query] mode=%s country=%s hl=%s q=%s",
+                            query_mode,
+                            settings.LENS_COUNTRY,
+                            settings.LENS_LANGUAGE,
+                            variant_params.get("q") or "[none]",
+                        )
+                        try:
+                            search_resp = client.get(self.search_url, params=variant_params)
+                        except Exception as search_err:
+                            logger.warning("  ├── [GoogleLens:NetworkError] Lỗi kết nối khi query Lens (%s): %s", query_mode, search_err)
+                            continue
+
+                        search_json = None
+                        try:
+                            search_json = search_resp.json()
+                        except Exception:
+                            pass
+
+                        if search_resp.status_code != 200:
+                            if self._is_quota_exhausted_error(search_resp.status_code, search_resp.text, search_json):
+                                logger.warning(
+                                    "  ├── [GoogleLens:KeyExhausted] Key %s hết quota khi query Lens (HTTP %d). Đổi sang key khác...",
+                                    masked_key,
+                                    search_resp.status_code,
+                                )
+                                self._exhausted_keys.add(current_key)
+                                key_exhausted = True
+                                break
                             logger.warning(
-                                "  └── [GoogleLens:Warning] Query Lens thất bại HTTP %d: %s",
+                                "  ├── [GoogleLens:Warning] Query Lens mode=%s thất bại HTTP %d: %s",
+                                query_mode,
                                 search_resp.status_code,
-                                search_resp.text[:120]
+                                search_resp.text[:120],
                             )
                             continue
 
-                    # Nếu thành công: Cập nhật vị trí key đang hoạt động tốt
-                    try:
-                        self._current_key_idx = api_keys.index(current_key)
-                    except ValueError:
-                        self._current_key_idx = 0
+                        try:
+                            self._current_key_idx = api_keys.index(current_key)
+                        except ValueError:
+                            self._current_key_idx = 0
 
-                    # 3. Phân tích bóc tách thực thể thương hiệu & mẫu váy
-                    parsed_result = self._parse_lens_results(search_json or {})
+                        parsed_result = self._parse_lens_results(search_json or {}, query_mode=query_mode)
+                        last_result = parsed_result
 
-                    # Lưu cache
-                    if parsed_result:
+                        # First-party evidence is authoritative. Only fall back to
+                        # the general Vietnamese Lens query when Rentzy did not
+                        # yield a confidently resolved brand.
+                        if query_mode == "rentzy_first" and not (
+                            parsed_result.get("brand") and parsed_result.get("is_in_rentzy")
+                        ):
+                            logger.info("  ├── [GoogleLens:RentzyFirst] Chưa có bằng chứng Rentzy đủ mạnh -> mở rộng tìm kiếm Việt Nam")
+                            continue
+
                         self._cache[img_hash] = {"data": parsed_result, "timestamp": now}
                         logger.info(
-                            "  └── [GoogleLens:Done] Nhận diện thành công với Key %s: Brand='%s', Model='%s', Matches=%d",
-                            masked_key,
+                            "  └── [GoogleLens:Done] mode=%s Brand='%s' Confidence=%.2f Model='%s' Matches=%d",
+                            query_mode,
                             parsed_result.get("brand"),
+                            float(parsed_result.get("brand_confidence") or 0.0),
                             parsed_result.get("model_name"),
                             len(parsed_result.get("articles", [])),
                         )
+                        return parsed_result
 
-                    return parsed_result
+                    if key_exhausted:
+                        continue
+                    if last_result is not None:
+                        self._cache[img_hash] = {"data": last_result, "timestamp": now}
+                        return last_result
 
             logger.warning("  └── [GoogleLens:Fallback] Đã thử qua tất cả các Key khả dụng nhưng không thành công -> Fallback sang Gemini Vision.")
             return None
@@ -783,10 +968,19 @@ class GoogleLensReverseSearchService:
             logger.warning("  └── [GoogleLens:Error] Lỗi khi tra cứu Google Lens: %s", exc)
             return None
 
-    def _parse_lens_results(self, data: Dict[str, Any]) -> Dict[str, Any]:
+    def _parse_lens_results(self, data: Dict[str, Any], query_mode: str = "general_vn") -> Dict[str, Any]:
         """Trích xuất thương hiệu, tên sản phẩm và danh sách link từ phản hồi SerpApi Google Lens."""
         raw_visual_matches = data.get("visual_matches", [])
+        if query_mode == "rentzy_first":
+            raw_visual_matches = [
+                item for item in raw_visual_matches
+                if is_rentzy_url(item.get("link"))
+            ]
         knowledge_graph = data.get("knowledge_graph", [])
+
+        # Đánh dấu vị trí thị giác gốc chính xác từ Google Lens (1-based index)
+        for pos, item in enumerate(raw_visual_matches, 1):
+            item["_raw_pos"] = pos
 
         # Lọc chặt: Loại bỏ hoàn toàn nguồn từ sàn bán lẻ / department store bị blacklist
         target_matches = []
@@ -848,41 +1042,77 @@ class GoogleLensReverseSearchService:
         rentzy_brand_info = None
         articles: List[Dict[str, str]] = []
         top_matches: List[Dict[str, str]] = []
+        rentzy_product_ids: List[int] = []
 
         # Thu thập danh sách tiêu đề khớp từ Google Lens sau khi đã Re-rank
         raw_titles = [item.get("title", "").strip() for item in visual_matches if item.get("title")]
 
         # Thu thập các ứng viên thương hiệu theo cơ chế biểu quyết đồng thuận (Consensus Voting)
         brand_candidates: Dict[str, Dict[str, Any]] = {}
+        brand_evidence: List[BrandEvidence] = []
 
-        def add_brand_candidate(name: Optional[str], weight: float):
+        def add_brand_candidate(
+            name: Optional[str],
+            weight: float,
+            source_id: Optional[str] = None,
+            has_product: bool = False,
+            evidence_kind: str = "title",
+            visual_rank: int = 1,
+        ):
             if not name or is_invalid_brand_name(name):
                 return
             clean_name = name.strip()
             clean_name = re.sub(r"^[@#]+", "", clean_name).strip()
+
+            # Chuẩn hóa tiền tố dính liền phổ biến: DesignbyXYZ -> Design by XYZ
+            m_pre = re.match(r"^(design|made|created)\s*by\s*(.+)$", clean_name, re.IGNORECASE)
+            if m_pre:
+                clean_name = f"{m_pre.group(1).title()} by {m_pre.group(2).strip()}"
+
             if clean_name.lower() in [fn.lower() for fn in FASHION_MODEL_NOUNS]:
                 return
 
-            # Nếu là thương hiệu đối tác chính thức của Rentzy: tăng trọng số vượt trội và lấy tên chuẩn
+            # Đối chiếu với danh bạ 371 thương hiệu Rentzy
+            is_partner = False
             matched_rentzy = rentzy_brand_service.match_brand(clean_name)
             if matched_rentzy:
                 clean_name = matched_rentzy.get("name") or clean_name
-                weight += 100.0
+                is_partner = True
             elif rentzy_brand_service.is_partner_brand(clean_name):
                 canonical = rentzy_brand_service.get_canonical_brand_name(clean_name)
                 clean_name = canonical or clean_name
-                weight += 100.0
+                is_partner = True
 
             key = clean_name.lower()
+            src_key = source_id or f"anon_{len(brand_candidates)}"
+
             if key not in brand_candidates:
                 brand_candidates[key] = {
-                    "score": weight,
-                    "display_name": clean_name
+                    "raw_score": weight,
+                    "sources": {src_key},
+                    "display_name": clean_name,
+                    "is_partner": is_partner,
+                    "has_product_link": has_product,
                 }
             else:
-                brand_candidates[key]["score"] += weight
+                brand_candidates[key]["raw_score"] += weight
+                brand_candidates[key]["sources"].add(src_key)
+                if has_product:
+                    brand_candidates[key]["has_product_link"] = True
+                if is_partner:
+                    brand_candidates[key]["is_partner"] = True
                 if any(c.isupper() for c in clean_name) and not any(c.isupper() for c in brand_candidates[key]["display_name"]):
                     brand_candidates[key]["display_name"] = clean_name
+
+            brand_evidence.append(
+                BrandEvidence(
+                    brand=clean_name,
+                    source_id=src_key,
+                    kind=evidence_kind,
+                    visual_rank=visual_rank,
+                    is_partner=is_partner,
+                )
+            )
 
         # 2. Quét visual_matches đã được Re-rank để thu thập bài viết và biểu quyết thương hiệu
         for item in visual_matches:
@@ -895,8 +1125,27 @@ class GoogleLensReverseSearchService:
             if not title or not link:
                 continue
 
+            direct_product_id = extract_rentzy_product_id(link)
+            if direct_product_id and direct_product_id not in rentzy_product_ids:
+                rentzy_product_ids.append(direct_product_id)
+
             priority = score_visual_match(item)
             rank_multiplier = max(0.5, 1.0 + priority / 100.0)
+
+            # Xác định source_id để phân biệt nguồn độc lập (theo hostname domain hoặc tên source)
+            source_id = source or ""
+            try:
+                if link:
+                    domain = urlparse(link).netloc.lower()
+                    source_id = domain or source
+            except Exception:
+                pass
+            if not source_id:
+                source_id = f"item_{len(top_matches)}"
+
+            raw_pos = int(item.get("_raw_pos") or len(top_matches) + 1)
+            is_rentzy_source = is_rentzy_url(link) or (source.lower() == "rentzy")
+            has_rentzy_prod = is_rentzy_source
 
             if len(top_matches) < 6:
                 top_matches.append({
@@ -906,26 +1155,61 @@ class GoogleLensReverseSearchService:
                     "priority_score": priority,
                 })
 
-            # Kiểm tra xem có khớp thương hiệu Rentzy trực tiếp không
+            # 1. Khớp thương hiệu Rentzy trực tiếp - Tiên quyết số 1 tuyệt đối nếu nguồn từ chính Rentzy
             rentzy_match = rentzy_brand_service.match_brand(title) or rentzy_brand_service.match_brand(link) or rentzy_brand_service.match_brand(source)
             if rentzy_match:
                 cand_m = extract_model_from_title(title, brand=rentzy_match["name"])
                 model_synergy = 1.3 if (cand_m and not is_invalid_model_name(cand_m) and len(cand_m.split()) >= 2) else 1.0
-                add_brand_candidate(rentzy_match["name"], 50.0 * rank_multiplier * model_synergy)
+                rentzy_weight = 120.0 if is_rentzy_source else 25.0
+                add_brand_candidate(
+                    rentzy_match["name"],
+                    rentzy_weight * rank_multiplier * model_synergy,
+                    source_id=source_id,
+                    has_product=has_rentzy_prod,
+                    evidence_kind=(
+                        "rentzy_product"
+                        if is_rentzy_product_url(link)
+                        else "rentzy_page"
+                        if is_rentzy_source
+                        else "partner_mention"
+                    ),
+                    visual_rank=raw_pos,
+                )
 
-            # Biểu quyết thương hiệu từ tiêu đề (trọng số 4.0 * rank_multiplier)
+            # 2. Biểu quyết thương hiệu từ tiêu đề (trọng số 4.0 * rank_multiplier)
             b_title = extract_brand_from_title(title)
             if b_title:
-                add_brand_candidate(b_title, 4.0 * rank_multiplier)
+                add_brand_candidate(
+                    b_title,
+                    4.0 * rank_multiplier,
+                    source_id=source_id,
+                    has_product=has_rentzy_prod,
+                    evidence_kind="title",
+                    visual_rank=raw_pos,
+                )
 
-            # Biểu quyết thương hiệu từ nguồn (trọng số 2.0 * rank_multiplier nếu không phải sàn TMĐT / báo chí)
+            # 3. Biểu quyết thương hiệu từ nguồn (trọng số 2.0 * rank_multiplier nếu không phải sàn TMĐT / báo chí)
             if source and not is_invalid_brand_name(source):
-                add_brand_candidate(source, 2.0 * rank_multiplier)
+                add_brand_candidate(
+                    source,
+                    2.0 * rank_multiplier,
+                    source_id=source_id,
+                    has_product=has_rentzy_prod,
+                    evidence_kind="source",
+                    visual_rank=raw_pos,
+                )
 
-            # Biểu quyết thương hiệu từ domain/handle (trọng số 1.0 * rank_multiplier)
+            # 4. Biểu quyết thương hiệu từ domain/handle/fanpage chính chủ (trọng số 15.0 * rank_multiplier)
             b_domain = extract_brand_from_domain_or_link(link)
             if b_domain:
-                add_brand_candidate(b_domain, 1.0 * rank_multiplier)
+                add_brand_candidate(
+                    b_domain,
+                    15.0 * rank_multiplier,
+                    source_id=source_id,
+                    has_product=has_rentzy_prod,
+                    evidence_kind="domain",
+                    visual_rank=raw_pos,
+                )
 
             if len(articles) < 4:
                 snippet = f"Nguồn: {source}" + (f" | Giá: {price_str}" if price_str else "")
@@ -935,20 +1219,37 @@ class GoogleLensReverseSearchService:
                     "snippet": snippet,
                 })
 
-        # Chọn thương hiệu có điểm biểu quyết đồng thuận cao nhất
-        if brand_candidates:
-            sorted_brands = sorted(brand_candidates.values(), key=lambda x: x["score"], reverse=True)
-            top_brand = sorted_brands[0]["display_name"]
-
-            # Kiểm tra đối chiếu với Rentzy
-            if rentzy_brand_service.is_partner_brand(top_brand):
-                brand = rentzy_brand_service.get_canonical_brand_name(top_brand)
+        # Resolve with confidence, ambiguity and independent-source gates.
+        brand_decision = resolve_brand_evidence(
+            brand_evidence,
+            min_confidence=settings.LENS_MIN_BRAND_CONFIDENCE,
+            min_margin=settings.LENS_MIN_BRAND_MARGIN,
+            min_independent_sources=settings.LENS_MIN_INDEPENDENT_SOURCES,
+        )
+        if brand_decision.accepted and brand_decision.brand:
+            brand = brand_decision.brand
+            if rentzy_brand_service.is_partner_brand(brand):
+                brand = rentzy_brand_service.get_canonical_brand_name(brand)
                 is_in_rentzy = True
                 rentzy_brand_info = rentzy_brand_service.match_brand(brand)
-            else:
-                # Nếu từ target platform (như Instagram, Facebook tại VN): giữ tên nhưng đánh dấu is_in_rentzy = False
-                brand = top_brand
-                is_in_rentzy = False
+        else:
+            logger.info(
+                "  ├── [GoogleLens:BrandRejected] reason=%s confidence=%.2f runner_up=%.2f sources=%d",
+                brand_decision.reason,
+                brand_decision.confidence,
+                brand_decision.runner_up_confidence,
+                brand_decision.independent_sources,
+            )
+
+        # An explicit social handle is useful for catalog lookup and for a
+        # clearly-labelled unverified hint, but it is not strong enough to pass
+        # the confidence gate on its own.
+        brand_hint = brand_decision.candidate_brand
+        if not brand_hint:
+            for match_item in (visual_matches or raw_visual_matches):
+                brand_hint = extract_social_brand_handle(match_item.get("title"))
+                if brand_hint:
+                    break
 
         # 3. Thuật toán trích xuất TÊN MẪU THIẾT KẾ (Fashion Model Extraction)
         # Sử dụng độ tương đồng hình ảnh thị giác (raw position từ Google Lens) kết hợp tín hiệu trang sản phẩm
@@ -960,24 +1261,32 @@ class GoogleLensReverseSearchService:
             l = m.get("link", "").strip()
             s = (m.get("source") or "").strip().lower()
             
-            # Vị trí gốc trong kết quả thị giác Google Lens (raw visual match index)
-            try:
-                raw_pos = raw_visual_matches.index(m) + 1
-            except ValueError:
-                raw_pos = idx + 1
+            # Vị trí gốc trong kết quả thị giác Google Lens
+            raw_pos = m.get("_raw_pos", idx + 1)
 
             # Bỏ qua các kết quả quá xa (từ vị trí 25 trở đi) để tránh nhiễu từ các phụ kiện hoặc đồ tương tự khác
             if raw_pos > 25:
                 continue
 
-            cand = extract_model_from_title(t, brand=brand) or extract_model_from_url(l)
+            # Handles and size labels identify the source/shop, not the garment
+            # model. Removing them prevents values such as
+            # "Set @Aesthete.Stuu Size" from becoming a model name.
+            model_title = re.sub(r"(?<![\w.])@[A-Za-z0-9][A-Za-z0-9._-]{2,34}", " ", t)
+            model_title = re.sub(r"\bsize(?:\s*(?:xs|s|m|l|xl|xxl|\d+))?\b", " ", model_title, flags=re.IGNORECASE)
+            model_title = re.sub(r"\b\d+\s*(?:tr|triệu|k|nghìn)(?:\s*\d+)?\b", " ", model_title, flags=re.IGNORECASE)
+            model_title = re.sub(r"\b(?:pass|sale|giá)\s*[:=-]?\s*\d+(?:[.,]\d+)?\b", " ", model_title, flags=re.IGNORECASE)
+            model_title = re.sub(r"\b\d{3,}\b", " ", model_title)
+            model_title = " ".join(model_title.split())
+            cand = extract_model_from_title(model_title, brand=brand) or extract_model_from_url(l)
             if cand and not is_invalid_model_name(cand):
                 # Điểm thị giác tỷ lệ nghịch với vị trí gốc của Google Lens
-                cand_score = max(0.0, 120.0 - raw_pos * 4.0)
+                cand_score = max(0.0, 150.0 - raw_pos * 8.0)
 
-                # Top 5 thị giác xuất sắc nhất của Google Lens
-                if raw_pos <= 5:
-                    cand_score += 40.0
+                # Ưu tiên các kết quả tương đồng thị giác cao nhất của Google Lens
+                if raw_pos <= 3:
+                    cand_score += 50.0
+                elif raw_pos <= 6:
+                    cand_score += 25.0
 
                 # Sàn thời trang thiết kế cao cấp (Mean BLVD, Farfetch, Revolve...)
                 is_designer = any(dp in s or dp in l.lower() for dp in DESIGNER_MARKETPLACE_PLATFORMS)
@@ -1005,13 +1314,12 @@ class GoogleLensReverseSearchService:
         if candidates:
             model_name = max(candidates.items(), key=lambda x: x[1])[0]
 
-        # 4. Fallback lấy từ knowledge_graph nếu chưa tìm được thương hiệu từ visual_matches
+        # 4. Knowledge Graph may suggest a model, but it must not assert a brand
+        # without independent evidence or a verified Rentzy record.
         if not brand and knowledge_graph and isinstance(knowledge_graph, list):
             kg = knowledge_graph[0]
             if not model_name and kg.get("title"):
                 model_name = kg.get("title")
-            if kg.get("subtitle") and not is_invalid_brand_name(kg.get("subtitle")):
-                brand = kg.get("subtitle")
 
         # Đảm bảo thương hiệu không bị rơi vào sàn TMĐT/bán lẻ
         if is_invalid_brand_name(brand):
@@ -1020,9 +1328,15 @@ class GoogleLensReverseSearchService:
 
         return {
             "brand": brand,
+            "brand_hint": brand_hint,
             "is_in_rentzy": is_in_rentzy,
             "rentzy_brand_info": rentzy_brand_info,
             "model_name": model_name,
+            "brand_confidence": brand_decision.confidence,
+            "brand_decision_reason": brand_decision.reason,
+            "brand_independent_sources": brand_decision.independent_sources,
+            "query_mode": query_mode,
+            "rentzy_product_ids": rentzy_product_ids,
             "articles": articles,
             "top_matches": top_matches,
             "raw_titles": raw_titles[:8],

@@ -1594,13 +1594,12 @@
 
     historyList.forEach((msg) => {
       if (msg.role === "user") {
-        let imgUrl = msg.image_url;
-        if (imgUrl && !imgUrl.startsWith("http://") && !imgUrl.startsWith("https://") && !imgUrl.startsWith("data:")) {
-          imgUrl = `${apiBaseUrl}${imgUrl.startsWith("/") ? "" : "/"}${imgUrl}`;
+        let displayText = msg.content || "";
+        const isPlaceholder = !displayText || displayText === "[Đã gửi một hình ảnh trang phục]" || displayText === "Tìm trang phục tương tự mẫu này";
+        if (isPlaceholder) {
+          displayText = "Người dùng đã gửi 1 ảnh";
         }
-        const isPlaceholder = !msg.content || msg.content === "[Đã gửi một hình ảnh trang phục]" || msg.content === "Tìm trang phục tương tự mẫu này";
-        const displayText = isPlaceholder ? (imgUrl ? "" : "📷 [Ảnh trang phục đã gửi]") : msg.content;
-        appendUserMessage(displayText, imgUrl);
+        appendUserMessage(displayText);
       } else if (msg.role === "assistant") {
         appendBotResponse({
           reply_message: msg.content,
@@ -2310,7 +2309,10 @@
           .map((p) => {
             const priceFormatted = (p.rental_price || 0).toLocaleString("vi-VN") + "đ";
             const sizes = p.available_sizes && p.available_sizes.length > 0 ? p.available_sizes.join(", ") : "Freesize";
-            const matchScore = p.similarity_score ? `${Math.round(p.similarity_score * 100)}% match` : "Tương đồng";
+            const scorePercent = p.similarity_score ? Math.round(p.similarity_score * 100) : null;
+            const matchScore = p.match_type === "exact"
+              ? (scorePercent !== null ? `${scorePercent}% khớp mẫu` : "Đúng mẫu")
+              : (scorePercent !== null ? `${scorePercent}% tương đồng` : "Mẫu tương tự");
             const detailUrl = p.product_detail_url || "https://rentzy.vn";
             const imgUrl = p.primary_image_url || "";
             return `
@@ -2486,8 +2488,9 @@
     const sendBtn = document.getElementById("rw-send");
     if (sendBtn) sendBtn.disabled = true;
 
-    const displayText = text || "Tìm trang phục tương tự mẫu này";
-    appendUserMessage(displayText, dataUrl);
+    // Trong phiên hiện tại: Hiển thị ngay ảnh thumbnail xem trước cho người dùng
+    const previewSrc = dataUrl || (file ? URL.createObjectURL(file) : null);
+    appendUserMessage(text || null, previewSrc);
     showVisualProgress();
 
     const formData = new FormData();

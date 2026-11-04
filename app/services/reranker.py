@@ -6,11 +6,13 @@ Sử dụng Gemini Multimodal LLM để thực hiện Two-Stage Reranking cho t�
   màu sắc và yêu cầu kèm theo của khách để xếp hạng lại độ tương đồng thực tế.
 """
 
+import hashlib
 import json
 import logging
 import re
 import time
 from typing import Any, Dict, List, Optional
+import httpx
 from google.genai import types
 
 from app.core.config import settings
@@ -51,6 +53,7 @@ class VisualProductReranker:
             for idx, c in enumerate(candidates, 1):
                 pid = c.get("product_id", "")
                 name = c.get("name", "")
+                brand = c.get("brand_name") or c.get("brand") or "Chưa rõ"
                 cat = c.get("category", "")
                 color = c.get("color", "")
                 price = c.get("rental_price", 0)
@@ -59,7 +62,7 @@ class VisualProductReranker:
                 cosine = c.get("similarity_score", 0.0)
 
                 candidate_texts.append(
-                    f"{idx}. [ID: {pid}] {name}\n"
+                    f"{idx}. [ID: {pid}] {name} (Thương hiệu: {brand})\n"
                     f"   - Phân loại: {cat} | Màu: {color} | Size: {sizes}\n"
                     f"   - Giá thuê: {price:,}đ | Điểm vector gốc: {cosine}\n"
                     f"   - Mô tả: {desc}"
@@ -88,22 +91,53 @@ class VisualProductReranker:
                 "     + Đặt is_clothing_image = true\n"
                 "     + image_summary = mô tả ngắn về mẫu đầm (ví dụ: 'Đầm dạ hội ren hoa kem cúp ngực')\n"
                 "     + Đánh giá độ tương quan theo thang điểm chuẩn.\n"
-                "2. Phom dáng & Kiểu thiết kế: Độ dài (ngắn, midi, maxi), dáng cúp ngực, cổ áo, xẻ tà, hở lưng...\n"
+                "2. Phom dáng & Kiểu thiết kế: Ưu tiên trang phục chính (váy, đầm, áo, chân váy, set đồ) hơn các phụ kiện nhỏ (nón, mũ, túi xách, thắt lưng) khi ảnh thể hiện người mẫu mặc trang phục toàn thân. Đánh giá độ dài (ngắn, midi, maxi), dáng cúp ngực, cổ áo, xẻ tà, hở lưng...\n"
                 "3. Chất liệu & Họa tiết: Ren hoa, lụa satin, voan tơ, đính kết, đầm dạ hội...\n"
                 "4. Tông màu sắc: Mức độ tương đồng về tông màu và sắc thái với bức ảnh.\n"
                 "5. Khớp với yêu cầu text (nếu khách có chỉ định cụ thể).\n"
                 "6. ĐỐI CHIẾU THỜI TRANG ĐA GÓC & ẢNH GHÉP (COMPOSITE / IN-THE-WILD):\n"
                 "   - Ảnh khách gửi có thể là ảnh chụp ngoài đời thực (ngoại cảnh, gương selfie, sự kiện, góc chụp khác) trong khi ảnh Rentzy là ảnh ghép 2 góc (mặt trước/mặt sau) hoặc ảnh studio ma-nơ-canh.\n"
                 "   - Hãy tập trung đối chiếu cấu trúc cắt may thời trang cốt lõi (Garment Anatomy): Phom thân trên (corset nẹp gọng ren...), kết cấu thân dưới (chân váy lụa drape xếp nếp, xẻ tà...), hoa văn và đường cắt may.\n"
-                "   - Bỏ qua khuôn mặt người mẫu, màu da hay bối cảnh nền. Nếu một trong các khung hình thể hiện cùng mẫu thiết kế, hãy tự tin chấm điểm cao (90 - 100 điểm) và giải thích chi tiết trong reason.\n\n"
+                "   - Bỏ qua khuôn mặt người mẫu, màu da hay bối cảnh nền. Nếu một trong các khung hình thể hiện cùng mẫu thiết kế, hãy tự tin chấm điểm cao (90 - 100 điểm) và giải thích chi tiết trong reason.\n"
+                "7. ĐỐI CHIẾU BỘ ẢNH LOOKBOOK GỐC & TÍNH LIÊN TỤC CỦA NGƯỜI MẪU / BỐI CẢNH (LOOKBOOK & MODEL CONTINUITY):\n"
+                "   - Các thương hiệu đối tác Rentzy thường đăng tải ảnh lookbook chính hãng. Nếu sản phẩm Rentzy có cùng người mẫu, cùng trang phục phối (áo, váy, mũ), cùng phông nền chụp studio, hoặc cùng ký hiệu thương hiệu viết tắt (monogram/logo thêu) với bức ảnh khách hàng gửi, đây là minh chứng 100% sản phẩm đó thuộc chính bộ sưu tập / sản phẩm trong ảnh khách gửi (dù ảnh Rentzy có thể chụp cận cảnh hoặc cắt góc khác). Tự tin chấm 95 - 100 điểm.\n"
+                "   - ĐẶC BIỆT VỀ ẢNH LOOKBOOK BỊ CROP (CROPPED LOOKBOOK THUMBNAIL):\n"
+                "     + Trên website Rentzy, ảnh đại diện của một số sản phẩm (ví dụ: chân váy, quần) là ảnh chụp lookbook cả set nhưng bị crop khung vuông ở phần thân trên của người mẫu.\n"
+                "     + Nếu người mẫu trong ảnh sản phẩm Rentzy là CÙNG MỘT NGƯỜI MẪU, mặc CÙNG trang phục phối lookbook (ví dụ: cùng áo đen cao cổ viền trắng, mũ visor AW) và CÙNG bối cảnh phòng chụp studio với ảnh khách gửi -> ĐÂY CHÍNH LÀ sản phẩm chân váy / trang phục trong bộ lookbook đó của thương hiệu!\n"
+                "     + Tuyệt đối không trừ điểm vì ảnh Rentzy crop không thấy gấu váy. Việc trùng khớp 100% người mẫu, bối cảnh và bộ trang phục phối chứng minh đây là sản phẩm chính xác tuyệt đối -> HÃY CHẤM 95 - 100 ĐIỂM.\n"
+                "8. ĐỐI CHIẾU SET ĐỒ / PHỐI ĐỒ (OUTFIT & SEPARATES):\n"
+                "   - Nếu ảnh khách thể hiện cả set đồ (ví dụ: áo phối cùng chân váy golf, hoặc áo vest phối chân váy công sở), và sản phẩm Rentzy là một món trang phục chính xuất hiện trực tiếp trong set đồ mà người mẫu đang mặc, hãy tự tin chấm điểm cao (90 - 100 điểm) và giải thích rõ món đồ khớp trong set đồ.\n"
+                "9. PHÂN BIỆT RÕ RÀNG CÁC CHI TIẾT CẮT MAY KHÁC BIỆT (DESIGN ANATOMY MISMATCH):\n"
+                "   - Chú ý quan sát kỹ các chi tiết túi áo/váy, xẻ tà, cạp chun và logo:\n"
+                "     + Nếu ảnh khách gửi là chân váy thun trơn có 2 đường xẻ tà nhỏ ở gấu, nhưng sản phẩm ứng viên có 2 túi hộp lớn phía trước, cạp chun sọc khác biệt và không có xẻ tà -> Đây là hai mẫu thiết kế KHÁC NHAU HOÀN TOÀN, chỉ chấm điểm thấp (15 - 35 điểm).\n"
+                "     + Nếu trên ảnh khách có ký hiệu/monogram/logo thêu thương hiệu 'AW' / 'Azureway', trong khi sản phẩm ứng viên thuộc thương hiệu khác (ví dụ: 'Hazzys' có logo HAZZYS trên túi) -> Đây không phải sản phẩm đúng, chỉ chấm 20 - 30 điểm.\n"
+                "     + Ngược lại, nếu sản phẩm ứng viên thể hiện cùng người mẫu lookbook studio của thương hiệu chính hãng, hãy tự tin chấm 95 - 100 điểm.\n"
+                "10. TIÊU CHUẨN PHÂN BIỆT VI MÔ (MICRO-PATTERN & ANATOMY DISCRIMINATION):\n"
+                "   - TUYỆT ĐỐI KHÔNG chấm điểm >= 80 chỉ vì cùng thể loại hoặc cùng tông màu (ví dụ: cùng là áo dài suông màu hồng, cùng là đầm dạ hội đen cúp ngực, cùng là áo polo golf thun).\n"
+                "   - So sánh kỹ lưỡng chi tiết bề mặt vải và hoa văn thêu/in:\n"
+                "     + Nếu ảnh khách gửi có hoa văn thêu/đính kết/họa tiết in rải rác trên thân áo, nhưng sản phẩm ứng viên là vải trơn (solid fabric), không có hoa văn -> Đây là 2 mẫu thiết kế KHÁC NHAU HOÀN TOÀN, chỉ chấm điểm tương đồng phong cách (40 - 65 điểm), đặt is_exact_design_match = false.\n"
+                "     + Nếu màu sắc hoặc kiểu dáng của trang phục phối (quần mặc kèm, chân váy, lớp lót, cổ áo) khác biệt hoàn toàn (ví dụ: ảnh khách mặc quần hồng nhạt/kem, nhưng sản phẩm ứng viên phối quần xanh lá hoặc quần đen) -> Đây không phải cùng mẫu thiết kế, chỉ chấm 40 - 65 điểm, đặt is_exact_design_match = false.\n"
+                "     + Nếu sản phẩm ứng viên trùng khớp 100% cả về hoa văn thêu/đính, kiểu may, màu sắc phối và bối cảnh lookbook chính hãng -> Đây chính là mẫu thiết kế chuẩn xác 1:1, tự tin chấm 95 - 100 điểm, đặt is_exact_design_match = true.\n\n"
+                "11. KẾT LUẬN CÓ CẤU TRÚC:\n"
+                "   - match_level chỉ được là exact, similar hoặc different.\n"
+                "   - major_mismatch = true nếu khác kiểu tay/dây, cổ áo, phom liền/set, cấu trúc corset, độ dài hoặc họa tiết chủ đạo.\n"
+                "   - Nếu major_mismatch=true thì BẮT BUỘC match_level khác exact và is_exact_design_match=false.\n"
+                "   - same_lookbook=true chỉ khi có bằng chứng cùng ảnh/bối cảnh/người mẫu lookbook, không suy ra chỉ từ màu và chất liệu.\n\n"
                 "Hãy trả về duy nhất một chuỗi JSON theo cấu trúc sau (không kèm markdown khác):\n"
                 "{\n"
                 "  \"is_clothing_image\": true,\n"
-                "  \"image_summary\": \"Mô tả ngắn gọn về ảnh (VD: Đầm dạ hội ren kem hoặc Ảnh chụp màn hình website Rentzy)\",\n"
+                "  \"image_summary\": \"Mô tả ngắn gọn về ảnh (VD: Đầm dạ hội ren kem hoặc Áo dài thêu hoa hồng đậm)\",\n"
                 "  \"reranked_products\": [\n"
                 "    {\n"
                 "      \"product_id\": \"MÃ_SẢN_PHẨM\",\n"
                 "      \"score\": 95,\n"
+                "      \"is_exact_design_match\": true,\n"
+                "      \"match_level\": \"exact\",\n"
+                "      \"same_garment_structure\": true,\n"
+                "      \"same_lookbook\": false,\n"
+                "      \"major_mismatch\": false,\n"
+                "      \"matched_features\": [\"phom corset\", \"hoa ren\"],\n"
+                "      \"mismatched_features\": [],\n"
                 "      \"reason\": \"Lý do ngắn gọn\"\n"
                 "    }\n"
                 "  ]\n"
@@ -111,7 +145,52 @@ class VisualProductReranker:
             )
 
             image_part = types.Part.from_bytes(data=clean_bytes, mime_type=mime_type)
-            contents = [image_part, prompt]
+            contents = [
+                types.Part.from_text(text="=== ẢNH 1: ẢNH TRANG PHỤC DO KHÁCH HÀNG TẢI LÊN ==="),
+                image_part,
+            ]
+
+            # Nạp song song ảnh sản phẩm thực tế từ Rentzy CDN (tối đa 6 ảnh) để Gemini đối chiếu thị giác trực tiếp
+            query_image_hash = hashlib.sha256(clean_bytes).hexdigest()
+            loaded_image_ids = set()
+            loaded_image_hashes: Dict[str, str] = {}
+            try:
+                from concurrent.futures import ThreadPoolExecutor
+
+                def _fetch_img(idx_cand):
+                    idx, c = idx_cand
+                    image_candidates = [c.get("primary_image_url"), *(c.get("image_urls") or [])]
+                    for img_url in image_candidates:
+                        if not img_url or not str(img_url).startswith("http"):
+                            continue
+                        try:
+                            with httpx.Client(timeout=5.0) as client:
+                                res = client.get(img_url)
+                                if res.status_code == 200 and len(res.content) > 1000:
+                                    c_mime = "image/jpeg" if img_url.lower().endswith((".jpg", ".jpeg")) else "image/png"
+                                    return (idx, c, res.content, c_mime)
+                        except Exception:
+                            continue
+                    return None
+
+                with ThreadPoolExecutor(max_workers=6) as executor:
+                    results = list(executor.map(_fetch_img, list(enumerate(candidates[:6], 1))))
+                for res in results:
+                    if res:
+                        idx, c, data, c_mime = res
+                        pid = c.get("product_id")
+                        pid_key = str(pid).strip()
+                        loaded_image_ids.add(pid_key)
+                        loaded_image_hashes[pid_key] = hashlib.sha256(data).hexdigest()
+                        c_name = c.get("name")
+                        brand = c.get("brand_name") or c.get("brand") or ""
+                        brand_info = f" (Thương hiệu: {brand})" if brand else ""
+                        contents.append(types.Part.from_text(text=f"=== ẢNH THỰC TẾ SẢN PHẨM RENTZY #{idx} [ID: {pid}] {c_name}{brand_info} ==="))
+                        contents.append(types.Part.from_bytes(data=data, mime_type=c_mime))
+            except Exception as img_err:
+                logger.warning("[VisualProductReranker:Warning] Lỗi khi tải song song ảnh ứng viên Rentzy: %s", img_err)
+
+            contents.append(types.Part.from_text(text=prompt))
 
             config = types.GenerateContentConfig(
                 system_instruction=system_instruction,
@@ -139,6 +218,10 @@ class VisualProductReranker:
                 for c in candidates[:top_k]:
                     c["is_clothing_image"] = is_clothing_image
                     c["image_summary"] = image_summary
+                    pid_key = str(c.get("product_id", "")).strip()
+                    c["visual_evidence_loaded"] = pid_key in loaded_image_ids
+                    c["candidate_image_hash"] = loaded_image_hashes.get(pid_key)
+                    c["image_bytes_exact_match"] = loaded_image_hashes.get(pid_key) == query_image_hash
                 return candidates[:top_k]
 
             # Tạo map điểm số mới
@@ -152,6 +235,13 @@ class VisualProductReranker:
                     norm_score = round(max(0.0, min(100.0, raw_score)) / 100.0, 4)
                     score_map[pid_str] = {
                         "rerank_score": norm_score,
+                        "is_exact_design_match": bool(item.get("is_exact_design_match", False)),
+                        "match_level": str(item.get("match_level") or "").strip().lower(),
+                        "same_garment_structure": item.get("same_garment_structure"),
+                        "same_lookbook": bool(item.get("same_lookbook", False)),
+                        "major_mismatch": bool(item.get("major_mismatch", False)),
+                        "matched_features": item.get("matched_features") or [],
+                        "mismatched_features": item.get("mismatched_features") or [],
                         "rerank_reason": item.get("reason", "Phong cách tương đồng"),
                     }
 
@@ -163,8 +253,39 @@ class VisualProductReranker:
                     raw_sc = float(first_item.get("score", 70))
                     score_map[single_pid] = {
                         "rerank_score": round(max(0.0, min(100.0, raw_sc)) / 100.0, 4),
+                        "is_exact_design_match": bool(first_item.get("is_exact_design_match", False)),
+                        "match_level": str(first_item.get("match_level") or "").strip().lower(),
+                        "same_garment_structure": first_item.get("same_garment_structure"),
+                        "same_lookbook": bool(first_item.get("same_lookbook", False)),
+                        "major_mismatch": bool(first_item.get("major_mismatch", False)),
+                        "matched_features": first_item.get("matched_features") or [],
+                        "mismatched_features": first_item.get("mismatched_features") or [],
                         "rerank_reason": first_item.get("reason", "Mẫu thiết kế tương đồng"),
                     }
+
+            for rank_info in score_map.values():
+                exact = bool(rank_info.get("is_exact_design_match"))
+                match_level = str(rank_info.get("match_level") or ("exact" if exact else "similar"))
+                major_mismatch = bool(rank_info.get("major_mismatch"))
+                structure = rank_info.get("same_garment_structure")
+                if major_mismatch or match_level != "exact" or structure is False:
+                    rank_info["is_exact_design_match"] = False
+                if major_mismatch:
+                    rank_info["match_level"] = "different"
+                    rank_info["rerank_score"] = min(float(rank_info["rerank_score"]), 0.79)
+                else:
+                    rank_info["match_level"] = match_level
+
+            # A high text-only score is not visual proof. If the candidate CDN
+            # image was unavailable, cap confidence and force a non-exact result.
+            for pid_str, rank_info in score_map.items():
+                if pid_str not in loaded_image_ids:
+                    rank_info["rerank_score"] = min(float(rank_info["rerank_score"]), 0.55)
+                    rank_info["is_exact_design_match"] = False
+                    rank_info["rerank_reason"] = (
+                        f"{rank_info.get('rerank_reason', '')} "
+                        "(Chưa tải được ảnh ứng viên để xác minh trực quan.)"
+                    ).strip()
 
             # Cập nhật điểm cho ứng viên (chuẩn hóa key thành string)
             candidate_dict = {str(c["product_id"]).strip(): dict(c) for c in candidates}
@@ -178,15 +299,30 @@ class VisualProductReranker:
                     prod["similarity_score"] = rank_info["rerank_score"]
                     prod["rerank_score"] = rank_info["rerank_score"]
                     prod["rerank_reason"] = rank_info["rerank_reason"]
+                    prod["is_exact_design_match"] = rank_info.get("is_exact_design_match", False)
+                    prod["match_level"] = rank_info.get("match_level", "similar")
+                    prod["same_garment_structure"] = rank_info.get("same_garment_structure")
+                    prod["same_lookbook"] = rank_info.get("same_lookbook", False)
+                    prod["major_mismatch"] = rank_info.get("major_mismatch", False)
+                    prod["matched_features"] = rank_info.get("matched_features", [])
+                    prod["mismatched_features"] = rank_info.get("mismatched_features", [])
                     prod["is_clothing_image"] = is_clothing_image
                     prod["image_summary"] = image_summary
+                    prod["visual_evidence_loaded"] = pid_str in loaded_image_ids
+                    prod["candidate_image_hash"] = loaded_image_hashes.get(pid_str)
+                    prod["image_bytes_exact_match"] = loaded_image_hashes.get(pid_str) == query_image_hash
                     reranked_list.append(prod)
 
             # Các sản phẩm không được LLM xếp hạng (nếu có) sẽ đưa về cuối
             for rem_prod in candidate_dict.values():
                 rem_prod["original_cosine_score"] = rem_prod.get("similarity_score", 0.0)
+                rem_prod["is_exact_design_match"] = False
                 rem_prod["is_clothing_image"] = is_clothing_image
                 rem_prod["image_summary"] = image_summary
+                rem_pid = str(rem_prod.get("product_id", "")).strip()
+                rem_prod["visual_evidence_loaded"] = rem_pid in loaded_image_ids
+                rem_prod["candidate_image_hash"] = loaded_image_hashes.get(rem_pid)
+                rem_prod["image_bytes_exact_match"] = loaded_image_hashes.get(rem_pid) == query_image_hash
                 reranked_list.append(rem_prod)
 
             # Sắp xếp lại theo điểm rerank giảm dần

@@ -9,39 +9,52 @@ import logging
 import os
 import re
 import unicodedata
+from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 from urllib.parse import urlparse, unquote
 
 logger = logging.getLogger(__name__)
 
-# Các từ thời trang, màu sắc và danh từ phổ biến không được dùng làm alias nhận diện độc lập
+# Các từ thời trang, màu sắc, bộ phận trang phục và danh từ tiếng Việt phổ biến không được dùng làm alias nhận diện độc lập
 GENERIC_BRAND_STOPWORDS = {
-    # Thuật ngữ ngành may mặc
+    # Thuật ngữ ngành may mặc & mô hình kinh doanh
     "studio", "atelier", "design", "designs", "official", "boutique",
     "store", "costume", "fashion", "garment", "apparel", "house", "house of",
     "couture", "club", "brand", "clothing", "dress", "vietnam", "vn", "by", "and",
     "the", "for", "with", "collection", "line", "shop",
 
-    # Danh từ trang phục & chất liệu (đã chuẩn hóa không dấu)
+    # Danh từ trang phục, chất liệu & bộ phận may mặc cơ thể (chuẩn hóa không dấu)
     "dam", "vay", "ao", "quan", "set", "bo", "khoac", "lua", "to", "voan",
     "ren", "tafta", "tweed", "cotton", "chiffon", "maxi", "midi", "mini",
     "body", "cup", "yem", "corset", "blazer", "vest", "dai", "ngan", "xoe",
-    "lech", "suong", "tang", "beo", "no", "day",
+    "lech", "suong", "tang", "beo", "no", "day", "chan", "tay", "co", "eo",
+    "lung", "nguc", "ta", "than", "vat", "xe", "gau", "nep", "vien", "khuy",
+    "cuc", "khoa", "tui", "vai", "mong", "nach", "dui", "ong",
 
     # Màu sắc phổ biến tiếng Việt & tiếng Anh (đã chuẩn hóa không dấu)
     "trang", "den", "do", "xanh", "vang", "tim", "hong", "nau", "xam", "cam",
     "be", "kem", "bac", "white", "black", "red", "blue", "yellow", "purple",
     "pink", "brown", "gray", "green", "mint", "gold", "silver", "cream",
 
-    # Từ đệm & danh từ chung
-    "dep", "moi", "hot", "hang", "thoi", "nu", "nam", "embrace", "where",
-    "dreams", "true", "feeling", "good", "better", "slow", "sort", "love",
-    "hoa", "mai", "lan", "sen",
+    # Tính từ thẩm mỹ, phom dáng & đặc điểm may đo (đã chuẩn hóa không dấu)
+    "tinh", "te", "may", "sang", "dep", "moi", "hot", "hang", "thoi", "nu", "nam",
+    "xinh", "kheo", "duyen", "chat", "phom", "mau", "sac", "net", "om", "rong",
+    "thanh", "lich", "quy", "phai", "kieu", "dang", "form", "ton", "khoe",
+    "tre", "trung", "gon", "nang", "nhe", "thoang", "mat", "day", "mong", "mem", "muot",
+    "embrace", "where", "dreams", "true", "feeling", "good", "better", "slow", "sort", "love",
 
-    # Họ phổ biến người Việt (không được làm alias độc lập)
+    # Từ đệm, liên từ, giới từ & hư từ tiếng Việt phổ biến
+    "va", "voi", "cho", "cua", "la", "co", "duoc", "khi", "nhung", "cac",
+    "trong", "tren", "duoi", "ngoai", "ra", "vao", "tai", "den", "tu",
+    "ve", "theo", "nhu", "hay", "hoac", "lai", "chua", "roi", "da", "se",
+    "dang", "rat", "qua", "lam", "that", "cung", "luon", "de", "chi",
+
+    # Họ và danh từ thông dụng người Việt (không được làm alias độc lập)
     "nguyen", "tran", "le", "pham", "hoang", "huynh", "phan", "vu", "vo",
     "dang", "bui", "do", "ho", "ngo", "duong", "ly", "dinh", "luong",
+    "an", "binh", "hoa", "mai", "lan", "sen", "huong", "ngoc", "minh", "long",
+    "hai", "nam", "bac", "trung", "dong", "tay", "nan", "tien", "hau",
 
     # Hành vi mua bán & động từ may mặc (không được làm alias độc lập)
     "mac", "thue", "mua", "ban", "pass", "order", "chup", "size", "freesize", "gia", "thanh", "ly", "thanhly",
@@ -90,6 +103,37 @@ COMPOUND_PHRASE_COLLISIONS: Dict[str, Set[str]] = {
     "musa": {
         "la musa", "your musa", "yourmusa"
     },
+}
+
+# Danh mục Acronym / Monogram / Ký hiệu viết tắt & logo thêu trên trang phục đối tác Rentzy
+BRAND_ACRONYMS_AND_MONOGRAMS: Dict[str, str] = {
+    # Thể thao & Golf
+    "aw": "Azureway Golf",
+    "azureway": "Azureway Golf",
+    "tpw": "Azureway Golf",  # Chữ thêu trên nón golf của Azureway
+    "fl": "Fair Liar",
+    "fairliar": "Fair Liar",
+    "hz": "Hazzys",
+    "hazzys": "Hazzys",
+    "pxg": "PXG",
+    "pgm": "PGM",
+    "anta": "Anta",
+    # Thời trang thiết kế cao cấp
+    "6do": "SIXDO",
+    "sixdo": "SIXDO",
+    "dchic": "D.CHIC",
+    "d.chic": "D.CHIC",
+    "cc": "Cindy C",
+    "cindyc": "Cindy C",
+    "elpis": "ELPIS CLOTHING",
+    "aeva": "AEVA Atelier",
+    "21six": "21SIX",
+    "lallure": "L'allure",
+    "lavierge": "La Vierge",
+    "leciel": "Le Ciel",
+    "nem": "NEM Fashion",
+    "ivy": "IVY moda",
+    "ivymoda": "IVY moda",
 }
 
 
@@ -194,11 +238,14 @@ class RentzyBrandService:
         self._id_map.clear()
         self._alias_map.clear()
 
-        # Từ tố kinh doanh thời trang có thể lược bớt (vd: 'AEVA Atelier' -> 'aeva')
+        # Từ tố kinh doanh thời trang và phân khúc ngành hàng có thể lược bớt (vd: 'AEVA Atelier' -> 'aeva', 'Azureway Golf' -> 'azureway')
         safe_affixes = {
             "studio", "atelier", "design", "designs", "official", "boutique",
             "store", "costume", "fashion", "garment", "apparel", "house",
-            "couture", "club", "brand", "clothing", "dress", "vietnam", "vn"
+            "couture", "club", "brand", "clothing", "dress", "vietnam", "vn",
+            # Ngành hàng thể thao, golf & phân khúc chuyên biệt
+            "golf", "sport", "sports", "sportswear", "tennis", "active", "activewear",
+            "swimwear", "beachwear", "bridal", "wedding", "homewear", "sleepwear"
         }
 
         for b in self._brands:
@@ -251,6 +298,20 @@ class RentzyBrandService:
                 # Nếu chưa có hoặc ưu tiên brand có ID thấp hơn/chuẩn hơn
                 if al not in self._alias_map:
                     self._alias_map[al] = b
+
+        # Bổ sung Acronym & Monogram của đối tác vào alias map
+        for acr, canonical in BRAND_ACRONYMS_AND_MONOGRAMS.items():
+            norm_can = normalize_brand_key(canonical)
+            target_brand = self._exact_map.get(norm_can)
+            if not target_brand:
+                for b in self._brands:
+                    if (b.get("name") or "").lower() == canonical.lower():
+                        target_brand = b
+                        break
+            if target_brand:
+                norm_acr = normalize_brand_key(acr)
+                if norm_acr not in self._alias_map:
+                    self._alias_map[norm_acr] = target_brand
 
         # Sắp xếp các alias theo độ dài giảm dần (ưu tiên match cụm từ dài trước cụm từ ngắn)
         self._sorted_aliases = sorted(
@@ -380,6 +441,17 @@ class RentzyBrandService:
         # Nếu đầu vào có dấu hiệu của URL, tiền xử lý loại bỏ các slug kỹ thuật TMĐT
         clean_input = sanitize_url_for_brand_matching(text) if ("/" in text or "http" in text.lower()) else text
         norm_text = normalize_brand_key(clean_input)
+
+        # 1. Kiểm tra nhanh Acronym / Monogram / Logo OCR (áp dụng khi text ngắn <= 8 ký tự)
+        if len(norm_text) <= 8 and norm_text in BRAND_ACRONYMS_AND_MONOGRAMS:
+            target_canonical = BRAND_ACRONYMS_AND_MONOGRAMS[norm_text]
+            norm_can = normalize_brand_key(target_canonical)
+            if norm_can in self._exact_map:
+                return self._exact_map[norm_can]
+            for b in self._brands:
+                if (b.get("name") or "").lower() == target_canonical.lower():
+                    return b
+
         padded_text = f" {norm_text} "
 
         # Duyệt theo độ dài alias giảm dần để ưu tiên tên đầy đủ
@@ -397,6 +469,49 @@ class RentzyBrandService:
                 return brand
 
         return None
+
+    def match_brand_candidate(
+        self,
+        candidate: Optional[str],
+        *,
+        min_similarity: float = 0.92,
+    ) -> Optional[Dict[str, Any]]:
+        """Match a standalone OCR/Lens brand candidate with typo tolerance.
+
+        This deliberately does not fuzzy-search arbitrary sentences. It is only
+        for already-extracted candidate names/handles, requires a long token,
+        a high similarity score and a unique winner.
+        """
+        exact = self.match_brand(candidate)
+        if exact:
+            return exact
+
+        norm_candidate = normalize_brand_key(str(candidate or "").lstrip("@").strip())
+        compact_candidate = norm_candidate.replace(" ", "")
+        if len(compact_candidate) < 8 or len(compact_candidate) > 40:
+            return None
+
+        scores_by_brand: Dict[int, Tuple[float, Dict[str, Any]]] = {}
+        for alias, brand in self._alias_map.items():
+            compact_alias = alias.replace(" ", "")
+            if len(compact_alias) < 8 or abs(len(compact_alias) - len(compact_candidate)) > 2:
+                continue
+            score = SequenceMatcher(None, compact_candidate, compact_alias).ratio()
+            try:
+                brand_key = int(brand.get("id"))
+            except (TypeError, ValueError):
+                brand_key = id(brand)
+            previous = scores_by_brand.get(brand_key)
+            if not previous or score > previous[0]:
+                scores_by_brand[brand_key] = (score, brand)
+
+        ranked = sorted(scores_by_brand.values(), key=lambda item: item[0], reverse=True)
+        if not ranked or ranked[0][0] < min_similarity:
+            return None
+        runner_up = ranked[1][0] if len(ranked) > 1 else 0.0
+        if ranked[0][0] - runner_up < 0.04:
+            return None
+        return ranked[0][1]
 
     def get_canonical_brand_name(self, brand_candidate: Optional[str]) -> Optional[str]:
         """

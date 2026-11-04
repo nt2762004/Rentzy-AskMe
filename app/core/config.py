@@ -35,6 +35,8 @@ class Settings(BaseSettings):
     OPENAI_API_KEY: Optional[str] = None
     LLM_MODEL_NAME: str = "gemini-3.5-flash-lite"
     LLM_FALLBACK_MODELS: list[str] = [
+        "gemini-3.5-flash",
+        "gemini-3.6-flash",
         "gemini-3.1-flash-lite",
     ]
     EMBEDDING_MODEL_NAME: str = "gemini-embedding-2"
@@ -45,6 +47,13 @@ class Settings(BaseSettings):
 
     # SerpApi (Google Lens Reverse Search) Config
     SERPAPI_KEY: Optional[str] = None
+    LENS_COUNTRY: str = "vn"
+    LENS_LANGUAGE: str = "vi"
+    LENS_RENTZY_QUERY: str = "site:rentzy.vn"
+    LENS_MIN_BRAND_CONFIDENCE: float = 0.72
+    LENS_MIN_BRAND_MARGIN: float = 0.12
+    LENS_MIN_INDEPENDENT_SOURCES: int = 2
+    LENS_CACHE_VERSION: str = "rentzy-first-v1"
 
     # Meta (Facebook Messenger & Instagram) Config
     META_VERIFY_TOKEN: str = "rentzy_meta_2026"

@@ -16,6 +16,8 @@ class ProductCard(BaseModel):
     description: Optional[str] = Field(default="", description="Mô tả kiểu dáng, chất liệu")
     similarity_score: float = Field(..., description="Độ tương đồng thị giác Cosine (0.00 -> 1.00)")
     rerank_reason: Optional[str] = Field(default=None, description="Lý do đánh giá tương đồng của Stylist AI")
+    brand_name: Optional[str] = Field(default=None, description="Tên thương hiệu đã được Rentzy xác minh")
+    match_type: Optional[str] = Field(default=None, description="exact, same_brand_similar hoặc cross_brand_similar")
 
 
 class VisualSearchResponse(BaseModel):

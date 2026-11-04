@@ -12,53 +12,83 @@ logger = logging.getLogger(__name__)
 
 def validate_and_process_image(
     image_bytes: bytes,
-    max_dimension: int = 1024,
-    max_kb: int = 350,
+    max_dimension: int = 4096,
+    max_mb: int = 10,
 ) -> Tuple[bytes, str]:
     """
     Xác thực và chuẩn hóa hình ảnh đầu vào:
     - Kiểm tra cấu trúc file (chặn file rác/corrupted bytes).
-    - Tự động nén/thu nhỏ (max 1024px, JPEG quality 82) để tối ưu băng thông và giảm latency suy luận của Gemini Vision từ 100s xuống 3-6s.
+    - Hỗ trợ đa dạng định dạng hình ảnh (JPEG, PNG, WEBP, BMP, GIF, TIFF, MPO, JFIF...).
+    - Giữ nguyên kích thước và chất lượng mặc định (default) của ảnh gốc để đảm bảo độ chính xác tối đa.
+    - Xử lý an toàn các kênh màu Alpha (RGBA) tránh lỗi 'cannot write mode RGBA as JPEG'.
+    - Chỉ chuẩn hóa hoặc thu nhỏ nếu kích thước ảnh quá lớn vượt ngưỡng trần hệ thống (> 4096px hoặc > 10MB).
     """
     if not image_bytes:
         raise ValueError("Dữ liệu ảnh trống (0 bytes).")
 
-    # 1. Kiểm tra tính toàn vẹn (integrity) của file ảnh
+    # 1. Mở và xác thực tính toàn vẹn (integrity) của file ảnh
     try:
-        with Image.open(io.BytesIO(image_bytes)) as test_img:
-            test_img.verify()
+        img = Image.open(io.BytesIO(image_bytes))
+        img.load()
     except Exception as exc:
         raise ValueError(f"Dữ liệu ảnh không hợp lệ hoặc bị hỏng: {exc}")
 
-    # 2. Mở lại ảnh để chuẩn hóa
-    with Image.open(io.BytesIO(image_bytes)) as img:
-        raw_format = (img.format or "").upper()
-        if raw_format not in ["JPEG", "JPG", "PNG", "WEBP"]:
-            raise ValueError(
-                f"Định dạng ảnh '{raw_format}' không được hỗ trợ. "
-                "Hệ thống chỉ hỗ trợ JPEG, PNG hoặc WEBP."
-            )
+    raw_format = (img.format or "").upper()
+    mime_map = {
+        "JPEG": "image/jpeg",
+        "JPG": "image/jpeg",
+        "JFIF": "image/jpeg",
+        "MPO": "image/jpeg",
+        "PNG": "image/png",
+        "WEBP": "image/webp",
+        "BMP": "image/bmp",
+        "GIF": "image/gif",
+        "TIFF": "image/tiff",
+    }
 
-        w, h = img.size
-        # Nếu ảnh đã là JPEG, kích thước nhỏ và dung lượng nhẹ thì giữ nguyên
-        if raw_format in ["JPEG", "JPG"] and max(w, h) <= max_dimension and len(image_bytes) <= max_kb * 1024:
-            return image_bytes, "image/jpeg"
+    # Định dạng chuẩn MIME
+    detected_mime = mime_map.get(raw_format, "image/jpeg")
+    w, h = img.size
 
-        # Nếu là PNG/WEBP hoặc ảnh quá lớn/nặng: Resize và convert sang JPEG tối ưu cho Vision LLM
-        if img.mode in ("RGBA", "P"):
-            img = img.convert("RGB")
-        elif img.mode != "RGB":
-            img = img.convert("RGB")
+    # 2. Giữ nguyên 100% dữ liệu gốc mặc định nếu ảnh chuẩn (JPEG, PNG, WEBP) và nằm trong giới hạn
+    is_standard_format = raw_format in ["JPEG", "JPG", "PNG", "WEBP"]
+    if is_standard_format and max(w, h) <= max_dimension and len(image_bytes) <= max_mb * 1024 * 1024:
+        return image_bytes, detected_mime
 
-        if max(w, h) > max_dimension:
-            scale = max_dimension / max(w, h)
-            new_size = (max(1, int(w * scale)), max(1, int(h * scale)))
-            img = img.resize(new_size, Image.Resampling.LANCZOS)
+    # 3. Chuẩn hóa an toàn khi ảnh vượt kích thước trần hoặc định dạng cần convert (BMP, GIF, TIFF, MPO...)
+    scale = max_dimension / max(w, h) if max(w, h) > max_dimension else 1.0
+    new_size = (max(1, int(w * scale)), max(1, int(h * scale)))
 
-        out_buf = io.BytesIO()
-        img.save(out_buf, format="JPEG", quality=82, optimize=True)
-        compressed = out_buf.getvalue()
-        return compressed, "image/jpeg"
+    proc_img = img
+    if scale < 1.0:
+        proc_img = proc_img.resize(new_size, Image.Resampling.LANCZOS)
+
+    out_buf = io.BytesIO()
+
+    # Xử lý an toàn kênh Alpha: nếu ảnh có độ trong suốt (RGBA, LA, P)
+    has_alpha = proc_img.mode in ("RGBA", "LA") or (proc_img.mode == "P" and "transparency" in proc_img.info)
+
+    if has_alpha:
+        if raw_format == "WEBP":
+            proc_img.save(out_buf, format="WEBP", quality=95)
+            return out_buf.getvalue(), "image/webp"
+        else:
+            if proc_img.mode != "RGBA":
+                proc_img = proc_img.convert("RGBA")
+            proc_img.save(out_buf, format="PNG", optimize=True)
+            return out_buf.getvalue(), "image/png"
+    else:
+        if raw_format == "PNG":
+            proc_img.save(out_buf, format="PNG", optimize=True)
+            return out_buf.getvalue(), "image/png"
+        elif raw_format == "WEBP":
+            proc_img.save(out_buf, format="WEBP", quality=95)
+            return out_buf.getvalue(), "image/webp"
+        else:
+            if proc_img.mode != "RGB":
+                proc_img = proc_img.convert("RGB")
+            proc_img.save(out_buf, format="JPEG", quality=95, optimize=True)
+            return out_buf.getvalue(), "image/jpeg"
 
 
 class EmbeddingService:
@@ -104,7 +134,7 @@ class EmbeddingService:
         self,
         image_bytes: bytes,
         mime_type: Optional[str] = None,
-        max_dimension: int = 2048,
+        max_dimension: int = 4096,
     ) -> List[float]:
         """
         Tạo vector embedding cho 1 bức ảnh bằng Google GenAI Multimodal Embedding (gemini-embedding-2).

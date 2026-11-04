@@ -12,9 +12,48 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 import httpx
 
 from app.services.rentzy_brands import rentzy_brand_service, normalize_brand_key
+from app.services.brand_resolution import resolve_brand_override
 from app.services.reranker import visual_product_reranker
+from app.services.rentzy_urls import build_rentzy_product_url
+from app.services.visual_fingerprint import visual_fingerprint_service
 
 logger = logging.getLogger(__name__)
+
+
+def collect_brand_override_evidence(
+    analysis_data: Dict[str, Any],
+    candidate: Dict[str, Any],
+) -> List[str]:
+    """Collect corroborating signals without relying on visual score alone."""
+    evidence: List[str] = []
+    candidate_id = candidate.get("product_id")
+    direct_ids = {str(pid) for pid in (analysis_data.get("lens_rentzy_product_ids") or [])}
+    if candidate.get("is_direct_lens_match") or str(candidate_id) in direct_ids:
+        evidence.append("direct_rentzy_product")
+    if candidate.get("image_bytes_exact_match"):
+        evidence.append("exact_image_bytes")
+    if candidate.get("visual_fingerprint_verified"):
+        evidence.append("perceptual_image_match")
+    if candidate.get("same_lookbook"):
+        evidence.append("same_lookbook")
+
+    candidate_brand = candidate.get("brand_name") or candidate.get("brand")
+    logo_text = analysis_data.get("detected_logo_or_text")
+    logo_brand = rentzy_brand_service.match_brand(str(logo_text or "")) if logo_text else None
+    if logo_brand and rentzy_brand_service.are_brands_compatible(logo_brand.get("name"), candidate_brand):
+        evidence.append("garment_ocr")
+
+    model_name = sanitize_catalog_model_name(analysis_data.get("model_name"))
+    model_tokens = {
+        normalize_brand_key(token)
+        for token in extract_distinctive_model_tokens(model_name)
+        if normalize_brand_key(token)
+    }
+    candidate_name = normalize_brand_key(str(candidate.get("name") or ""))
+    if len([token for token in model_tokens if token in candidate_name]) >= 2:
+        evidence.append("model_name_match")
+
+    return list(dict.fromkeys(evidence))
 
 # Bảng quy đổi thuộc tính thời trang sang từ khóa tìm kiếm Rentzy
 COLOR_MAP = {
@@ -79,6 +118,18 @@ DETAIL_KEYWORDS = [
 ]
 
 
+def sanitize_catalog_model_name(value: Optional[str]) -> str:
+    """Remove prices, sale copy, handles and size labels from model queries."""
+    clean = str(value or "")
+    clean = re.sub(r"(?<![\w.])@[A-Za-z0-9][A-Za-z0-9._-]{2,34}", " ", clean)
+    clean = re.sub(r"\bsize(?:\s*(?:xs|s|m|l|xl|xxl|\d+))?\b", " ", clean, flags=re.IGNORECASE)
+    clean = re.sub(r"\b\d+\s*(?:tr|triệu|k|nghìn)(?:\s*\d+)?\b", " ", clean, flags=re.IGNORECASE)
+    clean = re.sub(r"\b(?:pass|sale|giá)\s*[:=-]?\s*\d+(?:[.,]\d+)?\b", " ", clean, flags=re.IGNORECASE)
+    clean = re.sub(r"\b\d{3,}\b", " ", clean)
+    clean = " ".join(clean.split()).strip(" -|•:")
+    return "" if normalize_brand_key(clean) in {"set", "dress", "dam", "vay", "ao"} else clean
+
+
 def extract_distinctive_model_tokens(model_name: str, brand: Optional[str] = None) -> List[str]:
     """
     Bóc tách các token danh từ riêng / định danh thiết kế cốt lõi từ tên mẫu sản phẩm.
@@ -102,12 +153,18 @@ def extract_distinctive_model_tokens(model_name: str, brand: Optional[str] = Non
         "halter", "tube", "strapless", "backless", "offshoulder", "shoulder", "sleeveless",
         "dam", "vay", "ao", "quan", "chan", "dai", "ngan", "cup", "nguc", "xe", "ta", "yem",
         "croptop", "top", "khoac", "nu", "nam", "women", "womens", "lady", "girl", "unisex",
+        # Chi tiết may mặc & thể thao phổ thông
+        "ribbon", "point", "longsleeve", "long", "short", "sleeve", "sleeves", "sleeved",
+        "tshirt", "shirt", "collar", "neck", "mock", "polo", "golf", "tennis", "sport", "sports",
+        "athletic", "tee", "knit", "knitted", "stretch", "elastic", "no", "phoi", "tron", "thun",
         # Màu sắc & chất liệu phổ thông
         "trang", "den", "do", "xanh", "vang", "tim", "hong", "nau", "cam", "be", "kem", "bac",
         "white", "black", "red", "blue", "yellow", "purple", "pink", "brown", "orange", "cream", "gold", "silver",
         "lua", "to", "voan", "ren", "tafta", "tweed", "nhung", "cotton", "chiffon", "satin", "silk",
-        # Từ đệm
+        # Từ đệm & thuật ngữ tiếng Việt phổ thông
         "and", "with", "the", "for", "by", "of", "in", "a", "an", "phoi", "dinh", "kem", "hoa",
+        "cach", "tan", "thue", "theu", "moi", "dep", "cao", "cap", "xinh", "sang", "trong", "quy",
+        "phai", "dang", "suong", "om", "xoe", "kieu", "mau", "thiet", "ke", "truyen", "thong",
     }
 
     for w in words_orig:
@@ -146,6 +203,11 @@ class RentzyCatalogService:
 
                 img_path = it.get("primaryImageUrl") or ""
                 full_img = f"https://img.rentzy.vn{img_path}" if img_path.startswith("/") else img_path
+                image_urls = [
+                    f"https://img.rentzy.vn{path}" if str(path).startswith("/") else str(path)
+                    for path in (it.get("imageUrls") or [])
+                    if path
+                ]
 
                 return {
                     "product_id": it.get("id"),
@@ -158,7 +220,8 @@ class RentzyCatalogService:
                     "category": it.get("categoryName") or "Đầm",
                     "description": it.get("description", "") or "",
                     "primary_image_url": full_img,
-                    "detail_url": f"https://rentzy.vn/product/{it.get('id')}",
+                    "image_urls": image_urls,
+                    "detail_url": build_rentzy_product_url(it.get("id"), it.get("name")),
                     "rental_price": it.get("rentalPrice"),
                     "sale_price": it.get("salePrice"),
                     "original_price": it.get("originalPrice"),
@@ -208,6 +271,11 @@ class RentzyCatalogService:
 
                         img_path = it.get("primaryImageUrl") or ""
                         full_img = f"https://img.rentzy.vn{img_path}" if img_path.startswith("/") else img_path
+                        image_urls = [
+                            f"https://img.rentzy.vn{path}" if str(path).startswith("/") else str(path)
+                            for path in (it.get("imageUrls") or [])
+                            if path
+                        ]
 
                         all_results.append({
                             "product_id": pid,
@@ -220,14 +288,15 @@ class RentzyCatalogService:
                             "color": clean_query,
                             "description": it.get("description", "") or "",
                             "primary_image_url": full_img,
-                            "detail_url": f"https://rentzy.vn/product/{pid}",
+                            "image_urls": image_urls,
+                            "detail_url": build_rentzy_product_url(pid, it.get("name")),
                             "rental_price": it.get("rentalPrice"),
                             "sale_price": it.get("salePrice"),
                             "original_price": it.get("originalPrice"),
                         })
 
                     total = data.get("total", 0)
-                    if len(seen_pids) >= total or len(raw_items) < page_size:
+                    if (total and len(seen_pids) >= total) or len(raw_items) < 10:
                         break
 
                     current_page += 1
@@ -275,7 +344,7 @@ class RentzyCatalogService:
         generic_markers = ["chưa", "may đo", "unknown", "không rõ", "tự thiết kế"]
         is_known_brand = bool(raw_brand) and not any(g in raw_brand.lower() for g in generic_markers)
 
-        model_name = str(analysis_data.get("model_name") or "").strip()
+        model_name = sanitize_catalog_model_name(analysis_data.get("model_name"))
         category = str(analysis_data.get("category") or "").strip()
         distinctive_tokens = extract_distinctive_model_tokens(model_name, brand=raw_brand if is_known_brand else None)
 
@@ -316,10 +385,32 @@ class RentzyCatalogService:
             if category and not any(w in category.lower() for w in ["trang phục", "đồ"]):
                 queries.append(f"{raw_brand} {category}")
 
-            # 5. Các từ khóa tìm kiếm tiếng Việt cụ thể từ Gemini Vision nếu có nhắc đến thương hiệu hoặc tên BST
+            # 5. Các từ khóa tìm kiếm tiếng Việt từ Gemini Vision
             for k in analysis_data.get("search_keywords", []):
-                if isinstance(k, str) and (raw_brand.lower() in k.lower() or len(k.split()) >= 3):
+                if isinstance(k, str) and len(k.split()) >= 2 and any(ord(char) > 127 for char in k):
                     queries.append(k)
+
+            # 6. Các phong cách & danh mục cốt lõi (Golf, Vest, Áo dài, Dạ hội, Peplum, Corset...)
+            search_blob_kw = f"{category} {model_name} {' '.join(str(k) for k in analysis_data.get('search_keywords') or [])}".lower()
+            theme_map = [
+                (["golf", "tennis"], ["chân váy golf", "áo golf", "golf"]),
+                (["vest", "blazer", "công sở"], ["áo vest", "chân váy vest", "vest"]),
+                (["áo dài", "ao dai"], ["áo dài"]),
+                (["dạ hội", "gala"], ["đầm dạ hội"]),
+                (["dự tiệc", "party"], ["đầm dự tiệc"]),
+                (["corset"], ["đầm corset", "áo corset"]),
+                (["peplum"], ["áo peplum"]),
+            ]
+            for triggers, queries_to_add in theme_map:
+                if any(t in search_blob_kw for t in triggers):
+                    queries.extend(queries_to_add)
+
+            # 7. Truy vấn kết hợp Phân loại + Màu sắc chủ đạo (VD: "chân váy trắng", "áo golf đen")
+            main_col = str(analysis_data.get("main_color") or "").lower()
+            if category and main_col:
+                first_color = main_col.split()[0] if main_col else ""
+                if first_color and len(first_color) >= 2:
+                    queries.append(f"{category} {first_color}")
         else:
             # Trường hợp đồ vô danh/chưa rõ thương hiệu:
             # Nếu có token định danh từ tên mẫu, ưu tiên tìm trước để đối chiếu sản phẩm gốc
@@ -370,13 +461,23 @@ class RentzyCatalogService:
         # Khử trùng lặp và giữ thứ tự ưu tiên
         seen: Set[str] = set()
         deduped: List[str] = []
+        INVALID_SINGLE_WORDS = {
+            "cách", "cach", "tân", "tan", "thuê", "thue", "thêu", "theu", "mẫu", "mau",
+            "thiết", "thiet", "kế", "ke", "mới", "moi", "đẹp", "dep", "set", "dáng", "dang",
+            "suông", "suong", "cao", "cấp", "cap", "xinh", "sang", "chất", "chat"
+        }
         for q in queries:
             q_clean = " ".join(q.split())
-            if q_clean and q_clean.lower() not in seen:
+            if not q_clean:
+                continue
+            # Lọc bỏ các từ đơn lẻ vô nghĩa
+            if len(q_clean.split()) == 1 and q_clean.lower() in INVALID_SINGLE_WORDS:
+                continue
+            if q_clean.lower() not in seen:
                 seen.add(q_clean.lower())
                 deduped.append(q_clean)
 
-        return deduped[:12]
+        return deduped[:16]
 
     def ground_product(
         self,
@@ -394,7 +495,13 @@ class RentzyCatalogService:
         generic_markers = ["chưa", "may đo", "unknown", "không rõ", "tự thiết kế"]
         is_known_brand = bool(raw_brand) and not any(g in raw_brand.lower() for g in generic_markers)
 
-        model_name = str(analysis_data.get("model_name") or "").strip()
+        # A registry match is not enough to present a brand as verified, but it
+        # is enough to constrain catalog candidates to that brand. This keeps an
+        # OCR/Lens hint from drifting to an unrelated partner during fallback.
+        matched_partner = rentzy_brand_service.match_brand(raw_brand) if is_known_brand else None
+        is_partner_brand = bool(analysis_data.get("is_in_rentzy") or matched_partner)
+
+        model_name = sanitize_catalog_model_name(analysis_data.get("model_name"))
         clean_model = model_name
         if clean_model:
             for g in generic_markers:
@@ -406,26 +513,91 @@ class RentzyCatalogService:
         distinctive_token_set = {tok.lower() for tok in distinctive_tokens}
 
         queries = self.generate_search_queries(analysis_data)
-        if not queries:
+        direct_lens_ids = analysis_data.get("lens_rentzy_product_ids") or []
+        if not queries and not direct_lens_ids:
             return None
 
-        logger.info("  ├── [RentzyGrounding:Start] Bắt đầu tra cứu kho Rentzy với %d queries: %s (Brand: '%s')", len(queries), queries[:4], raw_brand or "Không rõ")
+        logger.info("  ├── [RentzyGrounding:Start] Bắt đầu tra cứu kho Rentzy với %d queries: %s (Brand: '%s', Partner: %s)", len(queries), queries[:4], raw_brand or "Không rõ", is_partner_brand)
 
         candidates: Dict[int, Dict[str, Any]] = {}
+        # A product page returned by the Rentzy-first Lens pass is the strongest
+        # retrieval signal. It still goes through visual reranking before it can
+        # be presented as the exact model.
+        for direct_id in direct_lens_ids:
+            try:
+                direct_product = self.get_product_by_id(int(direct_id))
+            except (TypeError, ValueError):
+                direct_product = None
+            if direct_product and direct_product.get("product_id"):
+                pid = direct_product["product_id"]
+                direct_product["is_direct_lens_match"] = True
+                candidates[pid] = {
+                    "item": direct_product,
+                    "matches": ["lens:rentzy_direct"],
+                    "rule_score": 0.0,
+                    "has_model_match": True,
+                    "is_direct_lens_match": True,
+                }
+
+        # A known Rentzy partner must be searched across its complete inventory,
+        # not only the first two pages returned for a few text queries. Product
+        # names often do not resemble the external Lens model title.
+        if matched_partner:
+            canonical_brand = str(matched_partner.get("name") or raw_brand).strip()
+            brand_inventory = self.search_products(
+                canonical_brand,
+                page=1,
+                page_size=10,
+                max_pages=8,
+            )
+            brand_inventory = [
+                item for item in brand_inventory
+                if rentzy_brand_service.are_brands_compatible(canonical_brand, item.get("brand_name"))
+            ]
+            logger.info(
+                "  ├── [RentzyGrounding:BrandInventory] Brand=%s ID=%s Products=%d",
+                canonical_brand,
+                matched_partner.get("id"),
+                len(brand_inventory),
+            )
+            for item in brand_inventory:
+                pid = item.get("product_id")
+                if not pid:
+                    continue
+                if pid not in candidates:
+                    candidates[pid] = {
+                        "item": item,
+                        "matches": ["brand:inventory"],
+                        "rule_score": 0.0,
+                        "has_model_match": False,
+                    }
+                else:
+                    candidates[pid]["matches"].append("brand:inventory")
         for q in queries:
             is_model_specific_query = (
                 q.lower() in distinctive_token_set
                 or (clean_model and len(clean_model) >= 3 and clean_model.lower() in q.lower())
             )
-            items = self.search_products(q, page=1, page_size=10)
+            items = self.search_products(q, page=1, page_size=10, max_pages=2)
             for it in items:
                 # Brand Protection Guardrail:
-                # Nếu thương hiệu được phân tích là xác định, loại bỏ các sản phẩm từ thương hiệu khác
-                # TRỪ KHI sản phẩm được tìm thấy thông qua truy vấn tên mẫu định danh độc nhất (Model-specific query).
-                # Với truy vấn tên mẫu độc nhất, sản phẩm được phép lọt vào vòng Multimodal Reranking để Gemini
-                # đối chiếu hình ảnh thị giác trực tiếp (corset, xẻ tà, boning, họa tiết).
-                if is_known_brand and not is_model_specific_query:
-                    if not rentzy_brand_service.are_brands_compatible(raw_brand, it.get("brand_name")):
+                # 1. Nếu là truy vấn đích danh tên thương hiệu (vd: 'Hazzys', '2Fleurs', '2Fleurs vest'):
+                #    BẮT BUỘC chỉ chấp nhận sản phẩm của chính thương hiệu đó.
+                # 2. Nếu là truy vấn phân loại hoặc đặc trưng chung (vd: 'chân váy golf', 'áo golf', 'vest'):
+                #    Cho phép các sản phẩm đối tác vào danh sách ứng viên (sản phẩm đúng thương hiệu sẽ nhận Brand Bonus +50.0).
+                is_compat = rentzy_brand_service.are_brands_compatible(raw_brand, it.get("brand_name"))
+                is_brand_in_query = bool(raw_brand and raw_brand.lower() in q.lower())
+
+                if is_brand_in_query:
+                    if not is_compat:
+                        continue
+                elif is_partner_brand and not is_model_specific_query:
+                    # Cho phép ứng viên thuộc phong cách chung (golf, vest, dạ hội, áo dài...) để đối chiếu thị giác đa phương thức
+                    is_generic_style_query = any(w in q.lower() for w in ["golf", "vest", "blazer", "dạ hội", "áo dài", "peplum", "corset", "chân váy"])
+                    if not is_compat and not is_generic_style_query:
+                        continue
+                elif is_known_brand and not is_model_specific_query:
+                    if not is_compat:
                         continue
 
                 pid = it["product_id"]
@@ -442,15 +614,21 @@ class RentzyCatalogService:
                         candidates[pid]["has_model_match"] = True
 
         if not candidates:
-            # Chỉ kích hoạt Phase 2 khi chưa rõ thương hiệu hoặc có định danh tên mẫu cụ thể
-            if image_bytes and (not is_known_brand or (clean_model and len(clean_model) >= 3)):
-                logger.info("  ├── [RentzyGrounding:Phase2] Vòng 1 không tìm thấy ứng viên -> Kích hoạt Phase 2 Visual Attribute Search...")
+            # Vòng 1 không tìm thấy ứng viên nào theo thương hiệu ban đầu -> Kích hoạt Phase 2 tìm kiếm theo thuộc tính thị giác
+            # Vì thương hiệu ban đầu có 0 sản phẩm trên Rentzy, mở rộng tìm kiếm toàn kho để tìm sản phẩm chính xác
+            # Never broaden a recognized partner hint into unrelated brands. If
+            # the hint is wrong, the safe result is "unverified", not a forced
+            # match from another partner.
+            if image_bytes and not is_partner_brand:
+                logger.info("  ├── [RentzyGrounding:Phase2] Vòng 1 có 0 ứng viên -> Kích hoạt Phase 2 Visual Attribute Search toàn kho...")
                 fallback_res = self._fallback_visual_attribute_search(
                     analysis_data=analysis_data,
                     image_bytes=image_bytes,
                     user_message=user_message,
                     existing_candidates={},
                     previous_best_score=0.0,
+                    is_partner_brand=False,
+                    raw_brand="",
                 )
                 if fallback_res:
                     return fallback_res
@@ -466,28 +644,39 @@ class RentzyCatalogService:
         candidate_list: List[Dict[str, Any]] = []
         for pid, cand in candidates.items():
             it = cand["item"]
-            full_text = f"{it.get('name', '')} {it.get('description', '')}".lower()
+            desc_raw = it.get("description", "") or ""
+            desc_clean = desc_raw.split("#RENTZY")[0].split("_**RENTZY")[0]
+            full_text = f"{it.get('name', '')} {desc_clean}".lower()
             score = 10.0 * len(cand["matches"])
+
+            if cand.get("is_direct_lens_match"):
+                score += 300.0
 
             # Ưu tiên vượt trội cho ứng viên khớp từ truy vấn tên mẫu định danh độc nhất (+100.0)
             if cand.get("has_model_match"):
                 score += 100.0
 
-            # Bonus nếu thương hiệu trùng khớp
+            # Bonus ưu tiên vượt bậc nếu thương hiệu trùng khớp (+200.0)
             if is_known_brand and rentzy_brand_service.are_brands_compatible(raw_brand, it.get("brand_name")):
-                score += 50.0
+                score += 200.0
 
             for c in ["nâu", "trắng", "đen", "đỏ", "xanh", "vàng", "hồng", "tím", "cam", "be", "kem"]:
                 if c in color and c in full_text:
                     score += 35.0
 
-            for m in ["lụa tơ", "lụa", "satin", "voan", "ren", "tafta", "tweed"]:
+            for m in ["lụa tơ", "lụa", "satin", "voan", "ren", "tafta", "tweed", "thun", "len", "cotton", "dệt kim", "tuytsi"]:
                 if m in mat and m in full_text:
                     score += 25.0
 
-            for d in ["đính hoa", "cổ yếm", "xếp tầng", "hở lưng", "xẻ tà", "cúp ngực", "corset"]:
+            for d in ["đính hoa", "cổ yếm", "xếp tầng", "hở lưng", "xẻ tà", "cúp ngực", "corset", "trơn", "thun trơn"]:
                 if d in details_str and d in full_text:
                     score += 30.0
+
+            # Bonus đồng nhất phong cách chuyên biệt (golf, vest, áo dài, dạ hội...)
+            for theme in ["golf", "vest", "áo dài", "dạ hội", "corset", "peplum"]:
+                if theme in details_str.lower() or theme in str(analysis_data.get("category") or "").lower():
+                    if theme in full_text:
+                        score += 35.0
 
             cand["rule_score"] = score
             it["similarity_score"] = score
@@ -496,7 +685,86 @@ class RentzyCatalogService:
         # Sắp xếp ứng viên theo điểm rule
         candidate_list = sorted(candidate_list, key=lambda x: x.get("similarity_score", 0.0), reverse=True)
 
-        top_candidates = candidate_list[:6]
+        same_brand_cands = [
+            c for c in candidate_list
+            if is_known_brand and rentzy_brand_service.are_brands_compatible(raw_brand, c.get("brand_name"))
+        ]
+        other_cands = [
+            c for c in candidate_list
+            if not (is_known_brand and rentzy_brand_service.are_brands_compatible(raw_brand, c.get("brand_name")))
+        ]
+        top_candidates = (same_brand_cands + other_cands)[:12]
+
+        # Brand-scoped visual recall. Compare every same-brand thumbnail before
+        # truncating to the multimodal rerank window. A conservative unique
+        # perceptual match is deterministic first-party catalog evidence.
+        if image_bytes and same_brand_cands:
+            try:
+                fingerprint_ranking = visual_fingerprint_service.rank_products(
+                    image_bytes,
+                    same_brand_cands,
+                )
+                # When primary thumbnails are cropped differently, compare a
+                # small nearest-neighbour pool against alternate catalog images.
+                if fingerprint_ranking and fingerprint_ranking[0].distance > 12:
+                    nearest_ids = {match.product_id for match in fingerprint_ranking[:16]}
+                    alternate_pool = [item for item in same_brand_cands if item.get("product_id") in nearest_ids]
+                    alternate_ranking = visual_fingerprint_service.rank_products(
+                        image_bytes,
+                        alternate_pool,
+                        alternate_images=True,
+                        max_alternates=4,
+                    )
+                    if alternate_ranking and alternate_ranking[0].distance < fingerprint_ranking[0].distance:
+                        fingerprint_ranking = alternate_ranking
+
+                product_by_id = {item.get("product_id"): item for item in candidate_list}
+                fingerprint_candidates: List[Dict[str, Any]] = []
+                for match in fingerprint_ranking[:8]:
+                    item = product_by_id.get(match.product_id)
+                    if not item:
+                        continue
+                    item["fingerprint_distance"] = match.distance
+                    item["fingerprint_image_url"] = match.image_url
+                    fingerprint_candidates.append(item)
+
+                if fingerprint_ranking:
+                    best_fp = fingerprint_ranking[0]
+                    runner_distance = fingerprint_ranking[1].distance if len(fingerprint_ranking) > 1 else 128
+                    is_unique_near_duplicate = (
+                        best_fp.distance <= 12
+                        and (best_fp.distance <= 4 or runner_distance - best_fp.distance >= 6)
+                    )
+                    best_item = product_by_id.get(best_fp.product_id)
+                    if best_item and is_unique_near_duplicate:
+                        best_item["visual_fingerprint_verified"] = True
+                        logger.info(
+                            "  ├── [RentzyGrounding:NearDuplicateMatched] Product=%s Distance=%d RunnerUp=%d URL=%s",
+                            best_fp.product_id,
+                            best_fp.distance,
+                            runner_distance,
+                            best_fp.image_url,
+                        )
+
+                ordered: List[Dict[str, Any]] = []
+                seen_candidate_ids = set()
+                for item in [*fingerprint_candidates, *same_brand_cands, *other_cands]:
+                    pid = item.get("product_id")
+                    if pid in seen_candidate_ids:
+                        continue
+                    seen_candidate_ids.add(pid)
+                    ordered.append(item)
+                top_candidates = ordered[:12]
+                logger.info(
+                    "  ├── [RentzyGrounding:VisualRecall] Compared=%d Shortlist=%s",
+                    len(fingerprint_ranking),
+                    [item.get("product_id") for item in top_candidates[:6]],
+                )
+            except Exception as fingerprint_error:
+                logger.warning(
+                    "  ├── [RentzyGrounding:VisualRecallWarning] Không thể tạo fingerprint shortlist: %s",
+                    fingerprint_error,
+                )
 
         # Trường hợp chỉ có đúng 1 ứng viên và không có ảnh để Rerank (Text-only grounding)
         if len(top_candidates) == 1 and not image_bytes:
@@ -533,47 +801,102 @@ class RentzyCatalogService:
                     image_bytes=image_bytes,
                     candidates=top_candidates,
                     user_message=user_message,
-                    top_k=3,
+                    # A lookbook outfit can be represented by multiple separate
+                    # SKUs (top, skirt, trousers...). Keep enough candidates for
+                    # the grouping pass instead of discarding sibling pieces.
+                    top_k=min(6, len(top_candidates)),
                 )
                 if reranked:
+                    fingerprint_exact = next(
+                        (item for item in reranked if item.get("visual_fingerprint_verified")),
+                        None,
+                    )
+                    if fingerprint_exact:
+                        fingerprint_exact["rerank_score"] = max(
+                            float(fingerprint_exact.get("rerank_score") or 0.0),
+                            0.99,
+                        )
+                        fingerprint_exact["similarity_score"] = fingerprint_exact["rerank_score"]
+                        fingerprint_exact["is_exact_design_match"] = True
+                        fingerprint_exact["match_level"] = "exact"
+                        fingerprint_exact["same_garment_structure"] = True
+                        fingerprint_exact["major_mismatch"] = False
+                        fingerprint_exact["rerank_reason"] = (
+                            "Ảnh người dùng trùng gần như tuyệt đối với ảnh chính thức trong catalog Rentzy."
+                        )
+                        reranked = [fingerprint_exact] + [
+                            item for item in reranked
+                            if item.get("product_id") != fingerprint_exact.get("product_id")
+                        ]
                     best = reranked[0]
                     raw_rerank = best.get("rerank_score")
                     score_val = float(raw_rerank) if raw_rerank is not None else 0.0
 
-                    # Brand Protection Guardrail:
-                    # Nếu thương hiệu khác nhau:
-                    # - Nếu điểm rerank xuất sắc (>= 0.85): chứng minh đặc trưng giải phẫu trang phục hoàn toàn trùng khớp,
-                    #   khôi phục và chuẩn hóa thương hiệu theo sản phẩm chính hãng trong kho Rentzy!
-                    # - Nếu điểm rerank < 0.85: kích hoạt guardrail bảo vệ thương hiệu và từ chối.
                     is_brand_compat = rentzy_brand_service.are_brands_compatible(raw_brand, best.get("brand_name"))
+                    is_exact_match = bool(best.get("is_exact_design_match", False))
+
                     if is_known_brand and not is_brand_compat:
-                        if score_val < 0.85:
+                        same_brand_matches = [
+                            r for r in reranked
+                            if rentzy_brand_service.are_brands_compatible(raw_brand, r.get("brand_name"))
+                            and float(r.get("rerank_score") or 0.0) >= 0.50
+                        ]
+                        previous_brand_score = max(
+                            (float(r.get("rerank_score") or 0.0) for r in same_brand_matches),
+                            default=0.0,
+                        )
+                        override_decision = resolve_brand_override(
+                            brands_compatible=False,
+                            initial_source=analysis_data.get("brand_evidence_source"),
+                            initial_confidence=float(analysis_data.get("brand_confidence") or 0.0),
+                            visual_score=score_val,
+                            previous_brand_score=previous_brand_score,
+                            is_exact_design_match=is_exact_match,
+                            match_level=best.get("match_level"),
+                            same_garment_structure=best.get("same_garment_structure"),
+                            major_mismatch=bool(best.get("major_mismatch", False)),
+                            independent_evidence=collect_brand_override_evidence(analysis_data, best),
+                        )
+                        best["brand_override_allowed"] = override_decision.allowed
+                        best["brand_override_reason"] = override_decision.reason
+                        best["brand_override_evidence"] = list(override_decision.evidence)
+
+                        if override_decision.allowed:
+                            logger.info(
+                                "  ├── [RentzyGrounding:BrandRecovered] Cho phép đổi '%s' sang '%s' (Score: %.2f, Evidence: %s)",
+                                raw_brand,
+                                best.get("brand_name"),
+                                score_val,
+                                list(override_decision.evidence),
+                            )
+                        else:
                             logger.warning(
-                                "  ├── [RentzyGrounding:Rejected] Mẫu [%s] %s bị từ chối vì thương hiệu %s không khớp với %s (Điểm Rerank: %.2f < 0.85)",
+                                "  ├── [RentzyGrounding:BrandOverrideRejected] Giữ brand '%s'; ứng viên [%s] %s (%s) chỉ là cross-brand candidate (Score: %.2f, Reason: %s, Evidence: %s)",
+                                raw_brand,
                                 best.get("product_id"),
                                 best.get("name"),
                                 best.get("brand_name"),
-                                raw_brand,
                                 score_val,
+                                override_decision.reason,
+                                list(override_decision.evidence),
                             )
-                            if image_bytes and (clean_model and len(clean_model) >= 3):
-                                fallback_res = self._fallback_visual_attribute_search(
-                                    analysis_data=analysis_data,
-                                    image_bytes=image_bytes,
-                                    user_message=user_message,
-                                    existing_candidates=candidates,
-                                    previous_best_score=score_val,
+                            if same_brand_matches:
+                                best = same_brand_matches[0]
+                                score_val = float(best.get("rerank_score") or 0.0)
+                                is_brand_compat = True
+                                is_exact_match = bool(best.get("is_exact_design_match", False))
+                                logger.info(
+                                    "  ├── [RentzyGrounding:SameBrandFallback] Chọn sản phẩm đúng thương hiệu đối tác '%s': [%s] %s (Điểm Rerank: %.2f)",
+                                    raw_brand,
+                                    best.get("product_id"),
+                                    best.get("name"),
+                                    score_val,
                                 )
-                                if fallback_res:
-                                    return fallback_res
-                            return None
-                        else:
-                            logger.info(
-                                "  ├── [RentzyGrounding:BrandRecovered] Điểm rerank %.2f >= 0.85 xác nhận chuẩn xác mẫu thiết kế! Chuẩn hóa thương hiệu từ '%s' sang '%s'",
-                                score_val,
-                                raw_brand,
-                                best.get("brand_name"),
-                            )
+                            else:
+                                # A rejected cross-brand candidate is not safe
+                                # enough to surface when no same-brand catalog
+                                # alternative exists.
+                                return None
 
                     logger.info(
                         "  ├── [RentzyGrounding:Reranked] Mẫu sản phẩm hàng đầu Rentzy: [%s] %s | Brand: %s | Điểm Rerank: %.2f",
@@ -595,23 +918,96 @@ class RentzyCatalogService:
                             user_message=user_message,
                             existing_candidates=candidates,
                             previous_best_score=score_val,
+                            is_partner_brand=is_partner_brand,
+                            raw_brand=raw_brand,
                         )
                         if fallback_res:
                             return fallback_res
 
                     if is_confident:
-                        return {
+                        grounded = {
                             "product_id": best.get("product_id"),
                             "name": best.get("name"),
                             "brand": best.get("brand_name"),
                             "brand_id": best.get("brand_id"),
+                            "category": best.get("category"),
                             "primary_image_url": best.get("primary_image_url"),
                             "detail_url": best.get("detail_url"),
                             "rental_price": best.get("rental_price"),
                             "sale_price": best.get("sale_price"),
+                            "original_price": best.get("original_price"),
+                            "available_sizes": best.get("available_sizes") or [],
+                            "description": best.get("description") or "",
                             "confidence_score": score_val,
+                            "rerank_reason": best.get("rerank_reason"),
+                            "is_exact_design_match": best.get("is_exact_design_match", False),
+                            "match_level": best.get("match_level"),
+                            "same_garment_structure": best.get("same_garment_structure"),
+                            "same_lookbook": best.get("same_lookbook", False),
+                            "major_mismatch": best.get("major_mismatch", False),
+                            "matched_features": best.get("matched_features") or [],
+                            "mismatched_features": best.get("mismatched_features") or [],
+                            "brand_override_allowed": best.get("brand_override_allowed"),
+                            "brand_override_reason": best.get("brand_override_reason"),
+                            "brand_override_evidence": best.get("brand_override_evidence") or [],
                             "matched_queries": candidates[best["product_id"]]["matches"],
                         }
+
+                        # The same official lookbook image is often reused for
+                        # every sellable component of an outfit. Once one SKU is
+                        # visually verified as exact, identical image bytes from
+                        # the same brand are deterministic evidence that sibling
+                        # SKUs belong to that exact outfit. Never propagate this
+                        # signal across brands.
+                        related_exact_products = []
+                        best_hash = best.get("candidate_image_hash")
+                        if is_exact_match and score_val >= 0.85 and best_hash:
+                            for sibling in reranked:
+                                if sibling.get("product_id") == best.get("product_id"):
+                                    continue
+                                if sibling.get("candidate_image_hash") != best_hash:
+                                    continue
+                                if not rentzy_brand_service.are_brands_compatible(
+                                    best.get("brand_name"), sibling.get("brand_name")
+                                ):
+                                    continue
+
+                                sibling_score = max(
+                                    score_val,
+                                    float(sibling.get("rerank_score") or 0.0),
+                                )
+                                sibling_id = sibling.get("product_id")
+                                related_exact_products.append({
+                                    "product_id": sibling_id,
+                                    "name": sibling.get("name"),
+                                    "brand": sibling.get("brand_name"),
+                                    "brand_id": sibling.get("brand_id"),
+                                    "category": sibling.get("category"),
+                                    "primary_image_url": sibling.get("primary_image_url"),
+                                    "detail_url": sibling.get("detail_url"),
+                                    "rental_price": sibling.get("rental_price"),
+                                    "sale_price": sibling.get("sale_price"),
+                                    "original_price": sibling.get("original_price"),
+                                    "available_sizes": sibling.get("available_sizes") or [],
+                                    "description": sibling.get("description") or "",
+                                    "confidence_score": sibling_score,
+                                    "rerank_reason": (
+                                        "Cùng ảnh lookbook chính thức và cùng thương hiệu với "
+                                        "sản phẩm đã được xác minh trong outfit."
+                                    ),
+                                    "is_exact_design_match": True,
+                                    "matched_queries": candidates.get(sibling_id, {}).get("matches", []),
+                                    "match_type": "exact",
+                                })
+
+                        if related_exact_products:
+                            grounded["related_exact_products"] = related_exact_products[:3]
+                            logger.info(
+                                "  ├── [RentzyGrounding:OutfitGroup] Xác minh %d SKU cùng ảnh lookbook, cùng thương hiệu trong một outfit",
+                                1 + len(grounded["related_exact_products"]),
+                            )
+
+                        return grounded
                     else:
                         logger.info("  ├── [RentzyGrounding:LowScore] Điểm rerank %.2f chưa đạt ngưỡng tin cậy >= %.2f", score_val, min_score)
                         return None
@@ -655,10 +1051,12 @@ class RentzyCatalogService:
         user_message: Optional[str] = None,
         existing_candidates: Optional[Dict[int, Any]] = None,
         previous_best_score: float = 0.0,
+        is_partner_brand: bool = False,
+        raw_brand: str = "",
     ) -> Optional[Dict[str, Any]]:
         """
         Phase 2 Fallback: Mở rộng tìm kiếm theo các đặc trưng thị giác cốt lõi (Visual Attributes)
-        trên toàn bộ kho Rentzy mà không bị ràng buộc bởi Brand Protection Guardrail.
+        trên toàn bộ kho Rentzy kèm Brand Protection Guardrail.
         Chỉ chấp nhận sản phẩm nếu Gemini Multimodal Reranker chấm điểm xuất sắc (>= 0.85).
         """
         color = str(analysis_data.get("main_color") or "").lower()
@@ -679,13 +1077,45 @@ class RentzyCatalogService:
             if len(m_words) >= 3 and m_words[0].lower() not in ["dress", "skirt", "corset", "dam", "vay"]:
                 v_queries.append(f"{m_words[0]} {m_words[1]} {m_words[2]}")
 
-        fashion_details = ["ngắn tà dài", "tà dài", "xẻ tà", "corset", "cúp ngực", "ren", "lụa", "cổ yếm", "đính hoa", "trễ vai", "hai dây", "xếp ly", "dạ hội"]
-        matched_details = [d for d in fashion_details if d in details_str or d in mat]
+        # 1. Ưu tiên cao nhất: Các phong cách & danh mục cốt lõi (Golf, Vest, Áo dài, Dạ hội, Peplum, Corset...)
+        cat = str(analysis_data.get("category") or "").strip()
+        theme_map = [
+            (["golf", "tennis"], ["chân váy golf", "áo golf", "golf"]),
+            (["vest", "blazer", "công sở"], ["áo vest", "chân váy vest", "vest", "blazer"]),
+            (["áo dài", "ao dai"], ["áo dài"]),
+            (["dạ hội", "gala"], ["đầm dạ hội"]),
+            (["dự tiệc", "party"], ["đầm dự tiệc"]),
+            (["corset"], ["đầm corset", "áo corset", "corset"]),
+            (["peplum"], ["áo peplum", "peplum"]),
+        ]
+        search_blob = f"{cat} {details_str} {' '.join(str(k) for k in keywords)}".lower()
+        for triggers, queries_to_add in theme_map:
+            if any(t in search_blob for t in triggers):
+                v_queries.extend(queries_to_add)
 
-        fashion_colors = ["kem", "trắng", "nâu", "đen", "đỏ", "xanh", "vàng", "hồng", "be", "tím", "cam"]
+        # 2. search_keywords từ Gemini Vision (tiếng Việt chuyên ngành)
+        for k in keywords:
+            if isinstance(k, str) and len(k.strip()) >= 2:
+                k_clean = k.strip()
+                v_queries.append(k_clean)
+
+        # 3. Phân loại + Màu sắc chủ đạo (VD: "chân váy trắng", "áo golf đen", "áo vest xám")
+        fashion_colors = ["kem", "trắng", "nâu", "đen", "đỏ", "xanh", "vàng", "hồng", "be", "tím", "cam", "xám"]
         matched_colors = [c for c in fashion_colors if c in color]
 
-        # 1. Chi tiết + Màu (VD: "corset kem", "xẻ tà kem", "cúp ngực kem")
+        if cat and not any(w in cat.lower() for w in ["trang phục", "đồ"]):
+            v_queries.append(cat)
+            if matched_colors:
+                v_queries.append(f"{cat} {matched_colors[0]}")
+
+        fashion_details = [
+            "ngắn tà dài", "tà dài", "xẻ tà", "corset", "cúp ngực", "ren", "lụa", "cổ yếm",
+            "đính hoa", "trễ vai", "hai dây", "xếp ly", "dạ hội", "golf", "áo golf", "chân váy golf",
+            "thể thao", "công sở", "vest", "blazer", "áo dài", "áo kiểu"
+        ]
+        matched_details = [d for d in fashion_details if d in details_str or d in mat]
+
+        # 4. Chi tiết + Màu (VD: "corset kem", "xẻ tà kem", "cúp ngực kem")
         for d in matched_details[:3]:
             for c in matched_colors[:2]:
                 v_queries.append(f"{d} {c}")
@@ -693,15 +1123,10 @@ class RentzyCatalogService:
             v_queries.append(f"đầm {d}")
             v_queries.append(d)
 
-        # 2. Chi tiết + Chi tiết (VD: "corset xẻ tà", "ren cúp ngực")
+        # 5. Chi tiết + Chi tiết (VD: "corset xẻ tà", "ren cúp ngực")
         if len(matched_details) >= 2:
             v_queries.append(f"{matched_details[0]} {matched_details[1]}")
             v_queries.append(f"đầm {matched_details[0]} {matched_details[1]}")
-
-        # 3. Các search_keywords từ Gemini Vision (tiếng Việt)
-        for k in keywords:
-            if isinstance(k, str) and len(k.split()) >= 2 and any(ord(ch) > 127 for ch in k):
-                v_queries.append(k)
 
         # Khử trùng lặp
         seen = set()
@@ -720,12 +1145,10 @@ class RentzyCatalogService:
         fb_candidates: Dict[int, Dict[str, Any]] = {}
         existing_pids = set(existing_candidates.keys()) if existing_candidates else set()
 
-        for q in deduped_v_queries[:8]:
-            items = self.search_products(q, page=1, page_size=8)
+        for q in deduped_v_queries[:16]:
+            items = self.search_products(q, page=1, page_size=10, max_pages=3)
             for it in items:
                 pid = it["product_id"]
-                if pid in existing_pids:
-                    continue
                 if pid not in fb_candidates:
                     fb_candidates[pid] = {
                         "item": it,
@@ -745,6 +1168,15 @@ class RentzyCatalogService:
             full_text = f"{it.get('name', '')} {it.get('description', '')}".lower()
             score = 15.0 * len(cand["matches"])
 
+            # Bonus cho ứng viên thuộc thương hiệu đối tác chính hãng Rentzy
+            if it.get("brand_name") and rentzy_brand_service.match_brand(it.get("brand_name")):
+                score += 20.0
+
+            # Bonus nếu khớp truy vấn từ ghép danh mục chuyên biệt (vd: 'chân váy golf', 'áo vest')
+            for m in cand["matches"]:
+                if len(m.split()) >= 2:
+                    score += 10.0
+
             for c in matched_colors:
                 if c in full_text:
                     score += 30.0
@@ -757,7 +1189,7 @@ class RentzyCatalogService:
             fb_list.append(it)
 
         fb_list = sorted(fb_list, key=lambda x: x.get("similarity_score", 0.0), reverse=True)
-        top_fb_candidates = fb_list[:5]
+        top_fb_candidates = fb_list[:12]
 
         # Rerank bằng Gemini Multimodal Reranker
         try:
@@ -780,9 +1212,46 @@ class RentzyCatalogService:
                     score_val,
                 )
 
-                # Chỉ chấp nhận nếu điểm Rerank >= 0.85 (chứng minh khớp thị giác hoàn toàn)
-                # và điểm phải vượt trội hơn điểm vòng 1
-                if score_val >= 0.85 and score_val > previous_best_score:
+                # Bảo vệ thương hiệu đối tác nếu không phải cùng 1 mẫu thiết kế 1:1
+                is_exact_match = bool(best.get("is_exact_design_match", False))
+                if is_partner_brand and not rentzy_brand_service.are_brands_compatible(raw_brand, best.get("brand_name")):
+                    override_decision = resolve_brand_override(
+                        brands_compatible=False,
+                        initial_source=analysis_data.get("brand_evidence_source"),
+                        initial_confidence=float(analysis_data.get("brand_confidence") or 0.0),
+                        visual_score=score_val,
+                        previous_brand_score=previous_best_score,
+                        is_exact_design_match=is_exact_match,
+                        match_level=best.get("match_level"),
+                        same_garment_structure=best.get("same_garment_structure"),
+                        major_mismatch=bool(best.get("major_mismatch", False)),
+                        independent_evidence=collect_brand_override_evidence(analysis_data, best),
+                    )
+                    best["brand_override_allowed"] = override_decision.allowed
+                    best["brand_override_reason"] = override_decision.reason
+                    best["brand_override_evidence"] = list(override_decision.evidence)
+                    if not override_decision.allowed:
+                        logger.warning(
+                            "  ├── [VisualFallback:BrandOverrideRejected] Giữ brand '%s'; bỏ quyền ghi đè của [%s] %s (Điểm: %.2f, Reason: %s, Evidence: %s)",
+                            raw_brand,
+                            best.get("product_id"),
+                            best.get("name"),
+                            score_val,
+                            override_decision.reason,
+                            list(override_decision.evidence),
+                        )
+                        return None
+                    else:
+                        logger.info(
+                            "  ├── [VisualFallback:BrandRecovered] Cho phép đổi '%s' sang '%s' (Điểm: %.2f, Evidence: %s)",
+                            raw_brand,
+                            best.get("brand_name"),
+                            score_val,
+                            list(override_decision.evidence),
+                        )
+
+                min_fb_score = 0.65 if (best.get("brand_name") and rentzy_brand_service.match_brand(best.get("brand_name"))) else 0.80
+                if score_val >= min_fb_score and score_val > previous_best_score:
                     logger.info(
                         "  ├── [VisualFallback:Accepted] Phase 2 Visual Search cứu lại thành công sản phẩm: [%s] %s | Brand: %s (%.2f > %.2f)",
                         best.get("product_id"),
@@ -801,6 +1270,17 @@ class RentzyCatalogService:
                         "rental_price": best.get("rental_price"),
                         "sale_price": best.get("sale_price"),
                         "confidence_score": score_val,
+                        "rerank_reason": best.get("rerank_reason"),
+                        "is_exact_design_match": is_exact_match,
+                        "match_level": best.get("match_level"),
+                        "same_garment_structure": best.get("same_garment_structure"),
+                        "same_lookbook": best.get("same_lookbook", False),
+                        "major_mismatch": best.get("major_mismatch", False),
+                        "matched_features": best.get("matched_features") or [],
+                        "mismatched_features": best.get("mismatched_features") or [],
+                        "brand_override_allowed": best.get("brand_override_allowed"),
+                        "brand_override_reason": best.get("brand_override_reason"),
+                        "brand_override_evidence": best.get("brand_override_evidence") or [],
                         "matched_queries": fb_candidates[best["product_id"]]["matches"],
                     }
         except Exception as e:

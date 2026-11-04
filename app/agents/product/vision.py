@@ -17,6 +17,7 @@ from app.services.llm import llm_service
 from app.services.embedder import validate_and_process_image
 from app.services.fashion_search import fashion_search_service
 from app.services.rentzy_catalog import rentzy_catalog_service
+from app.services.rentzy_brands import rentzy_brand_service
 from app.services.reverse_image import (
     reverse_search_service,
     is_invalid_brand_name,
@@ -40,6 +41,7 @@ class ProductVisionAnalyzer:
         self,
         image_bytes: bytes,
         user_message: Optional[str] = None,
+        image_url: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Phân tích hình ảnh do người dùng gửi:
@@ -54,11 +56,17 @@ class ProductVisionAnalyzer:
         clean_bytes, mime_type = validate_and_process_image(image_bytes)
 
         # 2. Tìm kiếm ảnh ngược qua Google Lens (SerpApi) nếu đã cấu hình API key
-        lens_data = reverse_search_service.search_by_image(clean_bytes)
+        lens_data = reverse_search_service.search_by_image(clean_bytes, image_url=image_url)
         raw_lens_brand = lens_data.get("brand") if lens_data else None
+        raw_lens_brand_hint = lens_data.get("brand_hint") if lens_data else None
         is_in_rentzy = lens_data.get("is_in_rentzy", False) if lens_data else False
         # Tiền kiểm định: đảm bảo lens_brand không phải là tên báo chí/sàn TMĐT
         lens_brand = raw_lens_brand if raw_lens_brand and not is_invalid_brand_name(raw_lens_brand) else None
+        lens_brand_hint = (
+            raw_lens_brand_hint
+            if raw_lens_brand_hint and not is_invalid_brand_name(raw_lens_brand_hint)
+            else None
+        )
         lens_model = lens_data.get("model_name") if lens_data else None
         lens_articles = lens_data.get("articles") if lens_data else []
 
@@ -121,6 +129,7 @@ class ProductVisionAnalyzer:
         is_fashion = bool(analysis_data.get("is_fashion_image", True))
 
         grounded_rentzy: Optional[Dict[str, Any]] = None
+        grounded_products: List[Dict[str, Any]] = []
 
         if is_fashion:
             # 5.0 Tiền xử lý kết hợp thực thể thực tế từ Google Lens vào analysis_data trước khi Grounding
@@ -133,14 +142,62 @@ class ProductVisionAnalyzer:
                     or len(lens_model.split()) > len(current_model.split())
                 ):
                     analysis_data["model_name"] = lens_model
+                    analysis_data["model_evidence_source"] = "google_lens_unverified"
+                    analysis_data["model_is_unverified"] = True
 
-            current_brand = analysis_data.get("brand_or_designer")
+            # 5.0.1 On-Garment Visual OCR: Nhận diện chữ/logo/tag thêu trực tiếp trên trang phục
+            # Nếu trên trang phục có chữ thêu hoặc logo rõ ràng (ví dụ: 'AW', 'AZUREWAY', 'SIXDO', 'D.CHIC'...),
+            # và chữ đó khớp với thương hiệu đối tác Rentzy, đây là CĂN CỨ XÁC THỰC CAO NHẤT!
+            detected_logo_text = analysis_data.get("detected_logo_or_text")
+            ocr_matched_brand = None
+            if detected_logo_text and isinstance(detected_logo_text, str):
+                ocr_matched_brand = rentzy_brand_service.match_brand(detected_logo_text)
+                if not ocr_matched_brand:
+                    # Tách các token từ để kiểm tra nếu model trả về dạng mô tả 'chữ thêu AW', 'logo TPW'
+                    for token in re.findall(r"\b[A-Za-z0-9\.\-]+\b", detected_logo_text):
+                        t_match = rentzy_brand_service.match_brand(token)
+                        if t_match:
+                            ocr_matched_brand = t_match
+                            break
+
+            # A brand guessed from garment appearance alone is only a hint. It
+            # must never become authoritative merely because its text happens
+            # to resemble a Rentzy partner name.
+            vision_brand_hint = analysis_data.get("brand_or_designer")
+            analysis_data["lens_rentzy_product_ids"] = (
+                lens_data.get("rentzy_product_ids", []) if lens_data else []
+            )
+
             if lens_brand and not is_invalid_brand_name(lens_brand):
-                if not current_brand or is_invalid_brand_name(current_brand) or any(g in current_brand.lower() for g in ["chưa", "may đo", "unknown"]):
-                    analysis_data["brand_or_designer"] = lens_brand
+                analysis_data["brand_or_designer"] = lens_brand
+                analysis_data["is_in_rentzy"] = is_in_rentzy
+                analysis_data["brand_evidence_source"] = "google_lens"
+                analysis_data["brand_confidence"] = float(lens_data.get("brand_confidence") or 0.0)
+            elif ocr_matched_brand:
+                logger.info(
+                    "  ├── [ProductVision:OnGarmentOCR] OCR gợi ý thương hiệu Rentzy: %s (ID: %s); chờ catalog xác minh",
+                    ocr_matched_brand["name"],
+                    ocr_matched_brand.get("id"),
+                )
+                analysis_data["brand_or_designer"] = ocr_matched_brand["name"]
+                analysis_data["is_in_rentzy"] = False
+                analysis_data["brand_evidence_source"] = "garment_ocr_hint"
+            elif lens_brand_hint:
+                # A weak/ambiguous Lens candidate may improve catalog recall,
+                # but it must never be shown unless Rentzy grounding verifies it.
+                analysis_data["brand_or_designer"] = lens_brand_hint
+                analysis_data["is_in_rentzy"] = False
+                analysis_data["brand_evidence_source"] = "google_lens_unverified_hint"
+            else:
+                analysis_data["brand_or_designer"] = "Thiết kế may đo / Brand chưa công bố"
+                analysis_data["is_in_rentzy"] = False
+                analysis_data["brand_evidence_source"] = "unverified"
+                if vision_brand_hint:
+                    analysis_data["vision_brand_hint"] = vision_brand_hint
 
-            # Gắn cờ is_in_rentzy sơ bộ từ Google Lens
-            analysis_data["is_in_rentzy"] = is_in_rentzy
+            identity_brand = analysis_data.get("brand_or_designer")
+            identity_is_in_rentzy = bool(analysis_data.get("is_in_rentzy"))
+            identity_evidence_source = analysis_data.get("brand_evidence_source")
 
             # 5.1 Ưu tiên cao nhất: Đối chiếu trực tiếp với kho sản phẩm thực tế của Rentzy
             grounded_rentzy = rentzy_catalog_service.ground_product(
@@ -149,33 +206,104 @@ class ProductVisionAnalyzer:
                 user_message=user_message,
             )
 
+            # Strict Partner Brand Shield: Bảo vệ thương hiệu đối tác Rentzy không bị ghi đè chéo
             if grounded_rentzy:
-                logger.info(
-                    "  ├── [ProductVision:Grounding] Đã đối chiếu chính xác sản phẩm Rentzy: [%s] %s | Brand: %s (Confidence: %s)",
-                    grounded_rentzy.get("product_id"),
-                    grounded_rentzy.get("name"),
-                    grounded_rentzy.get("brand"),
-                    grounded_rentzy.get("confidence_score"),
-                )
-                analysis_data["brand_or_designer"] = grounded_rentzy["brand"]
-                analysis_data["model_name"] = grounded_rentzy["name"]
-                analysis_data["is_in_rentzy"] = True
+                target_brand = analysis_data.get("brand_or_designer")
+                is_target_partner = bool(analysis_data.get("is_in_rentzy"))
+                grounded_brand = grounded_rentzy.get("brand")
+                c_score = float(grounded_rentzy.get("confidence_score") or 0.0)
+                is_exact_match = bool(grounded_rentzy.get("is_exact_design_match", False))
+                if is_target_partner and not rentzy_brand_service.are_brands_compatible(target_brand, grounded_brand):
+                    override_allowed = bool(grounded_rentzy.get("brand_override_allowed", False))
+                    if not override_allowed:
+                        logger.warning(
+                            "  ├── [ProductVision:BrandOverrideRejected] Giữ thương hiệu '%s'; [%s] %s (%s) chỉ được xem là mẫu tương tự (Score: %.2f, Reason: %s)",
+                            target_brand,
+                            grounded_rentzy.get("product_id"),
+                            grounded_rentzy.get("name"),
+                            grounded_brand,
+                            c_score,
+                            grounded_rentzy.get("brand_override_reason") or "missing_override_evidence",
+                        )
+                        grounded_rentzy["is_exact_design_match"] = False
+                        grounded_rentzy["match_level"] = "similar"
+                    else:
+                        logger.info(
+                            "  ├── [ProductVision:BrandCorrection] Resolver cho phép [%s] %s đổi brand '%s' sang '%s' (Score: %.2f, Evidence: %s)",
+                            grounded_rentzy.get("product_id"),
+                            grounded_rentzy.get("name"),
+                            target_brand,
+                            grounded_brand,
+                            c_score,
+                            grounded_rentzy.get("brand_override_evidence") or [],
+                        )
+
+            if grounded_rentzy:
+                is_exact_grounding = bool(grounded_rentzy.get("is_exact_design_match"))
+                if is_exact_grounding:
+                    logger.info(
+                        "  ├── [ProductVision:GroundingExact] Đã xác minh đúng mẫu Rentzy: [%s] %s | Brand: %s (Confidence: %s)",
+                        grounded_rentzy.get("product_id"),
+                        grounded_rentzy.get("name"),
+                        grounded_rentzy.get("brand"),
+                        grounded_rentzy.get("confidence_score"),
+                    )
+                    analysis_data["brand_or_designer"] = grounded_rentzy["brand"]
+                    analysis_data["model_name"] = grounded_rentzy["name"]
+                    analysis_data["model_evidence_source"] = "rentzy_catalog_exact"
+                    analysis_data["model_is_unverified"] = False
+                    analysis_data["is_in_rentzy"] = True
+                    analysis_data["brand_is_unverified"] = False
+                    grounded_rentzy["match_type"] = "exact"
+                    related_exact = grounded_rentzy.get("related_exact_products") or []
+                    for related in related_exact:
+                        related["match_type"] = "exact"
+                    grounded_products = [grounded_rentzy, *related_exact]
+                    analysis_data["matched_outfit_components"] = [
+                        product.get("name")
+                        for product in grounded_products
+                        if product.get("name")
+                    ]
+                else:
+                    compatible_brand = rentzy_brand_service.are_brands_compatible(
+                        identity_brand,
+                        grounded_rentzy.get("brand"),
+                    )
+                    grounded_rentzy["match_type"] = (
+                        "same_brand_similar" if compatible_brand else "cross_brand_similar"
+                    )
+                    logger.info(
+                        "  ├── [ProductVision:GroundingSimilar] Chỉ gợi ý mẫu tương tự [%s] %s | Brand: %s; giữ nguyên nhận diện ảnh '%s'",
+                        grounded_rentzy.get("product_id"),
+                        grounded_rentzy.get("name"),
+                        grounded_rentzy.get("brand"),
+                        identity_brand,
+                    )
+                    analysis_data["brand_or_designer"] = identity_brand
+                    analysis_data["is_in_rentzy"] = identity_is_in_rentzy
+                    analysis_data["brand_evidence_source"] = identity_evidence_source
+                    if lens_brand_hint and not lens_brand:
+                        analysis_data["brand_or_designer"] = lens_brand_hint
+                        analysis_data["brand_is_unverified"] = True
+                    grounded_products = [grounded_rentzy]
                 analysis_data["rentzy_product"] = grounded_rentzy
+                analysis_data["rentzy_products"] = grounded_products
                 if grounded_rentzy.get("rental_price"):
-                    analysis_data["estimated_price"] = f"{grounded_rentzy['rental_price']:,}đ (Giá thuê Rentzy)"
+                    price_label = "Giá thuê đúng mẫu" if is_exact_grounding else "Giá thuê mẫu tương tự"
+                    analysis_data["estimated_price"] = f"{grounded_rentzy['rental_price']:,}đ ({price_label})"
             else:
                 # 5.2 Fallback: Sử dụng dữ liệu đối chiếu từ Google Lens nếu không có trên kho Rentzy
-                if is_invalid_brand_name(analysis_data.get("brand_or_designer")):
-                    analysis_data["brand_or_designer"] = lens_brand or "Thiết kế may đo / Brand chưa công bố"
-
-                if lens_brand and (not analysis_data.get("brand_or_designer") or "chưa" in analysis_data.get("brand_or_designer", "").lower() or "may đo" in analysis_data.get("brand_or_designer", "").lower()):
-                    analysis_data["brand_or_designer"] = lens_brand
+                analysis_data["brand_or_designer"] = lens_brand or lens_brand_hint or "Thiết kế may đo / Brand chưa công bố"
+                analysis_data["is_in_rentzy"] = bool(lens_brand and is_in_rentzy)
+                analysis_data["brand_is_unverified"] = bool(not lens_brand and lens_brand_hint)
 
                 # Hậu kiểm tên mẫu thiết kế: chống giật tít, rác tiếp thị hoặc tên chung chung
                 c_model = analysis_data.get("model_name")
                 if is_invalid_model_name(c_model):
                     if lens_model and not is_invalid_model_name(lens_model):
                         analysis_data["model_name"] = lens_model
+                        analysis_data["model_evidence_source"] = "google_lens_unverified"
+                        analysis_data["model_is_unverified"] = True
                     else:
                         cat = analysis_data.get("category") or "Trang phục"
                         color = analysis_data.get("main_color") or ""
@@ -186,16 +314,20 @@ class ProductVisionAnalyzer:
                     or "chưa" in c_model.lower()
                 ):
                     analysis_data["model_name"] = lens_model
+                    analysis_data["model_evidence_source"] = "google_lens_unverified"
+                    analysis_data["model_is_unverified"] = True
 
         # 6. Tra cứu bài viết, tin tức thời trang liên quan (kèm liên kết sản phẩm chính thức Rentzy)
         articles = []
         if is_fashion:
-            if grounded_rentzy and grounded_rentzy.get("detail_url"):
-                price_txt = f"{grounded_rentzy['rental_price']:,}đ" if grounded_rentzy.get("rental_price") else "Liên hệ"
+            for grounded_product in grounded_products:
+                if not grounded_product.get("detail_url"):
+                    continue
+                price_txt = f"{grounded_product['rental_price']:,}đ" if grounded_product.get("rental_price") else "Liên hệ"
                 articles.append({
-                    "title": f"Mẫu {grounded_rentzy['name']} tại Tủ đồ Rentzy",
-                    "url": grounded_rentzy["detail_url"],
-                    "snippet": f"Thương hiệu: {grounded_rentzy['brand']} | Giá thuê chính hãng: {price_txt}",
+                    "title": f"Mẫu {grounded_product['name']} tại Tủ đồ Rentzy",
+                    "url": grounded_product["detail_url"],
+                    "snippet": f"Thương hiệu: {grounded_product['brand']} | Giá thuê chính hãng: {price_txt}",
                 })
 
             if lens_articles:
@@ -224,6 +356,22 @@ class ProductVisionAnalyzer:
             "is_fashion_image": is_fashion,
             "analysis": analysis_data,
             "articles": articles,
+            "rentzy_product": grounded_rentzy,
+            "rentzy_products": grounded_products,
+            "brand_confidence": (
+                float(grounded_rentzy.get("confidence_score") or 0.0)
+                if grounded_rentzy
+                else float(lens_data.get("brand_confidence") or 0.0)
+                if lens_data
+                else 0.0
+            ),
+            "brand_decision_reason": (
+                "verified_by_rentzy_catalog"
+                if grounded_rentzy
+                else lens_data.get("brand_decision_reason")
+                if lens_data
+                else "no_brand_evidence"
+            ),
             "reply_message": reply_message,
             "suggested_options": None,
         }
@@ -290,20 +438,37 @@ class ProductVisionAnalyzer:
         model_name = analysis.get("model_name") or "Trang phục dạ hội / dự tiệc"
 
         brand_line = f"• **Thương hiệu:** {brand}"
-        if analysis.get("is_in_rentzy"):
+        if analysis.get("brand_is_unverified"):
+            brand_line += " (Gợi ý từ Google Lens, chưa xác minh)"
+        elif analysis.get("is_in_rentzy"):
             brand_line += " (Đối tác chính hãng Rentzy)"
         elif brand and "chưa" not in brand.lower() and "may đo" not in brand.lower():
             brand_line += " (Mẫu ngoài hệ sinh thái Rentzy)"
 
+        if analysis.get("model_is_unverified"):
+            model_line = f"• **Tên mẫu gợi ý từ Google Lens:** {model_name} (chưa xác minh với catalog Rentzy)"
+        else:
+            model_line = f"• **Mẫu thiết kế / BST:** {model_name}"
+
         lines = [
             "Dạ Rentzy đã nhận diện trang phục trong ảnh của Nàng:\n",
             brand_line,
-            f"• **Mẫu thiết kế / BST:** {model_name}",
+            model_line,
         ]
 
         rentzy_prod = analysis.get("rentzy_product")
+        rentzy_products = analysis.get("rentzy_products") or ([rentzy_prod] if rentzy_prod else [])
         if rentzy_prod and rentzy_prod.get("rental_price"):
-            lines.append(f"• **Tủ đồ Rentzy:** Có sẵn mẫu này (Giá thuê từ {rentzy_prod['rental_price']:,}đ)")
+            if rentzy_prod.get("is_exact_design_match"):
+                if len(rentzy_products) > 1:
+                    lines.append(
+                        f"• **Tủ đồ Rentzy:** Có sẵn {len(rentzy_products)} sản phẩm thuộc đúng outfit trong ảnh "
+                        f"(Giá thuê từng món từ {min(int(p.get('rental_price') or 0) for p in rentzy_products if p.get('rental_price')):,}đ)"
+                    )
+                else:
+                    lines.append(f"• **Tủ đồ Rentzy:** Có sẵn đúng mẫu này (Giá thuê từ {rentzy_prod['rental_price']:,}đ)")
+            else:
+                lines.append(f"• **Tủ đồ Rentzy:** Có mẫu tương tự về phong cách (Giá thuê từ {rentzy_prod['rental_price']:,}đ)")
         else:
             lines.append("• **Tủ đồ Rentzy:** Mẫu thiết kế này hiện tạm chưa có sẵn trong tủ đồ Rentzy ạ.")
 

@@ -140,6 +140,9 @@ FASHION_VISION_SYSTEM_INSTRUCTION = (
     "Bạn là Giám đốc Thời trang và Chuyên gia Stylist cao cấp của Rentzy Việt Nam — thương hiệu dịch vụ cho thuê trang phục dự tiệc, dạ hội, sự kiện và áo dài thiết kế.\n"
     "Nhiệm vụ của bạn là quan sát và phân tích sâu sắc bức ảnh do khách hàng tải lên để giám định chi tiết kiểu dáng, màu sắc, chất liệu và phong cách trang phục.\n\n"
     "QUY TẮC BẮT BUỘC VỀ THƯƠNG HIỆU & ĐỊNH VỊ THỜI TRANG VIỆT NAM (VIETNAM FASHION ENTITY GROUNDING):\n"
+    "- NGUYÊN TẮC NHẬN DIỆN KÝ TỰ & LOGO TRỰC TIẾP TRÊN TRANG PHỤC (ON-GARMENT TYPOGRAPHY & LOGO OCR):\n"
+    "  + Hãy quan sát tỉ mỉ các ký tự thêu, monogram, chữ in, logo hoặc nhãn tag xuất hiện trực tiếp trên trang phục (như chữ thêu trên mũ nón, ngực áo, cổ áo, tay áo, cạp/gấu váy... ví dụ: 'AW', 'AZUREWAY', 'SIXDO', 'D.CHIC', 'NEM'...). \n"
+    "  + Nếu trên trang phục có logo/chữ thương hiệu rõ ràng, đây là CĂN CỨ XÁC THỰC CAO NHẤT. Hãy ưu tiên xác định thương hiệu dựa trên chữ/logo thực tế trên trang phục, tránh bị nhầm lẫn bởi các mẫu mã có phom dáng tương tự từ các hãng khác.\n"
     "- Rentzy phục vụ tủ đồ thời trang thiết kế tại Việt Nam. Khi nhận diện thương hiệu, hãy ƯU TIÊN TUYỆT ĐỐI các thương hiệu thời trang thiết kế, nhà mốt cao cấp trong nước (như AEVA Atelier, La Vierge, L'SEOUL, SIXDO, D.CHIC, NEM, Fancì Club...) xuất hiện trong các bài đăng Lookbook mạng xã hội (Instagram, Facebook) hoặc website Việt Nam (.vn), trước khi xét đến các website quốc tế (.com, .us).\n"
     "- Phân biệt rạch ròi giữa 'Nhà thiết kế / Thương hiệu thời trang độc quyền' (Fashion Brand/Designer) và 'Sàn thương mại điện tử / Nền tảng phân phối bán lẻ / Website mua sắm' (Retailer/Marketplace/Store, ví dụ: MEAN BLVD, Farfetch, Revolve, Shopee, Lazada, Tiki, W Concept, Zalora, Net-a-Porter...).\n"
     "- Tuyệt đối KHÔNG ghi tên sàn phân phối / website bán lẻ (như MEAN BLVD, Shopee, Farfetch, Revolve...) hay tên các cơ quan báo chí/truyền thông (Báo Thanh Niên, VnExpress, Tuổi Trẻ, Kênh 14...) làm tên thương hiệu.\n"
@@ -174,6 +177,7 @@ def build_fashion_vision_prompt(user_message: str = "") -> str:
         '  "is_fashion_image": true,\n'
         '  "non_fashion_description": null,\n'
         '  "brand_or_designer": "Tên thương hiệu / Nhà thiết kế",\n'
+        '  "detected_logo_or_text": "Ký tự, chữ viết tắt, monogram, logo hoặc nhãn tag nhìn thấy trên trang phục, nón/mũ, ngực áo hoặc gấu váy (ví dụ: AW, TPW, FL, HZ, SIXDO, D.CHIC, CINDY C... hoặc null nếu hoàn toàn không có chữ/logo)",\n'
         '  "model_name": "Tên mẫu thiết kế / BST",\n'
         '  "category": "Tên phân loại",\n'
         '  "main_color": "Tên màu sắc",\n'

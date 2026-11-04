@@ -383,6 +383,7 @@ def generate_product_response_node(state: ProductAgentState) -> Dict[str, Any]:
             len(clean_bytes) // 1024,
         )
 
+        products: List[Dict[str, Any]] = []
         try:
             vision_result = product_vision_analyzer.analyze_image(
                 image_bytes=clean_bytes,
@@ -390,6 +391,43 @@ def generate_product_response_node(state: ProductAgentState) -> Dict[str, Any]:
             )
             reply = vision_result.get("reply_message") or PRODUCT_FALLBACK_REPLY
             analysis = vision_result.get("analysis", {})
+            rentzy_product = vision_result.get("rentzy_product") or analysis.get("rentzy_product")
+            rentzy_products = (
+                vision_result.get("rentzy_products")
+                or analysis.get("rentzy_products")
+                or ([rentzy_product] if rentzy_product else [])
+            )
+            seen_product_ids = set()
+            for rentzy_product in rentzy_products[:4]:
+                if not rentzy_product or not rentzy_product.get("product_id"):
+                    continue
+                product_id = str(rentzy_product.get("product_id"))
+                if product_id in seen_product_ids:
+                    continue
+                seen_product_ids.add(product_id)
+                raw_score = float(rentzy_product.get("confidence_score") or 0.0)
+                normalized_score = raw_score / 100.0 if raw_score > 1.0 else raw_score
+                normalized_score = max(0.0, min(1.0, normalized_score))
+                products.append({
+                    "product_id": product_id,
+                    "name": rentzy_product.get("name") or analysis.get("model_name") or "Sản phẩm Rentzy",
+                    "brand_name": rentzy_product.get("brand"),
+                    "category": rentzy_product.get("category") or analysis.get("category") or "Trang phục",
+                    "color": analysis.get("main_color"),
+                    "rental_price": int(rentzy_product.get("rental_price") or 0),
+                    "brand_price": rentzy_product.get("original_price") or rentzy_product.get("sale_price"),
+                    "available_sizes": rentzy_product.get("available_sizes") or [],
+                    "primary_image_url": rentzy_product.get("primary_image_url"),
+                    "product_detail_url": rentzy_product.get("detail_url"),
+                    "status": "active",
+                    "description": rentzy_product.get("description") or "",
+                    "similarity_score": normalized_score,
+                    "rerank_reason": rentzy_product.get("rerank_reason"),
+                    "match_type": (
+                        rentzy_product.get("match_type")
+                        or ("exact" if rentzy_product.get("is_exact_design_match") else "same_brand_similar")
+                    ),
+                })
             focused_prod = {
                 "name": analysis.get("model_name") or "Trang phục dạ hội",
                 "brand": analysis.get("brand_or_designer") or "Thiết kế may đo",
@@ -407,7 +445,7 @@ def generate_product_response_node(state: ProductAgentState) -> Dict[str, Any]:
         return {
             "reply_message": reply,
             "sources": [],
-            "products": [],
+            "products": products,
             "suggest_sales": False,
             "suggested_options": None,
             "need_clarification": False,

@@ -93,29 +93,17 @@ async def visual_product_search(
             constraints["category"] or "Tất cả",
         )
 
-        # 4. Lưu file ảnh vào static/uploads/chat để duy trì lịch sử hội thoại
+        # 4. Xử lý ảnh trực tiếp trong bộ nhớ (Zero-Disk Storage)
+        # Không lưu file ảnh vào ổ đĩa máy chủ nhằm tối ưu deploy trên Cloud/Container (Render/Vercel)
+        logger.info("  ├── [VisualSearch:Memory] Đã nạp ảnh thành công (%d KB) -> Xử lý trực tiếp trong RAM (Zero-Disk)", len(clean_bytes) // 1024)
         image_url: Optional[str] = None
-        try:
-            ext = ".jpg"
-            if detected_mime == "image/png":
-                ext = ".png"
-            elif detected_mime == "image/webp":
-                ext = ".webp"
 
-            safe_sess = re.sub(r"[^a-zA-Z0-9_-]", "", session_id)[:32] or "sess"
-            filename = f"{safe_sess}_{int(time.time())}_{uuid.uuid4().hex[:8]}{ext}"
-            chat_uploads_dir = Path(__file__).resolve().parents[3] / "static" / "uploads" / "chat"
-            chat_uploads_dir.mkdir(parents=True, exist_ok=True)
-            img_dest = chat_uploads_dir / filename
-            img_dest.write_bytes(clean_bytes)
-            image_url = f"/static/uploads/chat/{filename}"
-            logger.info("  ├── [VisualSearch:Saved] Đã lưu ảnh vào: %s", image_url)
-        except Exception as save_err:
-            logger.warning("[VisualSearch:SaveError] Không thể lưu file ảnh tĩnh: %s", save_err)
-
-        # 5. Ghi tin nhắn user vào Session Store kèm image_url
-        user_text = message or "[Đã gửi một hình ảnh trang phục]"
-        session_service.add_message(session_id, role="user", content=user_text, image_url=image_url)
+        # 5. Ghi tin nhắn user vào Session Store
+        if message and message.strip():
+            user_text = f"[Người dùng đã gửi 1 ảnh] {message.strip()}"
+        else:
+            user_text = "Người dùng đã gửi 1 ảnh"
+        session_service.add_message(session_id, role="user", content=user_text, image_url=None)
 
         # 6. Chuyển giao toàn quyền xử lý ảnh cho CatalogAgent trong LangGraph
         agent_input = {
@@ -128,6 +116,8 @@ async def visual_product_search(
 
         reply_message = agent_output.get("reply_message") or "Rentzy đã nhận được bức ảnh từ Nàng!"
         suggested_options = agent_output.get("suggested_options")
+        max_results = max(1, min(int(limit or 4), 8))
+        products = (agent_output.get("products") or [])[:max_results]
 
         # 7. Ghi tin nhắn assistant vào Session Store
         session_service.add_message(
@@ -153,8 +143,8 @@ async def visual_product_search(
             intent="product_search",
             intent_title="Tư vấn Trang phục bằng Hình ảnh",
             reply_message=reply_message,
-            total_found=0,
-            products=[],
+            total_found=len(products),
+            products=products,
             suggested_options=suggested_options,
             image_url=image_url,
             handled_by="catalog_agent",
