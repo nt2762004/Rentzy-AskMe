@@ -39,6 +39,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from app.core.config import settings
+from app.core.runtime_memory import log_process_memory
 from app.api.v1.health import router as health_router
 from app.api.v1.knowledge import router as knowledge_router
 from app.api.v1.chat import router as chat_router
@@ -54,17 +55,25 @@ from app.db.qdrant import init_qdrant_collection
 async def lifespan(app: FastAPI):
     # Khởi tạo Postgres & Qdrant Cloud dạng background task để Server mở Port lập tức (tránh Render Deploy Timeout)
     async def _init_services():
+        logger.info("[Startup:Begin] Initializing managed services")
+        log_process_memory(logger, "startup_begin")
         try:
             init_postgres_db()
+            log_process_memory(logger, "postgres_ready")
         except Exception as e:
             logger.warning(f"[Lifespan Warning] Khởi tạo DB: {e}")
         try:
             init_qdrant_collection()
+            log_process_memory(logger, "qdrant_ready")
         except Exception as e:
             logger.warning(f"[Lifespan Warning] Khởi tạo Qdrant: {e}")
         try:
             from app.services.catalog_fingerprint import catalog_fingerprint_service
-            catalog_fingerprint_service.warm_cache()
+            if settings.ENABLE_CATALOG_FINGERPRINT:
+                await asyncio.to_thread(catalog_fingerprint_service.warm_cache)
+            else:
+                logger.info("[CatalogFingerprint:Skipped] ENABLE_CATALOG_FINGERPRINT=false")
+            log_process_memory(logger, "fingerprint_cache_ready")
             if settings.CATALOG_SYNC_ON_STARTUP:
                 from app.services.catalog_sync import catalog_sync_service
                 await asyncio.to_thread(catalog_sync_service.sync_catalog)
@@ -73,6 +82,7 @@ async def lifespan(app: FastAPI):
         try:
             from app.services.catalog_visual_retrieval import catalog_visual_retrieval_service
             await asyncio.to_thread(catalog_visual_retrieval_service.reload_from_cache)
+            log_process_memory(logger, "catalog_matrix_ready")
             if settings.CATALOG_RETRIEVAL_SYNC_ON_STARTUP:
                 await asyncio.to_thread(catalog_visual_retrieval_service.sync)
         except Exception as e:
@@ -83,6 +93,9 @@ async def lifespan(app: FastAPI):
                 await asyncio.to_thread(rentzy_brand_service.sync_new_brands)
         except Exception as e:
             logger.warning(f"[Lifespan Warning] Đồng bộ thương hiệu: {e}")
+
+        log_process_memory(logger, "startup_complete")
+        logger.info("[Startup:Complete] Managed services initialized")
 
     asyncio.create_task(_init_services())
     yield

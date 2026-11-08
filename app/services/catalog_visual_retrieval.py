@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import logging
 import threading
 import time
@@ -11,8 +12,10 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import httpx
 import numpy as np
+from sqlalchemy import case, func
 
 from app.core.config import settings
+from app.core.runtime_memory import process_rss_mb
 from app.db.postgres import SessionLocal
 from app.models.product_visual_fingerprint import ProductVisualFingerprint
 from app.services.visual_embedding_store import (
@@ -23,6 +26,11 @@ from app.services.visual_embedding_store import (
 
 
 logger = logging.getLogger(__name__)
+
+
+def _rss_label() -> str:
+    rss_mb = process_rss_mb()
+    return f"{rss_mb:.1f}MiB" if rss_mb is not None else "unavailable"
 
 
 @dataclass(frozen=True)
@@ -108,59 +116,108 @@ class CatalogVisualRetrievalService:
     ) -> Tuple[List[Dict[str, Any]], int]:
         session = SessionLocal()
         try:
-            rows = (
-                session.query(ProductVisualFingerprint)
+            total_products = int(
+                session.query(func.count(func.distinct(ProductVisualFingerprint.product_id)))
                 .filter(ProductVisualFingerprint.is_active.is_(True))
-                .all()
+                .scalar()
+                or 0
             )
-            by_product: Dict[str, List[ProductVisualFingerprint]] = {}
-            for row in rows:
-                by_product.setdefault(str(row.product_id), []).append(row)
+            row_rank = func.row_number().over(
+                partition_by=ProductVisualFingerprint.product_id,
+                order_by=(
+                    case((ProductVisualFingerprint.image_role == "primary", 0), else_=1),
+                    ProductVisualFingerprint.image_url,
+                ),
+            ).label("row_rank")
+            ranked_rows = (
+                session.query(
+                    ProductVisualFingerprint.product_id,
+                    ProductVisualFingerprint.product_name,
+                    ProductVisualFingerprint.brand_id,
+                    ProductVisualFingerprint.brand_name,
+                    ProductVisualFingerprint.category,
+                    ProductVisualFingerprint.image_url,
+                    ProductVisualFingerprint.primary_image_url,
+                    ProductVisualFingerprint.detail_url,
+                    ProductVisualFingerprint.description,
+                    ProductVisualFingerprint.rental_price,
+                    ProductVisualFingerprint.sale_price,
+                    ProductVisualFingerprint.content_sha256,
+                    ProductVisualFingerprint.image_role,
+                    row_rank,
+                )
+                .filter(ProductVisualFingerprint.is_active.is_(True))
+                .subquery()
+            )
+            per_product = max(1, int(settings.CATALOG_RETRIEVAL_IMAGES_PER_PRODUCT))
+            query = (
+                session.query(*ranked_rows.c)
+                .filter(ranked_rows.c.row_rank <= per_product)
+                .order_by(ranked_rows.c.product_id, ranked_rows.c.row_rank)
+            )
+            if max_products is not None:
+                query = query.limit(max(1, int(max_products)) * per_product)
+            selected = [CatalogVisualRetrievalService._row_payload(row) for row in query]
         finally:
             session.close()
-
-        product_ids = sorted(by_product)
-        total_products = len(product_ids)
-        if max_products is not None:
-            product_ids = product_ids[: max(1, int(max_products))]
-
-        selected: List[Dict[str, Any]] = []
-        per_product = max(1, int(settings.CATALOG_RETRIEVAL_IMAGES_PER_PRODUCT))
-        for product_id in product_ids:
-            product_rows = sorted(
-                by_product[product_id],
-                key=lambda row: (
-                    0 if row.image_role == "primary" else 1,
-                    row.image_url,
-                ),
-            )
-            selected.extend(
-                CatalogVisualRetrievalService._row_payload(row)
-                for row in product_rows[:per_product]
-            )
         return selected, total_products
 
     def reload_from_cache(self, *, max_products: Optional[int] = None) -> Dict[str, Any]:
+        started = time.perf_counter()
+        logger.info("[CatalogRetrieval:MatrixStart] rss=%s", _rss_label())
         rows, total_products = self._representative_rows(max_products=max_products)
-        provider = self._provider()
-        cached = provider.load_many([row["content_sha256"] for row in rows])
-        vectors: List[np.ndarray] = []
-        metadata: List[Dict[str, Any]] = []
-        for row in rows:
-            vector = cached.get(row["content_sha256"])
-            if vector is None:
-                continue
-            vectors.append(vector)
-            metadata.append(row)
-
-        matrix = (
-            np.stack(vectors).astype(np.float32, copy=False)
-            if vectors
-            else None
+        logger.info(
+            "[CatalogRetrieval:Representatives] images=%d products=%d rss=%s",
+            len(rows),
+            len({row["product_id"] for row in rows}),
+            _rss_label(),
         )
+        provider = self._provider()
+        indexes_by_hash: Dict[str, List[int]] = {}
+        for index, row in enumerate(rows):
+            indexes_by_hash.setdefault(row["content_sha256"], []).append(index)
+
+        matrix_buffer = np.empty(
+            (len(rows), int(settings.CATALOG_RETRIEVAL_DIMENSION)),
+            dtype=np.float32,
+        )
+        valid = np.zeros(len(rows), dtype=np.bool_)
+        log_interval = max(1, int(settings.CATALOG_RETRIEVAL_CACHE_LOAD_LOG_INTERVAL))
+        loaded_vectors = 0
+        next_log_at = log_interval
+        for content_sha, vector in provider.iter_many(tuple(indexes_by_hash)):
+            target_indexes = indexes_by_hash.get(content_sha, ())
+            for index in target_indexes:
+                matrix_buffer[index] = vector
+                valid[index] = True
+            loaded_vectors += len(target_indexes)
+            if loaded_vectors >= next_log_at:
+                logger.info(
+                    "[CatalogRetrieval:MatrixProgress] vectors=%d/%d rss=%s",
+                    loaded_vectors,
+                    len(rows),
+                    _rss_label(),
+                )
+                while next_log_at <= loaded_vectors:
+                    next_log_at += log_interval
+
+        valid_indexes = np.flatnonzero(valid)
+        if not len(valid_indexes):
+            matrix = None
+            metadata: Tuple[Dict[str, Any], ...] = ()
+        elif len(valid_indexes) == len(rows):
+            matrix = matrix_buffer
+            metadata = tuple(rows)
+        else:
+            matrix = np.ascontiguousarray(matrix_buffer[valid_indexes])
+            metadata = tuple(rows[index] for index in valid_indexes.tolist())
+
         with self._matrix_lock:
             self._matrix = matrix
-            self._metadata = tuple(metadata)
+            self._metadata = metadata
+
+        del matrix_buffer, valid, valid_indexes, indexes_by_hash
+        gc.collect()
 
         selected_products = len({row["product_id"] for row in rows})
         matrix_products = len({row["product_id"] for row in metadata})
@@ -183,12 +240,15 @@ class CatalogVisualRetrievalService:
             ready=ready,
         )
         logger.info(
-            "[CatalogRetrieval:Matrix] vectors=%d products=%d/%d coverage=%.1f%% ready=%s",
+            "[CatalogRetrieval:Matrix] vectors=%d products=%d/%d coverage=%.1f%% "
+            "ready=%s elapsed=%.2fs rss=%s",
             len(metadata),
             matrix_products,
             total_products,
             coverage * 100.0,
             ready,
+            time.perf_counter() - started,
+            _rss_label(),
         )
         return self.status()
 

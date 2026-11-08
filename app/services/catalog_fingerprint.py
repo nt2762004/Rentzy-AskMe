@@ -6,11 +6,13 @@ from dataclasses import dataclass
 import hashlib
 import json
 import logging
+import time
 from collections import OrderedDict
 from threading import RLock
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from app.core.config import settings
+from app.core.runtime_memory import process_rss_mb
 from app.db.postgres import SessionLocal
 from app.models.product_visual_fingerprint import ProductVisualFingerprint
 from app.services.visual_fingerprint import (
@@ -21,6 +23,11 @@ from app.services.visual_fingerprint import (
 
 
 logger = logging.getLogger(__name__)
+
+
+def _rss_label() -> str:
+    rss_mb = process_rss_mb()
+    return f"{rss_mb:.1f}MiB" if rss_mb is not None else "unavailable"
 
 
 def _decode_hashes(raw: str) -> Tuple[int, ...]:
@@ -51,17 +58,13 @@ def encode_hashes(values: Sequence[int]) -> str:
     )
 
 
-@dataclass(frozen=True)
-class CatalogFingerprintEntry:
+@dataclass(frozen=True, slots=True)
+class CatalogProductMetadata:
     product_id: str
     product_name: str
     brand_id: Optional[str]
     brand_name: Optional[str]
     category: Optional[str]
-    image_url: str
-    image_role: str
-    content_sha256: str
-    perceptual_hashes: Tuple[int, ...]
     detail_url: Optional[str]
     primary_image_url: Optional[str]
     image_urls: Tuple[str, ...]
@@ -69,7 +72,7 @@ class CatalogFingerprintEntry:
     rental_price: Optional[int]
     sale_price: Optional[int]
 
-    def as_product(self) -> Dict[str, Any]:
+    def as_product(self, *, fallback_image_url: Optional[str] = None) -> Dict[str, Any]:
         return {
             "product_id": self.product_id,
             "name": self.product_name,
@@ -78,7 +81,7 @@ class CatalogFingerprintEntry:
             "brand": self.brand_name,
             "category": self.category,
             "description": self.description,
-            "primary_image_url": self.primary_image_url or self.image_url,
+            "primary_image_url": self.primary_image_url or fallback_image_url,
             "image_urls": list(self.image_urls),
             "detail_url": self.detail_url,
             "rental_price": self.rental_price,
@@ -86,7 +89,85 @@ class CatalogFingerprintEntry:
         }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True, init=False)
+class CatalogFingerprintEntry:
+    product: CatalogProductMetadata
+    image_url: str
+    image_role: str
+    content_sha256: str
+    perceptual_hashes: Tuple[int, ...]
+
+    def __init__(
+        self,
+        *,
+        image_url: str,
+        image_role: str,
+        content_sha256: str,
+        perceptual_hashes: Tuple[int, ...],
+        product: Optional[CatalogProductMetadata] = None,
+        product_id: Optional[str] = None,
+        product_name: str = "",
+        brand_id: Optional[str] = None,
+        brand_name: Optional[str] = None,
+        category: Optional[str] = None,
+        detail_url: Optional[str] = None,
+        primary_image_url: Optional[str] = None,
+        image_urls: Tuple[str, ...] = (),
+        description: str = "",
+        rental_price: Optional[int] = None,
+        sale_price: Optional[int] = None,
+    ) -> None:
+        if product is None:
+            if product_id is None:
+                raise ValueError("product_id is required when product metadata is omitted")
+            product = CatalogProductMetadata(
+                product_id=str(product_id),
+                product_name=product_name,
+                brand_id=str(brand_id) if brand_id is not None else None,
+                brand_name=brand_name,
+                category=category,
+                detail_url=detail_url,
+                primary_image_url=primary_image_url,
+                image_urls=tuple(image_urls),
+                description=description,
+                rental_price=rental_price,
+                sale_price=sale_price,
+            )
+        elif product_id is not None or product_name:
+            product = CatalogProductMetadata(
+                product_id=str(product_id or product.product_id),
+                product_name=product_name or product.product_name,
+                brand_id=str(brand_id) if brand_id is not None else product.brand_id,
+                brand_name=brand_name if brand_name is not None else product.brand_name,
+                category=category if category is not None else product.category,
+                detail_url=detail_url if detail_url is not None else product.detail_url,
+                primary_image_url=(
+                    primary_image_url
+                    if primary_image_url is not None
+                    else product.primary_image_url
+                ),
+                image_urls=tuple(image_urls) if image_urls else product.image_urls,
+                description=description or product.description,
+                rental_price=(
+                    rental_price if rental_price is not None else product.rental_price
+                ),
+                sale_price=sale_price if sale_price is not None else product.sale_price,
+            )
+        object.__setattr__(self, "product", product)
+        object.__setattr__(self, "image_url", image_url)
+        object.__setattr__(self, "image_role", image_role)
+        object.__setattr__(self, "content_sha256", content_sha256)
+        object.__setattr__(self, "perceptual_hashes", tuple(perceptual_hashes))
+
+    @property
+    def product_id(self) -> str:
+        return self.product.product_id
+
+    def as_product(self) -> Dict[str, Any]:
+        return self.product.as_product(fallback_image_url=self.image_url)
+
+
+@dataclass(frozen=True, slots=True)
 class CatalogFingerprintMatch:
     product: Dict[str, Any]
     related_products: Tuple[Dict[str, Any], ...]
@@ -96,7 +177,7 @@ class CatalogFingerprintMatch:
     matched_regions: int = 0
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CatalogFingerprintCandidate:
     """Non-authoritative catalog candidate retained for downstream recall."""
 
@@ -110,71 +191,130 @@ class CatalogFingerprintService:
     def __init__(self) -> None:
         self._entries: Tuple[CatalogFingerprintEntry, ...] = ()
         self._by_sha: Dict[str, Tuple[CatalogFingerprintEntry, ...]] = {}
+        self._products_by_id: Dict[str, CatalogProductMetadata] = {}
         self._loaded = False
         self._lock = RLock()
         self._rank_cache: "OrderedDict[str, Tuple[Tuple[int, int, CatalogFingerprintEntry], ...]]" = OrderedDict()
 
     def warm_cache(self) -> int:
         """Load the durable fingerprint snapshot into process memory."""
+        started = time.perf_counter()
+        batch_size = max(1, int(settings.CATALOG_FINGERPRINT_LOAD_BATCH_SIZE))
+        log_interval = max(1, int(settings.CATALOG_FINGERPRINT_LOAD_LOG_INTERVAL))
+        logger.info(
+            "[CatalogFingerprint:CacheStart] batch_size=%d rss=%s",
+            batch_size,
+            _rss_label(),
+        )
         session = SessionLocal()
         try:
             rows = (
-                session.query(ProductVisualFingerprint)
+                session.query(
+                    ProductVisualFingerprint.product_id,
+                    ProductVisualFingerprint.product_name,
+                    ProductVisualFingerprint.brand_id,
+                    ProductVisualFingerprint.brand_name,
+                    ProductVisualFingerprint.category,
+                    ProductVisualFingerprint.image_url,
+                    ProductVisualFingerprint.image_role,
+                    ProductVisualFingerprint.content_sha256,
+                    ProductVisualFingerprint.perceptual_hashes,
+                    ProductVisualFingerprint.detail_url,
+                    ProductVisualFingerprint.primary_image_url,
+                    ProductVisualFingerprint.image_urls_json,
+                    ProductVisualFingerprint.description,
+                    ProductVisualFingerprint.rental_price,
+                    ProductVisualFingerprint.sale_price,
+                )
                 .filter(ProductVisualFingerprint.is_active.is_(True))
-                .all()
+                .order_by(
+                    ProductVisualFingerprint.product_id,
+                    ProductVisualFingerprint.image_url,
+                )
+                .yield_per(batch_size)
+                .execution_options(stream_results=True)
             )
             entries: List[CatalogFingerprintEntry] = []
             by_sha: Dict[str, List[CatalogFingerprintEntry]] = {}
+            products_by_id: Dict[str, CatalogProductMetadata] = {}
             for row in rows:
                 hashes = _decode_hashes(row.perceptual_hashes)
                 if not hashes:
                     continue
-                try:
-                    image_urls = tuple(json.loads(row.image_urls_json or "[]"))
-                except (TypeError, json.JSONDecodeError):
-                    image_urls = ()
+                product_id = str(row.product_id)
+                product = products_by_id.get(product_id)
+                if product is None:
+                    try:
+                        image_urls = tuple(json.loads(row.image_urls_json or "[]"))
+                    except (TypeError, json.JSONDecodeError):
+                        image_urls = ()
+                    product = CatalogProductMetadata(
+                        product_id=product_id,
+                        product_name=row.product_name,
+                        brand_id=str(row.brand_id) if row.brand_id is not None else None,
+                        brand_name=row.brand_name,
+                        category=row.category,
+                        detail_url=row.detail_url,
+                        primary_image_url=row.primary_image_url,
+                        image_urls=image_urls,
+                        description=row.description or "",
+                        rental_price=row.rental_price,
+                        sale_price=row.sale_price,
+                    )
+                    products_by_id[product_id] = product
                 entry = CatalogFingerprintEntry(
-                    product_id=str(row.product_id),
-                    product_name=row.product_name,
-                    brand_id=str(row.brand_id) if row.brand_id is not None else None,
-                    brand_name=row.brand_name,
-                    category=row.category,
+                    product=product,
                     image_url=row.image_url,
                     image_role=row.image_role,
                     content_sha256=row.content_sha256,
                     perceptual_hashes=hashes,
-                    detail_url=row.detail_url,
-                    primary_image_url=row.primary_image_url,
-                    image_urls=image_urls,
-                    description=row.description or "",
-                    rental_price=row.rental_price,
-                    sale_price=row.sale_price,
                 )
                 entries.append(entry)
                 by_sha.setdefault(entry.content_sha256, []).append(entry)
+                if len(entries) % log_interval == 0:
+                    logger.info(
+                        "[CatalogFingerprint:CacheProgress] images=%d products=%d sha=%d rss=%s",
+                        len(entries),
+                        len(products_by_id),
+                        len(by_sha),
+                        _rss_label(),
+                    )
 
             with self._lock:
                 self._entries = tuple(entries)
                 self._by_sha = {key: tuple(value) for key, value in by_sha.items()}
+                self._products_by_id = products_by_id
                 self._rank_cache.clear()
                 self._loaded = True
-            logger.info("[CatalogFingerprint:Cache] Đã nạp %d fingerprint ảnh catalog", len(entries))
+            logger.info(
+                "[CatalogFingerprint:CacheDone] images=%d products=%d sha=%d "
+                "elapsed=%.2fs rss=%s",
+                len(entries),
+                len(products_by_id),
+                len(by_sha),
+                time.perf_counter() - started,
+                _rss_label(),
+            )
             return len(entries)
         finally:
             session.close()
 
     def invalidate(self) -> None:
         with self._lock:
+            self._entries = ()
+            self._by_sha = {}
+            self._products_by_id = {}
             self._loaded = False
             self._rank_cache.clear()
 
     def status(self) -> Dict[str, Any]:
         with self._lock:
-            product_count = len({entry.product_id for entry in self._entries})
             return {
                 "loaded": self._loaded,
                 "fingerprint_count": len(self._entries),
-                "product_count": product_count,
+                "product_count": len(self._products_by_id),
+                "sha_count": len(self._by_sha),
+                "rank_cache_entries": len(self._rank_cache),
             }
 
     @staticmethod
@@ -219,7 +359,8 @@ class CatalogFingerprintService:
         with self._lock:
             self._rank_cache[cache_key] = ranked
             self._rank_cache.move_to_end(cache_key)
-            while len(self._rank_cache) > 8:
+            cache_size = max(0, int(settings.CATALOG_FINGERPRINT_RANK_CACHE_SIZE))
+            while len(self._rank_cache) > cache_size:
                 self._rank_cache.popitem(last=False)
         return ranked
 

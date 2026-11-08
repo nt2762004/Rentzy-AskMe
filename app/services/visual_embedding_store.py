@@ -12,7 +12,7 @@ import logging
 import random
 import time
 from dataclasses import dataclass
-from typing import Dict, Iterable, List, Optional, Sequence
+from typing import Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
 
 import numpy as np
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
@@ -62,12 +62,17 @@ class GeminiCachedEmbeddingProvider:
         return hashlib.sha256(image_bytes).hexdigest()
 
     def decode(self, payload: bytes) -> np.ndarray:
-        vector = np.frombuffer(payload, dtype="<f4").astype(np.float32, copy=True)
+        vector = np.frombuffer(payload, dtype="<f4")
         if vector.size != self.output_dimensionality:
             raise ValueError(
                 f"cached embedding dimension={vector.size}, expected={self.output_dimensionality}"
             )
-        return self.normalize(vector)
+        normalized = np.array(vector, dtype=np.float32, copy=True)
+        norm = float(np.linalg.norm(normalized))
+        if not np.isfinite(norm) or norm <= 0:
+            raise ValueError("cached embedding is zero or non-finite")
+        normalized /= norm
+        return normalized
 
     @staticmethod
     def normalize(vector: Sequence[float]) -> np.ndarray:
@@ -84,15 +89,25 @@ class GeminiCachedEmbeddingProvider:
 
     def load_many(self, content_hashes: Sequence[str]) -> Dict[str, np.ndarray]:
         """Load vectors with a bounded number of PostgreSQL round trips."""
+        return dict(self.iter_many(content_hashes))
+
+    def iter_many(
+        self,
+        content_hashes: Sequence[str],
+    ) -> Iterator[Tuple[str, np.ndarray]]:
+        """Yield cached vectors in bounded batches without retaining ORM rows."""
         unique_hashes = list(dict.fromkeys(str(item) for item in content_hashes if item))
         if not unique_hashes:
-            return {}
-        loaded: Dict[str, np.ndarray] = {}
+            return
+        loaded = 0
         session = SessionLocal()
         try:
             for hash_chunk in self._chunks(unique_hashes):
                 rows = (
-                    session.query(VisualEmbeddingCache)
+                    session.query(
+                        VisualEmbeddingCache.content_sha256,
+                        VisualEmbeddingCache.vector_blob,
+                    )
                     .filter(
                         VisualEmbeddingCache.content_sha256.in_(hash_chunk),
                         VisualEmbeddingCache.model_name == self.model_name,
@@ -103,16 +118,18 @@ class GeminiCachedEmbeddingProvider:
                 )
                 for row in rows:
                     try:
-                        loaded[row.content_sha256] = self.decode(row.vector_blob)
+                        vector = self.decode(row.vector_blob)
                     except ValueError:
                         logger.warning(
                             "[VisualEmbeddingStore:InvalidCache] SHA=%s dimension mismatch",
                             row.content_sha256[:12],
                         )
+                        continue
+                    loaded += 1
+                    yield row.content_sha256, vector
         finally:
             session.close()
-        self.cache_hits += len(loaded)
-        return loaded
+            self.cache_hits += loaded
 
     def generate(self, image_bytes: bytes, *, priority: str) -> np.ndarray:
         """Call Gemini with bounded retries; this method does not touch the DB."""
