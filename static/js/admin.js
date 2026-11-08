@@ -4,11 +4,16 @@
  */
 
 const API_BASE = "/api/v1/knowledge";
+const PRODUCT_API_BASE = "/api/v1/products";
+const VISUAL_EVAL_API_BASE = "/api/v1/visual-evaluation";
 
 // State
 let allDocuments = [];
 let selectedFiles = [];
 let selectedDocIds = new Set();
+let catalogSyncPollTimer = null;
+let catalogVisualSyncPollTimer = null;
+let visualBenchmarkPollTimer = null;
 
 /* ============================================================
    ADMIN AUTHENTICATION & SECURE ACCESS CONTROLLER
@@ -152,6 +157,8 @@ async function handleAdminLogin() {
     // Tải dữ liệu ban đầu
     loadStats();
     loadDocuments();
+    loadBrandSyncStatus();
+    loadCatalogSyncStatus();
   } catch (err) {
     showError("Không thể kết nối đến máy chủ xác thực. Vui lòng thử lại!");
   } finally {
@@ -173,6 +180,9 @@ async function handleAdminLogout() {
     await fetch("/api/v1/auth/admin-logout", { method: "POST" });
   } catch (_) {}
   removeAdminToken();
+  stopCatalogSyncPolling();
+  stopCatalogVisualSyncPolling();
+  stopVisualBenchmarkPolling();
   showAdminAuthOverlay();
 }
 
@@ -225,13 +235,75 @@ function initAdminAuthListeners() {
   }
 }
 
+let brandSyncPollTimer = null;
+let brandSyncWasRunning = false;
+
+const BRAND_SYNC_PHASE_LABELS = {
+  idle: "Sẵn sàng đồng bộ",
+  fetching: "Đang đọc Rentzy API",
+  catalog_discovery: "Đang kiểm tra brand trong catalog",
+  persisting: "Đang ghi PostgreSQL",
+  complete: "Đồng bộ hoàn tất",
+  interrupted: "Tiến trình trước đã bị gián đoạn",
+  error: "Đồng bộ gặp lỗi"
+};
+
+function renderBrandSyncStatus(status) {
+  const syncBtn = document.getElementById("btnSyncBrands");
+  if (!syncBtn) return status;
+  const running = Boolean(status.running);
+  const phase = status.phase || "idle";
+  const processed = Number(status.brands_processed || 0);
+  const total = Number(status.brands_total || status.registry_brands_total || 0);
+  const percent = Number(status.progress_percent || 0);
+  const phaseLabel = BRAND_SYNC_PHASE_LABELS[phase] || phase;
+  syncBtn.disabled = running;
+  syncBtn.textContent = running
+    ? `Đang đồng bộ ${percent}%`
+    : "Đồng bộ thương hiệu";
+  syncBtn.title = running
+    ? `${phaseLabel}: ${processed.toLocaleString("vi-VN")}/${total.toLocaleString("vi-VN")} thương hiệu`
+    : `${phaseLabel}. Registry hiện có ${Number(status.registry_brands_total || 0).toLocaleString("vi-VN")} thương hiệu.`;
+
+  if (brandSyncWasRunning && !running) {
+    if (status.status === "complete") {
+      showToast(
+        `Đồng bộ thương hiệu hoàn tất: ${Number(status.registry_brands_total || status.brands_total || 0).toLocaleString("vi-VN")} brand.`,
+        "success"
+      );
+    } else if (status.status === "interrupted") {
+      showToast("Tiến trình đồng bộ trước đã bị gián đoạn. Bạn có thể chạy lại an toàn.", "error");
+    } else if (status.status === "error") {
+      showToast("Lỗi đồng bộ thương hiệu: " + (status.last_error || "Không xác định"), "error");
+    }
+  }
+  brandSyncWasRunning = running;
+  return status;
+}
+
+async function loadBrandSyncStatus({ silent = false } = {}) {
+  try {
+    const res = await authFetch("/api/v1/knowledge/sync-brands/status");
+    if (!res.ok) throw new Error("Không thể tải trạng thái đồng bộ thương hiệu");
+    const status = renderBrandSyncStatus(await res.json());
+    if (brandSyncPollTimer) window.clearTimeout(brandSyncPollTimer);
+    brandSyncPollTimer = window.setTimeout(
+      () => loadBrandSyncStatus({ silent: true }),
+      status.running ? 2000 : 15000
+    );
+    return status;
+  } catch (err) {
+    if (!silent) showToast(err.message || String(err), "error");
+    return null;
+  }
+}
+
 function initBrandSyncListener() {
   const syncBtn = document.getElementById("btnSyncBrands");
   if (!syncBtn) return;
 
   syncBtn.addEventListener("click", async () => {
     if (syncBtn.disabled) return;
-    const originalText = syncBtn.textContent;
     syncBtn.disabled = true;
     syncBtn.textContent = "Đang đồng bộ...";
     try {
@@ -242,20 +314,605 @@ function initBrandSyncListener() {
       if (!res.ok) {
         throw new Error(data.detail || "Không thể đồng bộ thương hiệu");
       }
-      showToast(data.message || `Đã đồng bộ xong! Hiện có ${data.total_brands} thương hiệu.`, "success");
+      if (data.accepted === false && data.reason === "sync_already_running") {
+        showToast("Tiến trình đồng bộ thương hiệu đang chạy.", "info");
+      } else {
+        showToast(data.message || "Đã bắt đầu đồng bộ thương hiệu.", "info");
+      }
+      brandSyncWasRunning = true;
+      window.setTimeout(() => loadBrandSyncStatus({ silent: true }), 300);
     } catch (err) {
       showToast("Lỗi đồng bộ thương hiệu: " + (err.message || err), "error");
-    } finally {
       syncBtn.disabled = false;
-      syncBtn.textContent = originalText;
+      syncBtn.textContent = "Đồng bộ thương hiệu";
     }
   });
+}
+
+/* ============================================================
+   RENTZY VISUAL CATALOG SYNC
+   ============================================================ */
+
+const CATALOG_PHASE_LABELS = {
+  idle: "Sẵn sàng",
+  catalog_listing: "Đang đọc danh sách sản phẩm Rentzy",
+  product_enrichment: "Đang tải chi tiết sản phẩm",
+  image_fingerprinting: "Đang tải và tạo fingerprint ảnh",
+  database_update: "Đang cập nhật PostgreSQL",
+  cache_reload: "Đang nạp lại cache nhận diện",
+  complete: "Đồng bộ hoàn tất",
+  error: "Đồng bộ gặp lỗi"
+};
+
+function formatCatalogNumber(value) {
+  return Number(value ?? 0).toLocaleString("vi-VN");
+}
+
+function formatCatalogDate(value) {
+  if (!value) return "--";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "--" : date.toLocaleString("vi-VN");
+}
+
+function catalogProgressPercent(status) {
+  const phase = status.phase || "idle";
+  const ratio = (processed, total) => {
+    const safeTotal = Number(total || 0);
+    const safeProcessed = Number(processed || 0);
+    if (safeTotal <= 0) return 0;
+    return Math.max(0, Math.min(1, safeProcessed / safeTotal));
+  };
+
+  if (phase === "catalog_listing") return 1;
+  if (phase === "product_enrichment") {
+    return 1 + Math.round(ratio(status.products_processed, status.products_total) * 4);
+  }
+  if (phase === "image_fingerprinting") {
+    // Image processing is by far the largest workload. Keep 5% for catalog
+    // preparation and derive the next 90% from actual completed image jobs.
+    return 5 + Math.round(ratio(status.images_processed, status.images_total) * 90);
+  }
+  if (phase === "database_update") {
+    return Math.round(
+      (95 + ratio(status.database_batches_processed, status.database_batches_total) * 3) * 10
+    ) / 10;
+  }
+  if (phase === "cache_reload") return 99;
+  if (phase === "complete") return 100;
+  return 0;
+}
+
+function renderCatalogSyncStatus(status) {
+  const running = Boolean(status.running);
+  const phase = status.phase || "idle";
+  const result = status.last_result || {};
+  const cache = status.cache || {};
+  const hasError = Boolean(status.last_error) || phase === "error";
+  const badge = document.getElementById("catalogSyncBadge");
+  const progress = document.getElementById("catalogSyncProgress");
+  const progressbar = document.getElementById("catalogSyncProgressbar");
+  const progressFill = document.getElementById("catalogSyncProgressFill");
+  const percentEl = document.getElementById("catalogSyncPercent");
+  const phaseEl = document.getElementById("catalogSyncPhase");
+  const messageEl = document.getElementById("catalogSyncMessage");
+  const syncBtn = document.getElementById("btnCatalogSync");
+  const forceBtn = document.getElementById("btnCatalogForceSync");
+
+  if (badge) {
+    badge.className = "catalog-status-badge";
+    if (running) {
+      badge.classList.add("is-running");
+      badge.textContent = "Đang đồng bộ";
+    } else if (hasError) {
+      badge.classList.add("is-error");
+      badge.textContent = "Có lỗi";
+    } else if (phase === "complete" || Number(cache.fingerprint_count || 0) > 0) {
+      badge.classList.add("is-success");
+      badge.textContent = "Sẵn sàng";
+    } else {
+      badge.classList.add("is-idle");
+      badge.textContent = "Chưa có dữ liệu";
+    }
+  }
+
+  const percent = catalogProgressPercent(status);
+  if (progress) progress.hidden = !running;
+  if (progressFill) progressFill.style.width = `${percent}%`;
+  if (percentEl) percentEl.textContent = `${percent.toLocaleString("vi-VN")}%`;
+  if (progressbar) progressbar.setAttribute("aria-valuenow", String(percent));
+  if (phaseEl) phaseEl.textContent = CATALOG_PHASE_LABELS[phase] || phase;
+  if (syncBtn) syncBtn.disabled = running;
+  if (forceBtn) forceBtn.disabled = running;
+
+  const metrics = {
+    catalogProductCount: cache.product_count,
+    catalogFingerprintCount: cache.fingerprint_count,
+    catalogProductsSeen: running ? status.products_processed : result.products_seen,
+    catalogImagesSeen: running ? status.images_total : result.images_seen,
+    catalogImagesDownloaded: running ? status.images_succeeded : result.images_downloaded,
+    catalogFailedImages: running ? status.images_failed : result.failed_images
+  };
+  Object.entries(metrics).forEach(([id, value]) => {
+    const element = document.getElementById(id);
+    if (element) element.textContent = value == null ? "--" : formatCatalogNumber(value);
+  });
+
+  if (messageEl) {
+    messageEl.classList.toggle("is-error", hasError);
+    if (hasError) {
+      messageEl.textContent = `Lỗi gần nhất: ${status.last_error || "Không xác định"}`;
+    } else if (running) {
+      const productProgress = `${formatCatalogNumber(status.products_processed)}/${formatCatalogNumber(status.products_total)}`;
+      const imageProgress = `${formatCatalogNumber(status.images_processed)}/${formatCatalogNumber(status.images_total)}`;
+      const databaseProgress = phase === "database_update"
+        ? ` · Batch PostgreSQL ${formatCatalogNumber(status.database_batches_processed)}/${formatCatalogNumber(status.database_batches_total)}`
+        : "";
+      messageEl.textContent = `${CATALOG_PHASE_LABELS[phase] || phase} · Sản phẩm ${productProgress} · Ảnh ${imageProgress}${databaseProgress}`;
+    } else if (result.success) {
+      messageEl.textContent = `Hoàn tất: thêm ${formatCatalogNumber(result.inserted)} và cập nhật ${formatCatalogNumber(result.updated)} fingerprint.`;
+    } else {
+      messageEl.textContent = "Catalog chưa được đồng bộ. Hãy chạy đồng bộ incremental lần đầu.";
+    }
+  }
+
+  const lastRunEl = document.getElementById("catalogSyncLastRun");
+  if (lastRunEl) {
+    lastRunEl.textContent = `Lần chạy gần nhất: ${formatCatalogDate(status.last_finished_at || status.last_started_at)}`;
+  }
+
+  if (running) startCatalogSyncPolling();
+  else stopCatalogSyncPolling();
+}
+
+async function loadCatalogSyncStatus({ silent = false } = {}) {
+  try {
+    const res = await authFetch(`${PRODUCT_API_BASE}/catalog-sync-status`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Không thể tải trạng thái catalog");
+    renderCatalogSyncStatus(data);
+    return data;
+  } catch (err) {
+    stopCatalogSyncPolling();
+    if (!silent) showToast("Không thể tải trạng thái catalog: " + (err.message || err), "error");
+    return null;
+  }
+}
+
+function startCatalogSyncPolling() {
+  if (catalogSyncPollTimer) return;
+  catalogSyncPollTimer = window.setInterval(() => {
+    loadCatalogSyncStatus({ silent: true });
+  }, 5000);
+}
+
+function stopCatalogSyncPolling() {
+  if (!catalogSyncPollTimer) return;
+  window.clearInterval(catalogSyncPollTimer);
+  catalogSyncPollTimer = null;
+}
+
+async function startCatalogSync(forceRefresh = false) {
+  if (forceRefresh) {
+    const confirmed = window.confirm(
+      "Làm mới toàn bộ sẽ tải lại tất cả ảnh catalog và có thể mất nhiều thời gian. Bạn có chắc muốn tiếp tục?"
+    );
+    if (!confirmed) return;
+  }
+
+  const syncBtn = document.getElementById("btnCatalogSync");
+  const forceBtn = document.getElementById("btnCatalogForceSync");
+  if (syncBtn) syncBtn.disabled = true;
+  if (forceBtn) forceBtn.disabled = true;
+
+  try {
+    const query = forceRefresh ? "?force_refresh=true" : "";
+    const res = await authFetch(`${PRODUCT_API_BASE}/catalog-sync${query}`, { method: "POST" });
+    const data = await res.json();
+    if (!res.ok || data.accepted === false) {
+      if (data.reason === "sync_already_running") {
+        showToast("Catalog đang được đồng bộ ở một tiến trình khác.", "info");
+        renderCatalogSyncStatus(data);
+        return;
+      }
+      throw new Error(data.detail || data.message || "Không thể bắt đầu đồng bộ catalog");
+    }
+    showToast(forceRefresh ? "Đã bắt đầu làm mới toàn bộ catalog." : "Đã bắt đầu đồng bộ catalog.", "success");
+    startCatalogSyncPolling();
+    window.setTimeout(() => loadCatalogSyncStatus({ silent: true }), 500);
+  } catch (err) {
+    showToast("Lỗi đồng bộ catalog: " + (err.message || err), "error");
+    if (syncBtn) syncBtn.disabled = false;
+    if (forceBtn) forceBtn.disabled = false;
+  }
+}
+
+function initCatalogSyncListeners() {
+  document.getElementById("btnCatalogSync")?.addEventListener("click", () => startCatalogSync(false));
+  document.getElementById("btnCatalogForceSync")?.addEventListener("click", () => startCatalogSync(true));
+  document.getElementById("btnCatalogRefreshStatus")?.addEventListener("click", async () => {
+    const data = await loadCatalogSyncStatus();
+    if (data) showToast("Đã cập nhật trạng thái catalog.", "info");
+  });
+}
+
+const CATALOG_VISUAL_PHASE_LABELS = {
+  embedding_catalog: "Creating Gemini embeddings",
+  loading_matrix: "Loading NumPy matrix",
+  idle: "Sẵn sàng",
+  preparing: "Đang đọc catalog",
+  paused_quota: "Tạm dừng do hết quota embedding",
+  complete: "Catalog retrieval hoàn tất",
+  error: "Catalog retrieval gặp lỗi"
+};
+
+function catalogVisualProgressPercent(status) {
+  if (status.phase === "complete") return 100;
+  if (status.phase === "loading_matrix") return 99;
+  if (status.phase === "preparing") return 1;
+  const total = Number(status.images_total || 0);
+  const processed = Number(status.images_processed || 0);
+  if (total <= 0) return 2;
+  return Math.max(2, Math.min(98, Math.round((processed / total) * 96 + 2)));
+}
+
+function renderCatalogVisualSyncStatus(status) {
+  const running = Boolean(status.running);
+  const phase = status.phase || "idle";
+  const pausedQuota = phase === "paused_quota";
+  const result = status.last_result || {};
+  const hasError = Boolean(status.last_error) || phase === "error";
+  const badge = document.getElementById("catalogVisualSyncBadge");
+  const progress = document.getElementById("catalogVisualSyncProgress");
+  const progressbar = document.getElementById("catalogVisualSyncProgressbar");
+  const fill = document.getElementById("catalogVisualSyncProgressFill");
+  const percentEl = document.getElementById("catalogVisualSyncPercent");
+  const phaseEl = document.getElementById("catalogVisualSyncPhase");
+  const messageEl = document.getElementById("catalogVisualSyncMessage");
+  const syncBtn = document.getElementById("btnCatalogVisualSync");
+
+  if (badge) {
+    badge.className = "catalog-status-badge";
+    if (running) {
+      badge.classList.add("is-running");
+      badge.textContent = "Đang đồng bộ";
+    } else if (pausedQuota) {
+      badge.classList.add("is-paused");
+      badge.textContent = "Tạm dừng quota";
+    } else if (hasError) {
+      badge.classList.add("is-error");
+      badge.textContent = "Có lỗi";
+    } else if (Boolean(status.ready)) {
+      badge.classList.add("is-success");
+      badge.textContent = "Sẵn sàng";
+    } else {
+      badge.classList.add("is-idle");
+      badge.textContent = "Chưa có dữ liệu";
+    }
+  }
+
+  const percent = catalogVisualProgressPercent(status);
+  if (progress) progress.hidden = !(running || pausedQuota);
+  if (fill) fill.style.width = `${percent}%`;
+  if (percentEl) percentEl.textContent = `${percent}%`;
+  if (progressbar) progressbar.setAttribute("aria-valuenow", String(percent));
+  if (phaseEl) phaseEl.textContent = CATALOG_VISUAL_PHASE_LABELS[phase] || phase;
+  if (syncBtn) syncBtn.disabled = running;
+
+  const metrics = {
+    catalogVisualPointsCount: status.matrix_vectors,
+    catalogVisualImagesTotal: status.images_total,
+    catalogVisualImagesProcessed: status.images_processed,
+    catalogVisualImagesEmbedded: running ? status.images_embedded : result.images_embedded,
+    catalogVisualImagesSkipped: status.images_cached,
+    catalogVisualImagesFailed: running ? status.images_failed : result.images_failed
+  };
+  Object.entries(metrics).forEach(([id, value]) => {
+    const element = document.getElementById(id);
+    if (element) element.textContent = value == null ? "--" : formatCatalogNumber(value);
+  });
+
+  if (messageEl) {
+    messageEl.classList.toggle("is-error", hasError);
+    if (hasError) {
+      messageEl.textContent = `Lỗi gần nhất: ${status.last_error || "Không xác định"}`;
+    } else if (running) {
+      messageEl.textContent = `${CATALOG_VISUAL_PHASE_LABELS[phase] || phase} · Ảnh ${formatCatalogNumber(status.images_processed)}/${formatCatalogNumber(status.images_total)} · Cache ${formatCatalogNumber(status.images_cached)}`;
+    } else if (pausedQuota) {
+      const resumeText = status.resume_after
+        ? ` Có thể thử tiếp sau ${formatCatalogDate(status.resume_after)}.`
+        : " Hãy chạy lại sau khi quota được cấp lại hoặc sau khi đổi API key và restart server.";
+      messageEl.textContent = `Đã lưu ${formatCatalogNumber(status.matrix_vectors)} embedding. Còn ${formatCatalogNumber(status.images_remaining)} ảnh chưa xử lý.${resumeText}`;
+    } else if (result.success) {
+      messageEl.textContent = `Hoàn tất: ${formatCatalogNumber(result.matrix_products)}/${formatCatalogNumber(result.catalog_products)} sản phẩm, embed mới ${formatCatalogNumber(result.images_embedded)}, lỗi ${formatCatalogNumber(result.images_failed)}.`;
+    } else {
+      messageEl.textContent = "Chưa có catalog retrieval matrix. Hãy chạy đồng bộ incremental lần đầu.";
+    }
+  }
+
+  const lastRun = document.getElementById("catalogVisualSyncLastRun");
+  if (lastRun) lastRun.textContent = `Lần chạy gần nhất: ${formatCatalogDate(status.last_finished_at || status.last_started_at)}`;
+  if (running) startCatalogVisualSyncPolling();
+  else stopCatalogVisualSyncPolling();
+}
+
+async function loadCatalogVisualSyncStatus({ silent = false } = {}) {
+  try {
+    const res = await authFetch(`${PRODUCT_API_BASE}/catalog-visual-sync-status`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Không thể tải trạng thái catalog retrieval");
+    renderCatalogVisualSyncStatus(data);
+    return data;
+  } catch (err) {
+    stopCatalogVisualSyncPolling();
+    if (!silent) showToast("Không thể tải catalog retrieval: " + (err.message || err), "error");
+    return null;
+  }
+}
+
+function startCatalogVisualSyncPolling() {
+  if (catalogVisualSyncPollTimer) return;
+  catalogVisualSyncPollTimer = window.setInterval(() => loadCatalogVisualSyncStatus({ silent: true }), 5000);
+}
+
+function stopCatalogVisualSyncPolling() {
+  if (!catalogVisualSyncPollTimer) return;
+  window.clearInterval(catalogVisualSyncPollTimer);
+  catalogVisualSyncPollTimer = null;
+}
+
+async function startCatalogVisualSync() {
+  const syncBtn = document.getElementById("btnCatalogVisualSync");
+  if (syncBtn) syncBtn.disabled = true;
+  try {
+    const res = await authFetch(`${PRODUCT_API_BASE}/catalog-visual-sync`, { method: "POST" });
+    const data = await res.json();
+    if (!res.ok || data.accepted === false) {
+      if (data.reason === "sync_already_running") {
+        renderCatalogVisualSyncStatus(data);
+        showToast("Catalog retrieval đang được đồng bộ.", "info");
+        return;
+      }
+      throw new Error(data.detail || data.message || "Không thể bắt đầu visual sync");
+    }
+    showToast("Đã bắt đầu đồng bộ catalog retrieval.", "success");
+    startCatalogVisualSyncPolling();
+    window.setTimeout(() => loadCatalogVisualSyncStatus({ silent: true }), 500);
+  } catch (err) {
+    showToast("Lỗi visual sync: " + (err.message || err), "error");
+    if (syncBtn) syncBtn.disabled = false;
+  }
+}
+
+function initCatalogVisualSyncListeners() {
+  document.getElementById("btnCatalogVisualSync")?.addEventListener("click", () => startCatalogVisualSync());
+  document.getElementById("btnCatalogVisualRefreshStatus")?.addEventListener("click", async () => {
+    const data = await loadCatalogVisualSyncStatus();
+    if (data) showToast("Đã cập nhật trạng thái catalog retrieval.", "info");
+  });
+}
+
+/* ============================================================
+   VISUAL RETRIEVAL BENCHMARK
+   ============================================================ */
+
+function benchmarkPercent(value) {
+  if (value === null || value === undefined) return "--";
+  return `${(Number(value) * 100).toFixed(1)}%`;
+}
+
+function renderVisualBenchmark(summary, liveStatus) {
+  const latest = summary?.latest_run || null;
+  const running = Boolean(liveStatus?.running);
+  const total = Number(liveStatus?.total_cases || latest?.total_cases || 0);
+  const processed = Number(liveStatus?.processed_cases || latest?.processed_cases || 0);
+  const catalogPhase = liveStatus?.phase === "embedding_catalog";
+  const progressTotal = catalogPhase ? Number(liveStatus?.catalog_total || 0) : total;
+  const progressProcessed = catalogPhase ? Number(liveStatus?.catalog_processed || 0) : processed;
+  const progress = progressTotal > 0 ? Math.min(100, Math.round((progressProcessed / progressTotal) * 100)) : 0;
+  const metrics = liveStatus?.last_metrics || latest?.metrics || null;
+  const badge = document.getElementById("visualBenchmarkBadge");
+  const progressWrap = document.getElementById("visualBenchmarkProgress");
+  const progressbar = document.getElementById("visualBenchmarkProgressbar");
+  const runBtn = document.getElementById("btnRunFingerprintBenchmark");
+  const geminiBtn = document.getElementById("btnRunGeminiBenchmark");
+
+  document.getElementById("visualBenchmarkCaseCount").textContent = formatCatalogNumber(summary?.active_cases || 0);
+  document.getElementById("visualBenchmarkTop1").textContent = benchmarkPercent(metrics?.top1_accuracy);
+  document.getElementById("visualBenchmarkTop5").textContent = benchmarkPercent(metrics?.top5_recall);
+  document.getElementById("visualBenchmarkBrand").textContent = benchmarkPercent(metrics?.brand_accuracy);
+  document.getElementById("visualBenchmarkExact").textContent = benchmarkPercent(metrics?.exact_precision);
+  document.getElementById("visualBenchmarkP95").textContent = metrics ? `${Number(metrics.latency_ms_p95 || 0).toFixed(0)} ms` : "--";
+
+  if (badge) {
+    badge.className = `catalog-status-badge ${running ? "is-running" : latest?.status === "complete" ? "is-ready" : latest?.status === "error" ? "is-error" : "is-idle"}`;
+    badge.textContent = running ? "Đang chạy" : latest?.status === "complete" ? "Đã có baseline" : latest?.status === "error" ? "Có lỗi" : "Chưa chạy";
+  }
+  if (runBtn) runBtn.disabled = running || Number(summary?.active_cases || 0) === 0;
+  if (geminiBtn) geminiBtn.disabled = running || Number(summary?.active_cases || 0) === 0;
+  if (progressWrap) progressWrap.hidden = !running;
+  document.getElementById("visualBenchmarkPercent").textContent = `${progress}%`;
+  document.getElementById("visualBenchmarkProgressFill").style.width = `${progress}%`;
+  document.getElementById("visualBenchmarkPhase").textContent = catalogPhase
+    ? `Đang tạo catalog embedding: ${formatCatalogNumber(progressProcessed)}/${formatCatalogNumber(progressTotal)} ảnh, lỗi ${formatCatalogNumber(liveStatus?.catalog_failed || 0)}`
+    : `Đã xử lý ${formatCatalogNumber(processed)}/${formatCatalogNumber(total)} case`;
+  if (progressbar) progressbar.setAttribute("aria-valuenow", String(progress));
+
+  const message = liveStatus?.last_error || latest?.error;
+  document.getElementById("visualBenchmarkMessage").textContent = message
+    ? `Lỗi: ${message}`
+    : metrics
+      ? `${latest?.retriever_name || liveStatus?.retriever_name || "fingerprint"}: ${formatCatalogNumber(metrics.cases_successful)} case thành công, ${formatCatalogNumber(metrics.cases_failed)} case lỗi; cache ${formatCatalogNumber(metrics.embedding_cache_hits || 0)} hit/${formatCatalogNumber(metrics.embedding_cache_misses || 0)} miss.`
+      : "Hãy tạo case có nhãn trước khi chạy baseline.";
+  document.getElementById("visualBenchmarkLastRun").textContent = `Lần chạy gần nhất: ${formatCatalogDate(latest?.finished_at || latest?.started_at)}`;
+
+  if (running) startVisualBenchmarkPolling();
+  else stopVisualBenchmarkPolling();
+}
+
+function renderVisualBenchmarkCases(cases) {
+  const list = document.getElementById("visualBenchmarkCaseList");
+  if (!list) return;
+  list.replaceChildren();
+  if (!cases.length) {
+    const empty = document.createElement("span");
+    empty.textContent = "Chưa có case. Có thể tạo từ catalog hoặc thêm thủ công.";
+    list.appendChild(empty);
+    return;
+  }
+  cases.forEach((item) => {
+    const row = document.createElement("div");
+    row.className = "benchmark-case-row";
+    const link = document.createElement("a");
+    link.href = item.query_image_url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.textContent = item.query_image_url;
+    link.title = item.query_image_url;
+    const product = document.createElement("span");
+    product.textContent = item.expected_product_id || "NO MATCH";
+    const type = document.createElement("span");
+    type.textContent = item.case_type;
+    row.append(link, product, type);
+    list.appendChild(row);
+  });
+}
+
+async function loadVisualBenchmark({ silent = false } = {}) {
+  try {
+    const [summaryRes, statusRes, casesRes] = await Promise.all([
+      authFetch(`${VISUAL_EVAL_API_BASE}/summary`),
+      authFetch(`${VISUAL_EVAL_API_BASE}/status`),
+      authFetch(`${VISUAL_EVAL_API_BASE}/cases?limit=30`)
+    ]);
+    if (!summaryRes.ok || !statusRes.ok || !casesRes.ok) throw new Error("Không thể tải visual benchmark");
+    const [summary, status, cases] = await Promise.all([
+      summaryRes.json(),
+      statusRes.json(),
+      casesRes.json()
+    ]);
+    renderVisualBenchmark(summary, status);
+    renderVisualBenchmarkCases(cases);
+    return { summary, status, cases };
+  } catch (err) {
+    if (!silent) showToast("Không thể tải visual benchmark: " + (err.message || err), "error");
+    return null;
+  }
+}
+
+function startVisualBenchmarkPolling() {
+  if (visualBenchmarkPollTimer) return;
+  visualBenchmarkPollTimer = window.setInterval(() => loadVisualBenchmark({ silent: true }), 2500);
+}
+
+function stopVisualBenchmarkPolling() {
+  if (!visualBenchmarkPollTimer) return;
+  window.clearInterval(visualBenchmarkPollTimer);
+  visualBenchmarkPollTimer = null;
+}
+
+async function seedVisualBenchmarkCases() {
+  const button = document.getElementById("btnSeedBenchmarkCases");
+  if (button) button.disabled = true;
+  try {
+    const res = await authFetch(`${VISUAL_EVAL_API_BASE}/cases/seed-catalog?product_limit=100&images_per_product=1`, { method: "POST" });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Không thể tạo benchmark case");
+    showToast(`Đã tạo ${formatCatalogNumber(data.cases_created)} case, bỏ qua ${formatCatalogNumber(data.duplicates_skipped)} ảnh trùng.`, "success");
+    await loadVisualBenchmark({ silent: true });
+  } catch (err) {
+    showToast("Lỗi tạo benchmark case: " + (err.message || err), "error");
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+async function runFingerprintBenchmark() {
+  const button = document.getElementById("btnRunFingerprintBenchmark");
+  if (button) button.disabled = true;
+  try {
+    const res = await authFetch(`${VISUAL_EVAL_API_BASE}/runs?retriever_name=fingerprint`, { method: "POST" });
+    const data = await res.json();
+    if (!res.ok || data.accepted === false) throw new Error(data.detail || data.reason || "Không thể chạy benchmark");
+    showToast("Đã bắt đầu baseline fingerprint.", "success");
+    startVisualBenchmarkPolling();
+    window.setTimeout(() => loadVisualBenchmark({ silent: true }), 400);
+  } catch (err) {
+    showToast("Lỗi chạy benchmark: " + (err.message || err), "error");
+    if (button) button.disabled = false;
+  }
+}
+
+async function runGeminiBenchmark() {
+  const button = document.getElementById("btnRunGeminiBenchmark");
+  if (button) button.disabled = true;
+  const dimension = Number(document.getElementById("benchmarkGeminiDimension").value || 768);
+  const candidatePool = Number(document.getElementById("benchmarkCandidatePool").value || 100);
+  const imagesPerProduct = Number(document.getElementById("benchmarkImagesPerProduct").value || 1);
+  const params = new URLSearchParams({
+    retriever_name: "gemini",
+    output_dimensionality: String(dimension),
+    candidate_product_limit: String(candidatePool),
+    images_per_product: String(imagesPerProduct)
+  });
+  try {
+    const res = await authFetch(`${VISUAL_EVAL_API_BASE}/runs?${params.toString()}`, { method: "POST" });
+    const data = await res.json();
+    if (!res.ok || data.accepted === false) throw new Error(data.detail || data.reason || "Không thể chạy Gemini benchmark");
+    showToast(`Đã bắt đầu Gemini benchmark ${dimension} chiều trên pool ${candidatePool} sản phẩm.`, "success");
+    startVisualBenchmarkPolling();
+    window.setTimeout(() => loadVisualBenchmark({ silent: true }), 400);
+  } catch (err) {
+    showToast("Lỗi chạy Gemini benchmark: " + (err.message || err), "error");
+    if (button) button.disabled = false;
+  }
+}
+
+async function addVisualBenchmarkCase(event) {
+  event.preventDefault();
+  const caseType = document.getElementById("benchmarkCaseType").value;
+  const productId = document.getElementById("benchmarkProductId").value.trim();
+  if (caseType !== "not_in_catalog" && !productId) {
+    showToast("Case này cần Product ID đúng.", "error");
+    return;
+  }
+  const payload = {
+    query_image_url: document.getElementById("benchmarkImageUrl").value.trim(),
+    expected_product_id: productId || null,
+    expected_brand_id: document.getElementById("benchmarkBrandId").value.trim() || null,
+    case_type: caseType,
+    source: "admin_manual"
+  };
+  try {
+    const res = await authFetch(`${VISUAL_EVAL_API_BASE}/cases`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Không thể thêm benchmark case");
+    event.currentTarget.reset();
+    showToast("Đã thêm benchmark case.", "success");
+    await loadVisualBenchmark({ silent: true });
+  } catch (err) {
+    showToast("Lỗi thêm benchmark case: " + (err.message || err), "error");
+  }
+}
+
+function initVisualBenchmarkListeners() {
+  document.getElementById("btnSeedBenchmarkCases")?.addEventListener("click", seedVisualBenchmarkCases);
+  document.getElementById("btnRunFingerprintBenchmark")?.addEventListener("click", runFingerprintBenchmark);
+  document.getElementById("btnRunGeminiBenchmark")?.addEventListener("click", runGeminiBenchmark);
+  document.getElementById("btnRefreshBenchmark")?.addEventListener("click", () => loadVisualBenchmark());
+  document.getElementById("visualBenchmarkCaseForm")?.addEventListener("submit", addVisualBenchmarkCase);
 }
 
 // Initialize on DOM load
 document.addEventListener("DOMContentLoaded", async () => {
   initAdminAuthListeners();
   initBrandSyncListener();
+  initCatalogSyncListeners();
+  initCatalogVisualSyncListeners();
+  initVisualBenchmarkListeners();
   initDropzone();
   initUploadForm();
   initLiveSearch();
@@ -269,6 +926,10 @@ document.addEventListener("DOMContentLoaded", async () => {
   if (isAuthed) {
     loadStats();
     loadDocuments();
+    loadBrandSyncStatus();
+    loadCatalogSyncStatus();
+    loadCatalogVisualSyncStatus();
+    loadVisualBenchmark();
   }
 });
 
@@ -994,6 +1655,9 @@ function initDropzone() {
       });
     }
   }
+
+  // Cho phép luồng upload dựng lại danh sách chỉ gồm các file cần thử lại.
+  window.renderSelectedKnowledgeFiles = renderSelectedFiles;
 }
 
 function initUploadForm() {
@@ -1050,13 +1714,17 @@ function initUploadForm() {
       progressStatus.textContent = `Chuẩn bị nạp ${selectedFiles.length} file...`;
     }
 
-    const total = selectedFiles.length;
+    const uploadFiles = [...selectedFiles];
+    const total = uploadFiles.length;
     let successCount = 0;
     let failCount = 0;
     let totalChunksIngested = 0;
+    let completedCount = 0;
+    let quotaPause = null;
+    const retryFiles = [];
 
     for (let i = 0; i < total; i++) {
-      const file = selectedFiles[i];
+      const file = uploadFiles[i];
       const card = document.getElementById(`fileItemCard_${i}`);
       const badge = document.getElementById(`fileStatusBadge_${i}`);
 
@@ -1090,7 +1758,17 @@ function initUploadForm() {
 
         if (!res.ok) {
           const errData = await res.json().catch(() => ({}));
-          throw new Error(errData.detail || `Lỗi HTTP ${res.status}`);
+          const detail = errData.detail;
+          if (res.status === 429 && detail && detail.reason === "embedding_quota_exhausted") {
+            const quotaError = new Error("Gemini embedding đã hết quota tạm thời.");
+            quotaError.code = "embedding_quota_exhausted";
+            quotaError.detail = detail;
+            throw quotaError;
+          }
+          const message = typeof detail === "string"
+            ? detail
+            : (detail && detail.message) || `Lỗi HTTP ${res.status}`;
+          throw new Error(message);
         }
 
         const data = await res.json();
@@ -1105,8 +1783,32 @@ function initUploadForm() {
           badge.className = "file-item-status-badge success";
           badge.textContent = `✓ ${data.total_chunks || 0} chunks`;
         }
+        completedCount++;
       } catch (err) {
+        if (err.code === "embedding_quota_exhausted") {
+          quotaPause = err.detail || {};
+          retryFiles.push(...uploadFiles.slice(i));
+
+          if (card) {
+            card.classList.remove("is-uploading", "is-error");
+          }
+          if (badge) {
+            badge.className = "file-item-status-badge pending";
+            badge.textContent = "Tạm dừng do hết quota";
+          }
+          for (let pendingIdx = i + 1; pendingIdx < total; pendingIdx++) {
+            const pendingBadge = document.getElementById(`fileStatusBadge_${pendingIdx}`);
+            if (pendingBadge) {
+              pendingBadge.className = "file-item-status-badge pending";
+              pendingBadge.textContent = "Chờ thử lại";
+            }
+          }
+          break;
+        }
+
         failCount++;
+        retryFiles.push(file);
+        completedCount++;
         if (card) {
           card.classList.remove("is-uploading");
           card.classList.add("is-error");
@@ -1119,21 +1821,28 @@ function initUploadForm() {
       }
 
       // Cập nhật tiến trình sau khi xong file hiện tại
-      const nextPercent = Math.round(((i + 1) / total) * 100);
+      const nextPercent = Math.round((completedCount / total) * 100);
       if (progressBarFill) progressBarFill.style.width = `${nextPercent}%`;
       if (progressPercent) progressPercent.textContent = `${nextPercent}%`;
     }
 
     // Kết thúc quá trình nạp
     if (progressStatus) {
-      if (failCount === 0) {
+      if (quotaPause) {
+        const resumeText = quotaPause.resume_after
+          ? ` Có thể thử lại sau ${new Date(quotaPause.resume_after).toLocaleString("vi-VN")}.`
+          : " Hãy đổi API key hoặc thử lại khi quota được làm mới.";
+        progressStatus.textContent = `Đã tạm dừng sau ${completedCount}/${total} file; còn ${retryFiles.length} file đang chờ.${resumeText}`;
+      } else if (failCount === 0) {
         progressStatus.textContent = `Hoàn tất! Đã nạp thành công toàn bộ ${successCount} file (${totalChunksIngested} chunks).`;
       } else {
         progressStatus.textContent = `Đã nạp ${successCount}/${total} file. Có ${failCount} file gặp lỗi.`;
       }
     }
 
-    if (failCount === 0) {
+    if (quotaPause) {
+      showToast(`Đã tạm dừng do hết quota embedding. ${retryFiles.length} file được giữ lại để thử lại.`, "warning");
+    } else if (failCount === 0) {
       showToast(`Nạp thành công toàn bộ ${successCount} file (${totalChunksIngested} chunks)!`, "success");
     } else if (successCount > 0) {
       showToast(`Đã nạp ${successCount}/${total} file. Có ${failCount} file bị lỗi.`, "warning");
@@ -1146,7 +1855,7 @@ function initUploadForm() {
     loadDocuments(true);
 
     // Nếu toàn bộ thành công, tự động dọn form sau 3 giây
-    if (failCount === 0) {
+    if (!quotaPause && failCount === 0) {
       setTimeout(() => {
         selectedFiles = [];
         document.getElementById("fileInput").value = "";
@@ -1165,8 +1874,11 @@ function initUploadForm() {
         }
       }, 3000);
     } else {
-      // Cho phép người dùng xóa các file bị lỗi
-      removeBtns.forEach(b => { b.style.display = "grid"; });
+      // Chỉ giữ file lỗi thật sự hoặc chưa xử lý để lần thử sau không nạp lại file thành công.
+      selectedFiles = retryFiles;
+      if (typeof window.renderSelectedKnowledgeFiles === "function") {
+        window.renderSelectedKnowledgeFiles();
+      }
     }
 
     btn.disabled = false;

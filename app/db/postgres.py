@@ -2,6 +2,15 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker, Session
 from app.core.config import settings
 from app.models.document import Base
+# Register catalog fingerprint metadata before Base.metadata.create_all().
+from app.models.product_visual_fingerprint import ProductVisualFingerprint  # noqa: F401
+from app.models.rentzy_brand import BrandSyncState, RentzyBrand, RentzyBrandAlias  # noqa: F401
+from app.models.visual_search_evaluation import (  # noqa: F401
+    VisualEmbeddingCache,
+    VisualBenchmarkResult,
+    VisualBenchmarkRun,
+    VisualEvaluationCase,
+)
 from typing import Generator
 import logging
 
@@ -28,11 +37,18 @@ try:
     connect_args = {}
     if "postgresql" in db_url:
         connect_args["connect_timeout"] = 5
+        connect_args.update({
+            "keepalives": 1,
+            "keepalives_idle": 30,
+            "keepalives_interval": 10,
+            "keepalives_count": 5,
+        })
 
     engine = create_engine(
         db_url,
         connect_args=connect_args,
         pool_pre_ping=True,
+        pool_recycle=max(60, settings.DB_POOL_RECYCLE_SECONDS),
         echo=False
     )
     # Test connection

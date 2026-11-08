@@ -29,3 +29,51 @@ docker compose up -d
 --------------------------------------------------------------------------------
 .venv\Scripts\python -m pytest
 ================================================================================
+
+
+5. GHI CHÚ ĐỒNG BỘ CATALOG HÌNH ẢNH TRÊN RENDER:
+--------------------------------------------------------------------------------
+Chuẩn bị Environment Variables trên Render:
+  - DATABASE_URL phải trỏ tới PostgreSQL persistent của Render.
+  - DB_POOL_RECYCLE_SECONDS=300
+  - ENABLE_BRAND_REGISTRY=true
+  - BRAND_SYNC_ON_STARTUP=true
+  - BRAND_CACHE_VERSION_CHECK_SECONDS=60
+  - BRAND_SYNC_STALE_SECONDS=300
+  - ENABLE_CATALOG_FINGERPRINT=true
+  - CATALOG_SYNC_ON_STARTUP=false
+  - CATALOG_SYNC_MAX_WORKERS=6
+  - CATALOG_DB_BATCH_SIZE=150
+  - CATALOG_DB_RETRY_ATTEMPTS=4
+
+Cách khuyên dùng qua trang Admin:
+  1. Deploy phiên bản code mới lên Render và chờ service báo Live.
+  2. Truy cập: https://<ten-service-render>/admin
+  3. Đăng nhập bằng ADMIN_PASSWORD.
+  4. Nhấn "Đồng bộ thương hiệu" và chờ nút trở lại trạng thái bình thường.
+  5. Tại khu vực "Catalog hình ảnh Rentzy", nhấn "Đồng bộ catalog".
+  6. Theo dõi tiến trình đến khi trạng thái chuyển thành "Sẵn sàng".
+  7. Kiểm tra số "Sản phẩm trong cache" và "Fingerprint trong cache" phải lớn hơn 0.
+
+Lưu ý:
+  - Lần đồng bộ đầu tiên có thể mất nhiều thời gian vì phải quét toàn bộ catalog và tải ảnh.
+  - Không restart hoặc redeploy service trong khi trạng thái đang là "Đang đồng bộ".
+  - Những lần sau tiếp tục dùng nút "Đồng bộ catalog"; hệ thống chỉ tải sản phẩm/ảnh mới.
+  - Chỉ dùng "Làm mới toàn bộ" khi ảnh sản phẩm đã thay đổi nhưng URL ảnh vẫn giữ nguyên.
+  - Nút "Đồng bộ thương hiệu" chỉ cập nhật danh sách brand, không thay thế đồng bộ catalog ảnh.
+  - Registry thương hiệu và trạng thái đồng bộ nằm trong PostgreSQL, không phụ thuộc file local của Render.
+  - Đồng bộ thương hiệu/catalog đều chạy background; đóng trang Admin không làm mất dữ liệu đã ghi.
+  - Catalog được ghi theo batch và tự retry kết nối để tránh lỗi SSL bị đóng khi một lượt đồng bộ kéo dài.
+
+Cách dự phòng qua Render Shell:
+  1. Vào Render Dashboard -> chọn Web Service -> Shell.
+  2. Chạy lệnh:
+
+     python -m app.tasks.sync_catalog_fingerprints
+
+  3. Giữ Shell mở cho đến khi kết quả trả về có "success": true.
+
+Kiểm tra trạng thái qua API Admin:
+  GET /api/v1/knowledge/sync-brands/status
+  GET /api/v1/products/catalog-sync-status
+================================================================================

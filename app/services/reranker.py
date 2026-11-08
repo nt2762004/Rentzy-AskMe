@@ -159,7 +159,11 @@ class VisualProductReranker:
 
                 def _fetch_img(idx_cand):
                     idx, c = idx_cand
-                    image_candidates = [c.get("primary_image_url"), *(c.get("image_urls") or [])]
+                    image_candidates = list(dict.fromkeys([
+                        c.get("fingerprint_image_url"),
+                        c.get("primary_image_url"),
+                        *(c.get("image_urls") or []),
+                    ]))
                     for img_url in image_candidates:
                         if not img_url or not str(img_url).startswith("http"):
                             continue

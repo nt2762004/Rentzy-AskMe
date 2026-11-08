@@ -10,6 +10,7 @@ from app.core.config import settings
 from typing import List, Dict, Any, Optional
 import uuid
 import logging
+import time
 
 logger = logging.getLogger(__name__)
 
@@ -23,16 +24,78 @@ class IngestionService:
             self._client = get_qdrant_client()
         return self._client
 
-    def ingest_document(self, db: Session, doc_create: DocumentCreate) -> Document:
-        """Nạp tài liệu mới kèm kiểm tra Idempotent (ghi đè nếu trùng record_id)."""
-        # 0. Kiểm tra nếu record_id đã tồn tại -> Ghi đè (Xóa bản ghi cũ cả Postgres & Qdrant)
-        if doc_create.metadata.record_id:
-            existing_doc = db.query(Document).filter(Document.record_id == doc_create.metadata.record_id).first()
-            if existing_doc:
-                self.delete_document(db, existing_doc.id)
+    def _delete_qdrant_points(
+        self,
+        point_ids: List[str],
+        *,
+        raise_on_error: bool,
+    ) -> bool:
+        """Delete points with bounded retry for cleanup/compensation paths."""
+        clean_ids = list(dict.fromkeys(point_id for point_id in point_ids if point_id))
+        if not clean_ids:
+            return True
+        last_error: Optional[Exception] = None
+        for attempt in range(3):
+            try:
+                self.client.delete(
+                    collection_name=settings.QDRANT_COLLECTION_NAME,
+                    points_selector=models.PointIdsList(points=clean_ids),
+                )
+                return True
+            except Exception as exc:
+                last_error = exc
+                if attempt < 2:
+                    time.sleep(0.25 * (2 ** attempt))
+        if raise_on_error and last_error is not None:
+            raise last_error
+        logger.warning(
+            "[KnowledgeIngestion:QdrantCleanupFailed] Points=%d Error=%s",
+            len(clean_ids),
+            last_error,
+        )
+        return False
 
-        # 1. Tạo Document ID & lưu Postgres
+    def ingest_document(self, db: Session, doc_create: DocumentCreate) -> Document:
+        """Atomically replace one knowledge document with Qdrant compensation."""
+        # Complete all fallible AI work before changing durable state. If Gemini
+        # fails or runs out of quota, the previous document remains untouched.
         doc_id = str(uuid.uuid4())
+        chunks = text_chunker.chunk_document(doc_id=doc_id, doc=doc_create)
+        vectors: List[List[float]] = []
+        if chunks:
+            texts = [chunk["content"] for chunk in chunks]
+            batch_size = 50
+            for offset in range(0, len(texts), batch_size):
+                vectors.extend(
+                    embedding_service.generate_embeddings_batch(
+                        texts[offset:offset + batch_size]
+                    )
+                )
+            if len(vectors) != len(chunks):
+                raise ValueError(
+                    "Embedding count does not match chunk count: "
+                    f"{len(vectors)} != {len(chunks)}"
+                )
+
+        existing_doc: Optional[Document] = None
+        old_point_ids: List[str] = []
+        if doc_create.metadata.record_id:
+            existing_doc = (
+                db.query(Document)
+                .filter(Document.record_id == doc_create.metadata.record_id)
+                .first()
+            )
+            if existing_doc:
+                old_point_ids = [
+                    point_id
+                    for (point_id,) in (
+                        db.query(DocumentChunk.qdrant_point_id)
+                        .filter(DocumentChunk.document_id == existing_doc.id)
+                        .all()
+                    )
+                    if point_id
+                ]
+
         db_doc = Document(
             id=doc_id,
             title=doc_create.title,
@@ -48,39 +111,18 @@ class IngestionService:
             version=doc_create.metadata.version,
             status=doc_create.metadata.status
         )
-        db.add(db_doc)
-
-        # 2. Tạo chunks
-        chunks = text_chunker.chunk_document(doc_id=doc_id, doc=doc_create)
-        if not chunks:
-            db.commit()
-            db.refresh(db_doc)
-            return db_doc
-
-        # Tạo vector embedding theo batch (tối đa 50 chunks/lần) để tăng tốc 15-20x
-        texts = [chk["content"] for chk in chunks]
-        batch_size = 50
-        vectors: List[List[float]] = []
-        for i in range(0, len(texts), batch_size):
-            batch_texts = texts[i:i + batch_size]
-            vectors.extend(embedding_service.generate_embeddings_batch(batch_texts))
-
-        if len(vectors) != len(chunks):
-            raise ValueError(f"Lỗi tạo vector: Số lượng vector ({len(vectors)}) không khớp với số lượng chunks ({len(chunks)})")
-
-        qdrant_points = []
+        db_chunks: List[DocumentChunk] = []
+        qdrant_points: List[models.PointStruct] = []
         for chk, vector in zip(chunks, vectors):
-            # 3. Ghi DocumentChunk vào Postgres
-            db_chunk = DocumentChunk(
-                id=str(uuid.uuid4()),
-                document_id=doc_id,
-                chunk_index=chk["chunk_index"],
-                content=chk["content"],
-                qdrant_point_id=chk["point_id"]
+            db_chunks.append(
+                DocumentChunk(
+                    id=str(uuid.uuid4()),
+                    document_id=doc_id,
+                    chunk_index=chk["chunk_index"],
+                    content=chk["content"],
+                    qdrant_point_id=chk["point_id"],
+                )
             )
-            db.add(db_chunk)
-
-            # 5. Payload cho Qdrant (Lưu toàn bộ Metadata theo cấu trúc mới)
             m = chk["metadata"]
             clean_content = chk.get("clean_content") or chk["content"]
             payload = {
@@ -118,15 +160,43 @@ class IngestionService:
                 payload=payload
             ))
 
-        db.commit()
-        db.refresh(db_doc)
+        new_point_ids = [str(point.id) for point in qdrant_points]
+        qdrant_attempted = False
+        committed = False
+        try:
+            if existing_doc is not None:
+                db.delete(existing_doc)
+            db.add(db_doc)
+            db.add_all(db_chunks)
+            # Catch database/schema errors before the external Qdrant write.
+            db.flush()
 
-        # 6. Push to Qdrant Cloud
-        if qdrant_points:
-            self.client.upsert(
-                collection_name=settings.QDRANT_COLLECTION_NAME,
-                points=qdrant_points
+            if qdrant_points:
+                qdrant_attempted = True
+                self.client.upsert(
+                    collection_name=settings.QDRANT_COLLECTION_NAME,
+                    points=qdrant_points,
+                )
+
+            db.commit()
+            committed = True
+        except Exception:
+            if not committed:
+                db.rollback()
+            if qdrant_attempted:
+                self._delete_qdrant_points(new_point_ids, raise_on_error=False)
+            raise
+
+        # Delete old vectors only after the replacement is durable. Cleanup
+        # failure can leave stale recall points, but cannot destroy new data.
+        if old_point_ids:
+            new_point_id_set = set(new_point_ids)
+            self._delete_qdrant_points(
+                [point_id for point_id in old_point_ids if point_id not in new_point_id_set],
+                raise_on_error=False,
             )
+
+        db.refresh(db_doc)
 
         return db_doc
 

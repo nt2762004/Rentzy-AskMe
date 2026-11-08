@@ -12,7 +12,7 @@
   <link
     href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
     rel="stylesheet" />
-  <link rel="stylesheet" href="/static/css/admin.css?v=3.1" />
+  <link rel="stylesheet" href="/static/css/admin.css?v=3.2" />
 </head>
 
 <body>
@@ -126,6 +126,198 @@
         <div class="stat-value" id="statQdrantVectors">--</div>
         <div class="stat-sub" id="statQdrantSub">Số vector trong Qdrant Cloud</div>
       </article>
+    </section>
+
+    <section class="catalog-sync-card" aria-labelledby="catalogSyncTitle">
+      <div class="catalog-sync-header">
+        <div class="catalog-sync-heading">
+          <div class="section-icon icon-violet" aria-hidden="true">⌁</div>
+          <div>
+            <div class="catalog-title-row">
+              <h2 id="catalogSyncTitle">Catalog hình ảnh Rentzy</h2>
+              <span class="catalog-status-badge is-idle" id="catalogSyncBadge">Chưa kiểm tra</span>
+            </div>
+            <p>Đồng bộ sản phẩm và fingerprint ảnh để chatbot xác minh chính xác thương hiệu, mẫu thiết kế.</p>
+          </div>
+        </div>
+        <div class="catalog-sync-actions">
+          <button type="button" class="btn-catalog btn-catalog-primary" id="btnCatalogSync">
+            Đồng bộ catalog
+          </button>
+          <button type="button" class="btn-catalog btn-catalog-danger" id="btnCatalogForceSync">
+            Làm mới toàn bộ
+          </button>
+          <button type="button" class="btn-catalog btn-catalog-secondary" id="btnCatalogRefreshStatus">
+            Cập nhật trạng thái
+          </button>
+        </div>
+      </div>
+
+      <div class="catalog-progress" id="catalogSyncProgress" hidden>
+        <div class="catalog-progress-copy">
+          <span id="catalogSyncPhase">Đang chuẩn bị...</span>
+          <strong id="catalogSyncPercent">0%</strong>
+        </div>
+        <div class="catalog-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100"
+          aria-valuenow="0" id="catalogSyncProgressbar">
+          <span id="catalogSyncProgressFill" style="width: 0%"></span>
+        </div>
+      </div>
+
+      <div class="catalog-metrics" aria-live="polite">
+        <div class="catalog-metric"><span>Sản phẩm trong cache</span><strong id="catalogProductCount">--</strong></div>
+        <div class="catalog-metric"><span>Fingerprint trong cache</span><strong id="catalogFingerprintCount">--</strong></div>
+        <div class="catalog-metric"><span>Sản phẩm đã quét</span><strong id="catalogProductsSeen">--</strong></div>
+        <div class="catalog-metric"><span>Ảnh đã phát hiện</span><strong id="catalogImagesSeen">--</strong></div>
+        <div class="catalog-metric"><span>Ảnh tải thành công</span><strong id="catalogImagesDownloaded">--</strong></div>
+        <div class="catalog-metric"><span>Ảnh lỗi</span><strong id="catalogFailedImages">--</strong></div>
+      </div>
+
+      <div class="catalog-sync-footer">
+        <span id="catalogSyncMessage">Đăng nhập để kiểm tra trạng thái catalog.</span>
+        <span id="catalogSyncLastRun">Lần chạy gần nhất: --</span>
+      </div>
+    </section>
+
+    <section class="catalog-sync-card" aria-labelledby="catalogVisualSyncTitle">
+      <div class="catalog-sync-header">
+        <div class="catalog-sync-heading">
+          <div class="section-icon icon-violet" aria-hidden="true">V</div>
+          <div>
+            <div class="catalog-title-row">
+              <h2 id="catalogVisualSyncTitle">Catalog visual retrieval</h2>
+              <span class="catalog-status-badge is-idle" id="catalogVisualSyncBadge">Chưa kiểm tra</span>
+            </div>
+            <p>Gemini embedding và NumPy matrix để truy hồi sản phẩm trên toàn catalog khi khác góc chụp, người mẫu hoặc bối cảnh.</p>
+          </div>
+        </div>
+        <div class="catalog-sync-actions">
+          <button type="button" class="btn-catalog btn-catalog-primary" id="btnCatalogVisualSync">Đồng bộ embedding</button>
+          <button type="button" class="btn-catalog btn-catalog-secondary" id="btnCatalogVisualRefreshStatus">Cập nhật trạng thái</button>
+        </div>
+      </div>
+
+      <div class="catalog-progress" id="catalogVisualSyncProgress" hidden>
+        <div class="catalog-progress-copy">
+          <span id="catalogVisualSyncPhase">Đang chuẩn bị...</span>
+          <strong id="catalogVisualSyncPercent">0%</strong>
+        </div>
+        <div class="catalog-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100"
+          aria-valuenow="0" id="catalogVisualSyncProgressbar">
+          <span id="catalogVisualSyncProgressFill" style="width: 0%"></span>
+        </div>
+      </div>
+
+      <div class="catalog-metrics" aria-live="polite">
+        <div class="catalog-metric"><span>Vector trong matrix</span><strong id="catalogVisualPointsCount">--</strong></div>
+        <div class="catalog-metric"><span>Ảnh cần xử lý</span><strong id="catalogVisualImagesTotal">--</strong></div>
+        <div class="catalog-metric"><span>Đã xử lý</span><strong id="catalogVisualImagesProcessed">--</strong></div>
+        <div class="catalog-metric"><span>Đã tạo embedding</span><strong id="catalogVisualImagesEmbedded">--</strong></div>
+        <div class="catalog-metric"><span>Embedding đã cache</span><strong id="catalogVisualImagesSkipped">--</strong></div>
+        <div class="catalog-metric"><span>Ảnh lỗi</span><strong id="catalogVisualImagesFailed">--</strong></div>
+      </div>
+
+      <div class="catalog-sync-footer">
+        <span id="catalogVisualSyncMessage">Đăng nhập để kiểm tra catalog retrieval.</span>
+        <span id="catalogVisualSyncLastRun">Lần chạy gần nhất: --</span>
+      </div>
+    </section>
+
+    <section class="catalog-sync-card" aria-labelledby="visualBenchmarkTitle">
+      <div class="catalog-sync-header">
+        <div class="catalog-sync-heading">
+          <div class="section-icon icon-violet" aria-hidden="true">B</div>
+          <div>
+            <div class="catalog-title-row">
+              <h2 id="visualBenchmarkTitle">Visual retrieval benchmark</h2>
+              <span class="catalog-status-badge is-idle" id="visualBenchmarkBadge">Chưa chạy</span>
+            </div>
+            <p>Tạo bộ ảnh có nhãn và đo baseline trước khi chọn encoder hoặc index lại toàn bộ catalog.</p>
+          </div>
+        </div>
+        <div class="catalog-sync-actions">
+          <button type="button" class="btn-catalog btn-catalog-secondary" id="btnSeedBenchmarkCases">Tạo 100 case catalog</button>
+          <button type="button" class="btn-catalog btn-catalog-primary" id="btnRunFingerprintBenchmark">Chạy baseline fingerprint</button>
+          <button type="button" class="btn-catalog btn-catalog-primary" id="btnRunGeminiBenchmark">Chạy Gemini benchmark</button>
+          <button type="button" class="btn-catalog btn-catalog-secondary" id="btnRefreshBenchmark">Cập nhật</button>
+        </div>
+      </div>
+
+      <div class="benchmark-config-row">
+        <label>
+          <span>Gemini dimension</span>
+          <select id="benchmarkGeminiDimension">
+            <option value="768" selected>768 (khuyến nghị thử trước)</option>
+            <option value="1536">1.536</option>
+            <option value="3072">3.072</option>
+          </select>
+        </label>
+        <label>
+          <span>Candidate products</span>
+          <input type="number" id="benchmarkCandidatePool" min="10" max="2000" value="100">
+        </label>
+        <label>
+          <span>Ảnh mỗi sản phẩm</span>
+          <input type="number" id="benchmarkImagesPerProduct" min="1" max="6" value="1">
+        </label>
+        <span class="benchmark-quota-note">Free Tier: background tối đa 60 RPM, online query được ưu tiên.</span>
+      </div>
+
+      <div class="catalog-progress" id="visualBenchmarkProgress" hidden>
+        <div class="catalog-progress-copy">
+          <span id="visualBenchmarkPhase">Đang chạy benchmark...</span>
+          <strong id="visualBenchmarkPercent">0%</strong>
+        </div>
+        <div class="catalog-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100"
+          aria-valuenow="0" id="visualBenchmarkProgressbar">
+          <span id="visualBenchmarkProgressFill" style="width: 0%"></span>
+        </div>
+      </div>
+
+      <div class="catalog-metrics" aria-live="polite">
+        <div class="catalog-metric"><span>Case đang hoạt động</span><strong id="visualBenchmarkCaseCount">--</strong></div>
+        <div class="catalog-metric"><span>Top-1 accuracy</span><strong id="visualBenchmarkTop1">--</strong></div>
+        <div class="catalog-metric"><span>Top-5 recall</span><strong id="visualBenchmarkTop5">--</strong></div>
+        <div class="catalog-metric"><span>Brand accuracy</span><strong id="visualBenchmarkBrand">--</strong></div>
+        <div class="catalog-metric"><span>Exact precision</span><strong id="visualBenchmarkExact">--</strong></div>
+        <div class="catalog-metric"><span>Latency P95</span><strong id="visualBenchmarkP95">--</strong></div>
+      </div>
+
+      <form class="benchmark-case-form" id="visualBenchmarkCaseForm">
+        <label>
+          <span>URL ảnh query</span>
+          <input type="url" id="benchmarkImageUrl" placeholder="https://..." required>
+        </label>
+        <label>
+          <span>Product ID đúng</span>
+          <input type="text" id="benchmarkProductId" placeholder="Để trống nếu không có trong catalog">
+        </label>
+        <label>
+          <span>Brand ID đúng</span>
+          <input type="text" id="benchmarkBrandId" placeholder="Không bắt buộc">
+        </label>
+        <label>
+          <span>Loại case</span>
+          <select id="benchmarkCaseType">
+            <option value="catalog_original">Ảnh catalog gốc</option>
+            <option value="cross_angle">Khác góc chụp</option>
+            <option value="cross_model">Khác người mẫu</option>
+            <option value="screenshot_crop">Screenshot / crop</option>
+            <option value="similar_other_brand">Tương tự khác brand</option>
+            <option value="not_in_catalog">Không có trong catalog</option>
+          </select>
+        </label>
+        <button type="submit" class="btn-catalog btn-catalog-primary">Thêm case</button>
+      </form>
+
+      <div class="benchmark-case-list" id="visualBenchmarkCaseList">
+        <span>Chưa tải danh sách benchmark.</span>
+      </div>
+
+      <div class="catalog-sync-footer">
+        <span id="visualBenchmarkMessage">Đăng nhập để kiểm tra benchmark.</span>
+        <span id="visualBenchmarkLastRun">Lần chạy gần nhất: --</span>
+      </div>
     </section>
 
     <section class="workspace-grid">
@@ -358,7 +550,7 @@
     </section>
   </div>
   <div class="toast-container" id="toastContainer" aria-live="polite" aria-atomic="true"></div>
-  <script src="/static/js/admin.js?v=3.0"></script>
+  <script src="/static/js/admin.js?v=3.2"></script>
 </body>
 
 </html>

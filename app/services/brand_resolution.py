@@ -21,6 +21,37 @@ EVIDENCE_WEIGHTS: Dict[str, float] = {
     "knowledge_graph": 0.18,
 }
 
+VERIFIED_BRAND_SOURCES = {
+    "rentzy_direct_product",
+    "rentzy_catalog_exact",
+    "exact_image_bytes",
+    "perceptual_image_match",
+    "regional_perceptual_match",
+    "garment_ocr_verified",
+}
+
+
+def is_brand_identity_verified(
+    *,
+    source: Optional[str],
+    confidence: float = 0.0,
+    has_direct_rentzy_product: bool = False,
+    explicitly_verified: bool = False,
+    min_lens_confidence: float = 0.72,
+) -> bool:
+    """Return whether a brand is strong enough to constrain catalog recall.
+
+    Registry membership only establishes that a brand exists on Rentzy.  It is
+    deliberately excluded here: a weak Lens/Gemini hint must remain a hypothesis
+    until first-party, OCR, exact-image or promoted Lens evidence verifies it.
+    """
+    if explicitly_verified or has_direct_rentzy_product:
+        return True
+    normalized_source = (source or "unverified").strip().lower()
+    if normalized_source in VERIFIED_BRAND_SOURCES:
+        return True
+    return normalized_source == "google_lens" and float(confidence or 0.0) >= min_lens_confidence
+
 
 @dataclass(frozen=True)
 class BrandEvidence:
@@ -92,7 +123,15 @@ def resolve_brand_override(
     # A promoted Lens brand has already passed the upstream evidence resolver;
     # confidence can be absent in older callers, so provenance is authoritative.
     verified_lens = source == "google_lens"
-    first_party = any(item in {"direct_rentzy_product", "exact_image_bytes"} for item in evidence)
+    first_party = any(
+        item in {
+            "direct_rentzy_product",
+            "exact_image_bytes",
+            "perceptual_image_match",
+            "regional_perceptual_match",
+        }
+        for item in evidence
+    )
 
     min_score = 0.95 if verified_lens else 0.92
     required_evidence = 2 if verified_lens else 1

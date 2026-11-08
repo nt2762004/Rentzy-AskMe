@@ -5,13 +5,53 @@ Tools for Product Agent — Tìm kiếm sản phẩm trong kho trang phục Rent
 import logging
 from typing import Any, Dict, List, Optional
 
-from app.services.embedder import embedding_service
-from app.services.product_search import visual_product_search_service
+from app.services.rentzy_brands import normalize_brand_key
+from app.services.rentzy_catalog import rentzy_catalog_service
 
 logger = logging.getLogger(__name__)
 
 # Bộ đệm lưu trữ danh sách sản phẩm gần nhất mà tool tìm thấy
 _last_tool_products: List[Dict[str, Any]] = []
+
+
+def find_rentzy_products(
+    query: str,
+    *,
+    min_price: Optional[int] = None,
+    max_price: Optional[int] = None,
+    size: Optional[str] = None,
+    color: Optional[str] = None,
+    category: Optional[str] = None,
+    limit: int = 4,
+) -> List[Dict[str, Any]]:
+    """Search the live Rentzy API and apply conservative business filters."""
+    candidates = rentzy_catalog_service.search_products(
+        query,
+        page=1,
+        page_size=max(10, limit * 3),
+        max_pages=3,
+    )
+    filtered: List[Dict[str, Any]] = []
+    for product in candidates:
+        price = int(product.get("rental_price") or 0)
+        if min_price and price and price < min_price:
+            continue
+        if max_price and price and price > max_price:
+            continue
+        available_sizes = [str(value).upper() for value in (product.get("available_sizes") or [])]
+        if size and available_sizes and size.upper() not in available_sizes:
+            continue
+        product_blob = normalize_brand_key(
+            f"{product.get('name', '')} {product.get('category', '')} {product.get('color', '')}"
+        )
+        if color and normalize_brand_key(color) not in product_blob:
+            continue
+        if category and normalize_brand_key(category) not in product_blob:
+            # Category vocabularies differ between the API and chatbot. Treat
+            # this as a soft filter so valid API search results are not erased.
+            pass
+        filtered.append(product)
+    return filtered[:limit]
 
 
 def get_last_tool_products() -> List[Dict[str, Any]]:
@@ -61,15 +101,14 @@ def search_rentzy_catalog(
     )
 
     try:
-        query_vector = embedding_service.generate_embedding(query)
-        products = visual_product_search_service.search_by_vector(
-            query_vector=query_vector,
-            top_k=limit,
+        products = find_rentzy_products(
+            query,
             min_price=min_price,
             max_price=max_price,
             size=size,
             category=category,
             color=color,
+            limit=limit,
         )
 
         _last_tool_products = products

@@ -19,6 +19,7 @@ from app.services.llm import llm_service
 from app.agents.product.state import ProductAgentState
 from app.agents.product.tools import (
     search_rentzy_catalog,
+    find_rentzy_products,
     get_last_tool_products,
     clear_last_tool_products,
 )
@@ -27,8 +28,6 @@ from app.agents.product.prompts import (
     build_product_prompt,
     build_product_image_stylist_prompt,
 )
-from app.services.embedder import embedding_service
-from app.services.product_search import visual_product_search_service
 from app.agents.product.constraints import parse_user_constraints
 from app.agents.product.vision import product_vision_analyzer
 
@@ -335,17 +334,16 @@ def retrieve_product_knowledge_node(state: ProductAgentState) -> Dict[str, Any]:
             elif any(b in clean_msg for b in ["300k", "500k", "800k", "dưới", "triệu"]) and not any(w in clean_msg for w in ["đầm", "váy", "áo", "quần", "set"]):
                 query_text = "đầm váy dự tiệc sang trọng thanh lịch"
 
-            query_vec = embedding_service.generate_embedding(query_text)
-            products = visual_product_search_service.search_by_vector(
-                query_vector=query_vec,
-                top_k=3,
+            products = find_rentzy_products(
+                query_text,
                 min_price=constraints.get("min_price"),
                 max_price=constraints.get("max_price"),
                 size=constraints.get("size"),
                 category=constraints.get("category"),
                 color=constraints.get("color"),
+                limit=3,
             )
-            logger.info("  └── [ProductAgent:CatalogDB] Tìm thấy %d sản phẩm tương đồng từ Qdrant cho query='%s'", len(products), query_text)
+            logger.info("  └── [ProductAgent:CatalogAPI] Tìm thấy %d sản phẩm từ Rentzy API cho query='%s'", len(products), query_text)
         except Exception as exc:
             logger.warning("  └── [ProductAgent:CatalogDB] Lỗi tìm sản phẩm vector: %s", exc)
     else:
@@ -371,7 +369,7 @@ def retrieve_product_knowledge_node(state: ProductAgentState) -> Dict[str, Any]:
 def generate_product_response_node(state: ProductAgentState) -> Dict[str, Any]:
     """
     Sinh câu trả lời bằng Gemini với prompt chuyên biệt của Product Agent.
-    Nếu có ảnh: Kích hoạt Google Lens Fashion Mode (Nhận diện thiết kế, thương hiệu & tra cứu bài viết liên quan).
+    Nếu có ảnh: Kích hoạt catalog-first retrieval; Lens chỉ là external fallback.
     Nếu need_clarification == True: Hỏi làm rõ nhu cầu theo đúng chủ đề, KHÔNG kèm sản phẩm và KHÔNG đưa Showroom/Hotline.
     """
     if state.get("image_bytes"):
@@ -379,7 +377,7 @@ def generate_product_response_node(state: ProductAgentState) -> Dict[str, Any]:
         user_msg = state.get("message") or ""
 
         logger.info(
-            "  └── [ProductAgent:Vision] Khởi chạy Google Lens Fashion Mode (Size: %d KB)...",
+            "  └── [ProductAgent:Vision] Khởi chạy Catalog-first Visual Retrieval (Size: %d KB)...",
             len(clean_bytes) // 1024,
         )
 
@@ -435,7 +433,7 @@ def generate_product_response_node(state: ProductAgentState) -> Dict[str, Any]:
                 "features": analysis.get("silhouette") or analysis.get("material", ""),
             }
         except Exception as exc:
-            logger.error("  └── [ProductAgent:Vision:Error] Lỗi phân tích ảnh Google Lens: %s", exc)
+            logger.error("  └── [ProductAgent:Vision:Error] Lỗi catalog visual retrieval: %s", exc)
             reply = (
                 "Dạ Rentzy đã nhận được bức ảnh từ Nàng nhưng tạm thời kết nối thị giác đang bận. "
                 "Nàng có thể gửi lại hoặc nhắn tin miêu tả thêm kiểu dáng để Rentzy tư vấn chi tiết nhé!"

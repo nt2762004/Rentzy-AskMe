@@ -1,0 +1,432 @@
+"""Catalog-first visual retrieval backed by a versioned NumPy matrix."""
+
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+import httpx
+import numpy as np
+
+from app.core.config import settings
+from app.db.postgres import SessionLocal
+from app.models.product_visual_fingerprint import ProductVisualFingerprint
+from app.services.visual_embedding_store import (
+    EmbeddingQuotaExhausted,
+    GeminiCachedEmbeddingProvider,
+    PendingVisualEmbedding,
+)
+
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class CatalogVisualCandidate:
+    product: Dict[str, Any]
+    score: float
+    rank: int
+    matched_image_url: str
+
+
+class CatalogVisualRetrievalService:
+    """One managed encoder plus a small in-memory exact cosine index."""
+
+    def __init__(self) -> None:
+        self._sync_lock = threading.Lock()
+        self._matrix_lock = threading.RLock()
+        self._matrix: Optional[np.ndarray] = None
+        self._metadata: Tuple[Dict[str, Any], ...] = ()
+        self._status_lock = threading.Lock()
+        self._status: Dict[str, Any] = {
+            "running": False,
+            "phase": "idle",
+            "model_name": settings.EMBEDDING_MODEL_NAME,
+            "dimension": settings.CATALOG_RETRIEVAL_DIMENSION,
+            "preprocessing_version": settings.CATALOG_RETRIEVAL_PREPROCESSING_VERSION,
+            "catalog_products": 0,
+            "selected_products": 0,
+            "images_total": 0,
+            "images_processed": 0,
+            "images_embedded": 0,
+            "images_cached": 0,
+            "images_failed": 0,
+            "images_remaining": 0,
+            "matrix_vectors": 0,
+            "matrix_products": 0,
+            "coverage": 0.0,
+            "ready": False,
+            "last_started_at": None,
+            "last_finished_at": None,
+            "last_error": None,
+            "pause_reason": None,
+            "resume_after": None,
+            "last_result": None,
+        }
+
+    def _provider(self) -> GeminiCachedEmbeddingProvider:
+        return GeminiCachedEmbeddingProvider(
+            output_dimensionality=settings.CATALOG_RETRIEVAL_DIMENSION,
+            preprocessing_version=settings.CATALOG_RETRIEVAL_PREPROCESSING_VERSION,
+        )
+
+    def _update_status(self, **values: Any) -> None:
+        with self._status_lock:
+            self._status.update(values)
+
+    def status(self) -> Dict[str, Any]:
+        with self._status_lock:
+            return dict(self._status)
+
+    @staticmethod
+    def _row_payload(row: ProductVisualFingerprint) -> Dict[str, Any]:
+        return {
+            "product_id": str(row.product_id),
+            "name": row.product_name,
+            "brand_id": str(row.brand_id) if row.brand_id is not None else None,
+            "brand_name": row.brand_name,
+            "brand": row.brand_name,
+            "category": row.category,
+            "image_url": row.image_url,
+            "primary_image_url": row.primary_image_url or row.image_url,
+            "detail_url": row.detail_url,
+            "description": row.description or "",
+            "rental_price": row.rental_price,
+            "sale_price": row.sale_price,
+            "content_sha256": row.content_sha256,
+            "image_role": row.image_role,
+        }
+
+    @staticmethod
+    def _representative_rows(
+        *,
+        max_products: Optional[int] = None,
+    ) -> Tuple[List[Dict[str, Any]], int]:
+        session = SessionLocal()
+        try:
+            rows = (
+                session.query(ProductVisualFingerprint)
+                .filter(ProductVisualFingerprint.is_active.is_(True))
+                .all()
+            )
+            by_product: Dict[str, List[ProductVisualFingerprint]] = {}
+            for row in rows:
+                by_product.setdefault(str(row.product_id), []).append(row)
+        finally:
+            session.close()
+
+        product_ids = sorted(by_product)
+        total_products = len(product_ids)
+        if max_products is not None:
+            product_ids = product_ids[: max(1, int(max_products))]
+
+        selected: List[Dict[str, Any]] = []
+        per_product = max(1, int(settings.CATALOG_RETRIEVAL_IMAGES_PER_PRODUCT))
+        for product_id in product_ids:
+            product_rows = sorted(
+                by_product[product_id],
+                key=lambda row: (
+                    0 if row.image_role == "primary" else 1,
+                    row.image_url,
+                ),
+            )
+            selected.extend(
+                CatalogVisualRetrievalService._row_payload(row)
+                for row in product_rows[:per_product]
+            )
+        return selected, total_products
+
+    def reload_from_cache(self, *, max_products: Optional[int] = None) -> Dict[str, Any]:
+        rows, total_products = self._representative_rows(max_products=max_products)
+        provider = self._provider()
+        cached = provider.load_many([row["content_sha256"] for row in rows])
+        vectors: List[np.ndarray] = []
+        metadata: List[Dict[str, Any]] = []
+        for row in rows:
+            vector = cached.get(row["content_sha256"])
+            if vector is None:
+                continue
+            vectors.append(vector)
+            metadata.append(row)
+
+        matrix = (
+            np.stack(vectors).astype(np.float32, copy=False)
+            if vectors
+            else None
+        )
+        with self._matrix_lock:
+            self._matrix = matrix
+            self._metadata = tuple(metadata)
+
+        selected_products = len({row["product_id"] for row in rows})
+        matrix_products = len({row["product_id"] for row in metadata})
+        coverage = (matrix_products / selected_products) if selected_products else 0.0
+        complete_catalog = selected_products == total_products
+        ready = bool(
+            matrix is not None
+            and complete_catalog
+            and coverage >= settings.CATALOG_RETRIEVAL_MIN_COVERAGE
+        )
+        self._update_status(
+            catalog_products=total_products,
+            selected_products=selected_products,
+            images_total=len(rows),
+            images_processed=len(metadata),
+            images_cached=len(metadata),
+            matrix_vectors=len(metadata),
+            matrix_products=matrix_products,
+            coverage=round(coverage, 4),
+            ready=ready,
+        )
+        logger.info(
+            "[CatalogRetrieval:Matrix] vectors=%d products=%d/%d coverage=%.1f%% ready=%s",
+            len(metadata),
+            matrix_products,
+            total_products,
+            coverage * 100.0,
+            ready,
+        )
+        return self.status()
+
+    def sync(self, *, max_products: Optional[int] = None) -> Dict[str, Any]:
+        if not self._sync_lock.acquire(blocking=False):
+            return {"success": False, "reason": "sync_already_running", **self.status()}
+
+        started_at = datetime.now(timezone.utc).isoformat()
+        self._update_status(
+            running=True,
+            phase="preparing",
+            images_processed=0,
+            images_embedded=0,
+            images_failed=0,
+            images_remaining=0,
+            last_started_at=started_at,
+            last_error=None,
+            pause_reason=None,
+            resume_after=None,
+            last_result=None,
+        )
+        try:
+            rows, total_products = self._representative_rows(max_products=max_products)
+            selected_products = len({row["product_id"] for row in rows})
+            provider = self._provider()
+            cached = provider.load_many([row["content_sha256"] for row in rows])
+            missing = [row for row in rows if row["content_sha256"] not in cached]
+            self._update_status(
+                phase="embedding_catalog",
+                catalog_products=total_products,
+                selected_products=selected_products,
+                images_total=len(rows),
+                images_cached=len(rows) - len(missing),
+                images_processed=len(rows) - len(missing),
+            )
+
+            cached_count = len(rows) - len(missing)
+            processed = cached_count
+            embedded = 0
+            failed = 0
+            pending: List[PendingVisualEmbedding] = []
+            quota_pause: Optional[EmbeddingQuotaExhausted] = None
+            checkpoint_size = max(1, settings.CATALOG_RETRIEVAL_DB_BATCH_SIZE)
+            timeout = max(3.0, settings.CATALOG_RETRIEVAL_DOWNLOAD_TIMEOUT)
+            with httpx.Client(timeout=timeout, follow_redirects=True) as client:
+                for row in missing:
+                    try:
+                        response = client.get(row["image_url"])
+                        response.raise_for_status()
+                        if len(response.content) < 500:
+                            raise ValueError("image_too_small")
+                        actual_sha = provider.content_sha256(response.content)
+                        if actual_sha != row["content_sha256"]:
+                            raise ValueError("catalog_content_sha_changed; run catalog sync first")
+                        vector = provider.generate(response.content, priority="background")
+                        pending.append(
+                            PendingVisualEmbedding(
+                                content_sha256=actual_sha,
+                                vector=vector,
+                                image_url=row["image_url"],
+                                product_id=row["product_id"],
+                            )
+                        )
+                        embedded += 1
+                        if len(pending) >= checkpoint_size:
+                            provider.save_many(pending)
+                            pending.clear()
+                    except EmbeddingQuotaExhausted as exc:
+                        quota_pause = exc
+                        if pending:
+                            provider.save_many(pending)
+                            pending.clear()
+                        logger.warning(
+                            "[CatalogRetrieval:QuotaPaused] Scope=%s RetryAfter=%s "
+                            "Processed=%d/%d Embedded=%d",
+                            exc.quota_scope,
+                            exc.retry_after_seconds,
+                            processed,
+                            len(rows),
+                            embedded,
+                        )
+                        break
+                    except Exception as exc:
+                        failed += 1
+                        logger.warning(
+                            "[CatalogRetrieval:ImageError] Product=%s URL=%s Error=%s",
+                            row["product_id"],
+                            row["image_url"],
+                            exc,
+                        )
+                    processed += 1
+                    self._update_status(
+                        images_processed=processed,
+                        images_embedded=embedded,
+                        images_failed=failed,
+                        images_remaining=max(0, len(rows) - processed),
+                    )
+            if pending:
+                provider.save_many(pending)
+
+            if quota_pause is not None:
+                result = self.reload_from_cache(max_products=max_products)
+                finished_at = datetime.now(timezone.utc)
+                resume_after = (
+                    finished_at + timedelta(seconds=quota_pause.retry_after_seconds)
+                    if quota_pause.retry_after_seconds is not None
+                    else None
+                )
+                cached_total = int(result.get("matrix_vectors", 0))
+                paused_result = {
+                    "success": False,
+                    "paused": True,
+                    "reason": "embedding_quota_exhausted",
+                    "quota_scope": quota_pause.quota_scope,
+                    "catalog_products": total_products,
+                    "selected_products": selected_products,
+                    "images_total": len(rows),
+                    "images_cached": cached_total,
+                    "images_embedded": embedded,
+                    "images_failed": failed,
+                    "images_remaining": max(0, len(rows) - cached_total),
+                    "matrix_vectors": result.get("matrix_vectors", 0),
+                    "matrix_products": result.get("matrix_products", 0),
+                    "coverage": result.get("coverage", 0.0),
+                    "ready": result.get("ready", False),
+                    "resume_after": resume_after.isoformat() if resume_after else None,
+                }
+                self._update_status(
+                    running=False,
+                    phase="paused_quota",
+                    images_embedded=embedded,
+                    images_failed=failed,
+                    images_remaining=paused_result["images_remaining"],
+                    pause_reason="embedding_quota_exhausted",
+                    resume_after=paused_result["resume_after"],
+                    last_finished_at=finished_at.isoformat(),
+                    last_error=None,
+                    last_result=paused_result,
+                )
+                return {**result, **paused_result}
+
+            self._update_status(phase="loading_matrix")
+            result = self.reload_from_cache(max_products=max_products)
+            finished_at = datetime.now(timezone.utc).isoformat()
+            final_result = {
+                "success": True,
+                "catalog_products": total_products,
+                "selected_products": selected_products,
+                "images_total": len(rows),
+                "images_cached": cached_count,
+                "images_embedded": embedded,
+                "images_failed": failed,
+                "images_remaining": max(0, len(rows) - int(result.get("matrix_vectors", 0))),
+                "matrix_vectors": result.get("matrix_vectors", 0),
+                "matrix_products": result.get("matrix_products", 0),
+                "coverage": result.get("coverage", 0.0),
+                "ready": result.get("ready", False),
+            }
+            self._update_status(
+                running=False,
+                phase="complete",
+                images_remaining=final_result["images_remaining"],
+                pause_reason=None,
+                resume_after=None,
+                last_finished_at=finished_at,
+                last_result=final_result,
+            )
+            logger.info("[CatalogRetrieval:SyncDone] %s", self.status())
+            return {**result, **final_result}
+        except Exception as exc:
+            self._update_status(
+                running=False,
+                phase="error",
+                last_finished_at=datetime.now(timezone.utc).isoformat(),
+                last_error=str(exc),
+            )
+            logger.exception("[CatalogRetrieval:SyncError] %s", exc)
+            return {"success": False, "error": str(exc), **self.status()}
+        finally:
+            self._sync_lock.release()
+
+    def search(
+        self,
+        image_bytes: bytes,
+        *,
+        top_k: Optional[int] = None,
+        allow_partial: bool = False,
+    ) -> List[CatalogVisualCandidate]:
+        if not settings.CATALOG_RETRIEVAL_ENABLED:
+            return []
+        snapshot = self.status()
+        if not snapshot.get("matrix_vectors"):
+            self.reload_from_cache()
+            snapshot = self.status()
+        if not allow_partial and not snapshot.get("ready"):
+            logger.info(
+                "[CatalogRetrieval:Unavailable] matrix coverage=%.1f%%",
+                float(snapshot.get("coverage") or 0.0) * 100.0,
+            )
+            return []
+
+        provider = self._provider()
+        started = time.perf_counter()
+        # User query vectors are ephemeral and are never persisted to the
+        # catalog embedding cache.
+        query = provider.embed(image_bytes, priority="online", persist=False)
+        with self._matrix_lock:
+            matrix = self._matrix
+            metadata = self._metadata
+        if matrix is None or not metadata:
+            return []
+
+        similarities = matrix @ query
+        best_by_product: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+        for index, score in enumerate(similarities.tolist()):
+            item = metadata[index]
+            product_id = item["product_id"]
+            current = best_by_product.get(product_id)
+            if current is None or score > current[0]:
+                best_by_product[product_id] = (float(score), item)
+        ranked = sorted(best_by_product.values(), key=lambda item: item[0], reverse=True)
+        limit = max(1, int(top_k or settings.CATALOG_RETRIEVAL_TOP_K))
+        results = [
+            CatalogVisualCandidate(
+                product={**item, "similarity_score": round(score, 6)},
+                score=score,
+                rank=rank,
+                matched_image_url=item["image_url"],
+            )
+            for rank, (score, item) in enumerate(ranked[:limit], start=1)
+        ]
+        logger.info(
+            "[CatalogRetrieval:Search] candidates=%d top_score=%.4f latency=%.1fms",
+            len(results),
+            results[0].score if results else 0.0,
+            (time.perf_counter() - started) * 1000.0,
+        )
+        return results
+
+
+catalog_visual_retrieval_service = CatalogVisualRetrievalService()

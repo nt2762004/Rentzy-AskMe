@@ -8,7 +8,9 @@ import json
 import logging
 import os
 import re
+import time
 import unicodedata
+from datetime import datetime, timedelta, timezone
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -105,38 +107,6 @@ COMPOUND_PHRASE_COLLISIONS: Dict[str, Set[str]] = {
     },
 }
 
-# Danh mục Acronym / Monogram / Ký hiệu viết tắt & logo thêu trên trang phục đối tác Rentzy
-BRAND_ACRONYMS_AND_MONOGRAMS: Dict[str, str] = {
-    # Thể thao & Golf
-    "aw": "Azureway Golf",
-    "azureway": "Azureway Golf",
-    "tpw": "Azureway Golf",  # Chữ thêu trên nón golf của Azureway
-    "fl": "Fair Liar",
-    "fairliar": "Fair Liar",
-    "hz": "Hazzys",
-    "hazzys": "Hazzys",
-    "pxg": "PXG",
-    "pgm": "PGM",
-    "anta": "Anta",
-    # Thời trang thiết kế cao cấp
-    "6do": "SIXDO",
-    "sixdo": "SIXDO",
-    "dchic": "D.CHIC",
-    "d.chic": "D.CHIC",
-    "cc": "Cindy C",
-    "cindyc": "Cindy C",
-    "elpis": "ELPIS CLOTHING",
-    "aeva": "AEVA Atelier",
-    "21six": "21SIX",
-    "lallure": "L'allure",
-    "lavierge": "La Vierge",
-    "leciel": "Le Ciel",
-    "nem": "NEM Fashion",
-    "ivy": "IVY moda",
-    "ivymoda": "IVY moda",
-}
-
-
 def sanitize_url_for_brand_matching(url: str) -> str:
     """Loại bỏ các path slug kỹ thuật TMĐT khỏi URL trước khi quét thương hiệu."""
     if not url or not isinstance(url, str):
@@ -182,8 +152,354 @@ class RentzyBrandService:
         self._alias_map: Dict[str, Dict[str, Any]] = {}
         # Danh sách alias có độ dài giảm dần để ưu tiên so khớp chuỗi dài trước
         self._sorted_aliases: List[Tuple[str, Dict[str, Any]]] = []
+        self._registry_version = 0
+        self._last_version_check = 0.0
 
         self._load_brands()
+
+    def _maybe_refresh_database_cache(self) -> None:
+        from app.core.config import settings
+
+        if not settings.ENABLE_BRAND_REGISTRY:
+            return
+        now = time.monotonic()
+        if now - self._last_version_check < max(5, settings.BRAND_CACHE_VERSION_CHECK_SECONDS):
+            return
+        self._last_version_check = now
+        try:
+            from app.db.postgres import SessionLocal
+            from app.models.rentzy_brand import BrandSyncState
+
+            session = SessionLocal()
+            try:
+                state = session.get(BrandSyncState, "rentzy_api")
+                version = int(state.registry_version or 0) if state else 0
+            finally:
+                session.close()
+            if version > self._registry_version:
+                self._load_from_database()
+                self._registry_version = version
+        except Exception as exc:
+            logger.debug("[RentzyBrandService:VersionCheck] %s", exc)
+
+    @staticmethod
+    def _generated_aliases(brand_name: str) -> Set[str]:
+        """Generate aliases from brand-owned text without brand-specific code."""
+        aliases: Set[str] = set()
+        normalized = normalize_brand_key(brand_name)
+        if normalized:
+            aliases.add(normalized)
+        parts = re.split(r"[/–\-&|x]|\bby\b", brand_name, flags=re.IGNORECASE)
+        for part in parts:
+            clean = normalize_brand_key(part)
+            if clean and len(clean) >= 4 and clean not in GENERIC_BRAND_STOPWORDS:
+                aliases.add(clean)
+        words = [word for word in normalized.split() if word not in GENERIC_BRAND_STOPWORDS]
+        if len(words) >= 2:
+            acronym = "".join(word[0] for word in words if word)
+            if len(acronym) >= 2:
+                aliases.add(acronym)
+        return aliases
+
+    def _load_from_database(self) -> bool:
+        try:
+            from app.db.postgres import SessionLocal
+            from app.models.rentzy_brand import BrandSyncState, RentzyBrand
+
+            session = SessionLocal()
+            try:
+                rows = session.query(RentzyBrand).filter(RentzyBrand.is_active.is_(True)).all()
+                if not rows:
+                    return False
+                brands: List[Dict[str, Any]] = []
+                for row in rows:
+                    try:
+                        payload = json.loads(row.source_payload or "{}")
+                    except (TypeError, json.JSONDecodeError):
+                        payload = {}
+                    payload.update({"id": row.brand_id, "name": row.name, "isEnabled": row.is_active})
+                    brands.append(payload)
+                self._brands = brands
+                self._build_indexes()
+                state = session.get(BrandSyncState, "rentzy_api")
+                self._registry_version = int(state.registry_version or 0) if state else 0
+                logger.info("[RentzyBrandService:DB] Đã nạp %d thương hiệu persistent từ PostgreSQL", len(brands))
+                return True
+            finally:
+                session.close()
+        except Exception as exc:
+            logger.warning("[RentzyBrandService:DBFallback] Không thể nạp registry PostgreSQL: %s", exc)
+            return False
+
+    def _persist_brands(
+        self,
+        brands: List[Dict[str, Any]],
+        *,
+        complete_snapshot: bool = False,
+        complete_sync: bool = False,
+    ) -> Dict[str, int]:
+        """Upsert canonical brands and generated aliases in one short transaction."""
+        from app.db.postgres import SessionLocal
+        from app.models.rentzy_brand import BrandSyncState, RentzyBrand, RentzyBrandAlias
+
+        session = SessionLocal()
+        inserted = 0
+        updated = 0
+        now = datetime.now(timezone.utc)
+        try:
+            valid = {
+                int(item["id"]): item
+                for item in brands
+                if isinstance(item, dict) and item.get("id") is not None and item.get("name")
+            }
+            existing = {
+                row.brand_id: row
+                for row in session.query(RentzyBrand).filter(RentzyBrand.brand_id.in_(list(valid))).all()
+            } if valid else {}
+            aliases_by_brand: Dict[int, Dict[str, Any]] = {}
+            if valid:
+                for alias_row in session.query(RentzyBrandAlias).filter(
+                    RentzyBrandAlias.brand_id.in_(list(valid))
+                ).all():
+                    aliases_by_brand.setdefault(alias_row.brand_id, {})[alias_row.normalized_alias] = alias_row
+            for brand_id, item in valid.items():
+                name = str(item.get("name") or "").strip()
+                row = existing.get(brand_id)
+                if row is None:
+                    row = RentzyBrand(brand_id=brand_id)
+                    session.add(row)
+                    inserted += 1
+                else:
+                    updated += 1
+                row.name = name
+                row.normalized_name = normalize_brand_key(name)
+                logo = item.get("logo") or item.get("logoUrl")
+                row.logo_url = f"https://img.rentzy.vn{logo}" if str(logo or "").startswith("/") else logo
+                row.website_url = item.get("website") or item.get("websiteUrl")
+                row.source_payload = json.dumps(item, ensure_ascii=False)
+                row.is_active = bool(item.get("isEnabled", True))
+                row.source_updated_at = str(item.get("updatedAt") or "") or None
+                row.synced_at = now
+
+                alias_rows = aliases_by_brand.get(brand_id, {})
+                generated = self._generated_aliases(name)
+                for alias_value in generated:
+                    alias_row = alias_rows.get(alias_value)
+                    if alias_row is None:
+                        alias_row = RentzyBrandAlias(
+                            brand_id=brand_id,
+                            alias=alias_value,
+                            normalized_alias=alias_value,
+                            alias_type="generated",
+                        )
+                        session.add(alias_row)
+                    alias_row.is_active = True
+                for alias_key, alias_row in alias_rows.items():
+                    if alias_row.alias_type == "generated" and alias_key not in generated:
+                        alias_row.is_active = False
+
+            if complete_snapshot and valid:
+                session.query(RentzyBrand).filter(~RentzyBrand.brand_id.in_(list(valid))).update(
+                    {RentzyBrand.is_active: False},
+                    synchronize_session=False,
+                )
+
+            state = session.get(BrandSyncState, "rentzy_api")
+            if state is None:
+                state = BrandSyncState(source="rentzy_api")
+                session.add(state)
+            if complete_sync:
+                state.status = "complete"
+                state.phase = "complete"
+                state.brands_total = len(valid)
+                state.brands_processed = len(valid)
+                state.inserted = inserted
+                state.updated = updated
+                state.last_error = None
+                state.finished_at = now
+                state.updated_at = now
+            state.registry_version = int(state.registry_version or 0) + 1
+            session.commit()
+            self._registry_version = int(state.registry_version or 0)
+            if complete_sync:
+                logger.info(
+                    "[RentzyBrandService:SyncDone] Total=%d Inserted=%d Updated=%d RegistryVersion=%d",
+                    len(valid),
+                    inserted,
+                    updated,
+                    self._registry_version,
+                )
+            return {"inserted": inserted, "updated": updated, "total": len(valid)}
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    def _begin_persistent_sync(self) -> bool:
+        from sqlalchemy import or_
+        from app.core.config import settings
+        from app.db.postgres import SessionLocal
+        from app.models.rentzy_brand import BrandSyncState
+
+        session = SessionLocal()
+        now = datetime.now(timezone.utc)
+        cutoff = now - timedelta(seconds=max(60, settings.BRAND_SYNC_STALE_SECONDS))
+        try:
+            state = session.get(BrandSyncState, "rentzy_api")
+            if state is None:
+                state = BrandSyncState(source="rentzy_api")
+                session.add(state)
+                session.flush()
+            claimed = session.query(BrandSyncState).filter(
+                BrandSyncState.source == "rentzy_api",
+                or_(
+                    BrandSyncState.status != "running",
+                    BrandSyncState.started_at.is_(None),
+                    BrandSyncState.updated_at < cutoff,
+                ),
+            ).update({
+                BrandSyncState.status: "running",
+                BrandSyncState.phase: "fetching",
+                BrandSyncState.brands_total: 0,
+                BrandSyncState.brands_processed: 0,
+                BrandSyncState.inserted: 0,
+                BrandSyncState.updated: 0,
+                BrandSyncState.deactivated: 0,
+                BrandSyncState.last_error: None,
+                BrandSyncState.started_at: now,
+                BrandSyncState.finished_at: None,
+                BrandSyncState.updated_at: now,
+            }, synchronize_session=False)
+            session.commit()
+            if claimed:
+                logger.info("[RentzyBrandService:SyncClaimed] Đã nhận tiến trình đồng bộ brand")
+            return bool(claimed)
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    def claim_sync(self) -> bool:
+        """Atomically claim a sync, including recovery of a stale worker."""
+        return self._begin_persistent_sync()
+
+    def _mark_sync_error(self, error: Exception) -> None:
+        try:
+            from app.db.postgres import SessionLocal
+            from app.models.rentzy_brand import BrandSyncState
+
+            session = SessionLocal()
+            try:
+                state = session.get(BrandSyncState, "rentzy_api")
+                if state:
+                    state.status = "error"
+                    state.phase = "error"
+                    state.last_error = str(error)
+                    now = datetime.now(timezone.utc)
+                    state.finished_at = now
+                    state.updated_at = now
+                    session.commit()
+            finally:
+                session.close()
+        except Exception:
+            pass
+
+    def _update_sync_progress(
+        self,
+        phase: str,
+        *,
+        brands_total: Optional[int] = None,
+        brands_processed: Optional[int] = None,
+    ) -> None:
+        """Persist coarse progress so every Render worker reports the same state."""
+        from app.db.postgres import SessionLocal
+        from app.models.rentzy_brand import BrandSyncState
+
+        session = SessionLocal()
+        try:
+            state = session.get(BrandSyncState, "rentzy_api")
+            if state is None or state.status != "running":
+                return
+            state.phase = phase
+            if brands_total is not None:
+                state.brands_total = max(0, int(brands_total))
+            if brands_processed is not None:
+                state.brands_processed = max(0, int(brands_processed))
+            state.updated_at = datetime.now(timezone.utc)
+            session.commit()
+            logger.info(
+                "[RentzyBrandService:Progress] Phase=%s Processed=%d/%d",
+                state.phase,
+                int(state.brands_processed or 0),
+                int(state.brands_total or 0),
+            )
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    def sync_status(self) -> Dict[str, Any]:
+        from app.core.config import settings
+        from app.db.postgres import SessionLocal
+        from app.models.rentzy_brand import BrandSyncState, RentzyBrand, RentzyBrandAlias
+
+        session = SessionLocal()
+        try:
+            state = session.get(BrandSyncState, "rentzy_api")
+            registry_total = session.query(RentzyBrand).filter(RentzyBrand.is_active.is_(True)).count()
+            aliases_total = session.query(RentzyBrandAlias).filter(RentzyBrandAlias.is_active.is_(True)).count()
+            now = datetime.now(timezone.utc)
+            heartbeat = (state.updated_at or state.started_at) if state else None
+            if heartbeat and heartbeat.tzinfo is None:
+                heartbeat = heartbeat.replace(tzinfo=timezone.utc)
+            stale_after = max(60, settings.BRAND_SYNC_STALE_SECONDS)
+            is_stale = bool(
+                state
+                and state.status == "running"
+                and heartbeat
+                and (now - heartbeat).total_seconds() > stale_after
+            )
+            status_value = "interrupted" if is_stale else (state.status if state else "idle")
+            phase_value = "interrupted" if is_stale else (state.phase if state else "idle")
+            brands_total = int(state.brands_total or 0) if state else 0
+            brands_processed = int(state.brands_processed or 0) if state else 0
+            if status_value == "complete":
+                progress_percent = 100
+            elif phase_value == "fetching":
+                progress_percent = 5
+            elif phase_value == "catalog_discovery":
+                ratio = brands_processed / brands_total if brands_total else 0.0
+                progress_percent = min(75, 15 + round(ratio * 60))
+            elif phase_value == "persisting":
+                ratio = brands_processed / brands_total if brands_total else 0.0
+                progress_percent = min(95, 80 + round(ratio * 15))
+            else:
+                progress_percent = 0
+            return {
+                "status": status_value,
+                "phase": phase_value,
+                "running": bool(state and state.status == "running" and not is_stale),
+                "is_stale": is_stale,
+                "brands_total": brands_total,
+                "brands_processed": brands_processed,
+                "registry_brands_total": registry_total,
+                "aliases_total": aliases_total,
+                "progress_percent": progress_percent,
+                "registry_version": int(state.registry_version or 0) if state else 0,
+                "inserted": int(state.inserted or 0) if state else 0,
+                "updated": int(state.updated or 0) if state else 0,
+                "deactivated": int(state.deactivated or 0) if state else 0,
+                "last_error": state.last_error if state else None,
+                "started_at": state.started_at.isoformat() if state and state.started_at else None,
+                "finished_at": state.finished_at.isoformat() if state and state.finished_at else None,
+                "heartbeat_at": heartbeat.isoformat() if heartbeat else None,
+                "stale_after_seconds": stale_after,
+            }
+        finally:
+            session.close()
 
     def _fetch_brands_from_api(self) -> None:
         """Fallback: Tải danh mục thương hiệu trực tiếp từ Rentzy API nếu file snapshot bị thiếu."""
@@ -203,16 +519,16 @@ class RentzyBrandService:
                         logger.info("[RentzyBrandService:Fallback] Đã tải dự phòng %d thương hiệu từ api.rentzy.vn", len(self._brands))
                         self._build_indexes()
                         try:
-                            self.data_path.parent.mkdir(parents=True, exist_ok=True)
-                            with open(self.data_path, "w", encoding="utf-8") as f:
-                                json.dump(self._brands, f, ensure_ascii=False, indent=2)
-                        except Exception:
-                            pass
+                            self._persist_brands(self._brands, complete_snapshot=False)
+                        except Exception as persist_exc:
+                            logger.warning("[RentzyBrandService:FallbackPersist] %s", persist_exc)
         except Exception as exc:
             logger.warning("[RentzyBrandService:FallbackError] Lỗi khi tải thương hiệu từ API: %s", exc)
 
     def _load_brands(self) -> None:
         """Đọc danh sách thương hiệu từ file snapshot json."""
+        if self._load_from_database():
+            return
         if not self.data_path.exists():
             logger.warning("[RentzyBrandService] Không tìm thấy file snapshot: %s. Thử tải dự phòng từ API...", self.data_path)
             self._fetch_brands_from_api()
@@ -228,6 +544,11 @@ class RentzyBrandService:
 
             logger.info("[RentzyBrandService] Đã tải %d thương hiệu Rentzy từ %s", len(self._brands), self.data_path.name)
             self._build_indexes()
+            try:
+                self._persist_brands(self._brands, complete_snapshot=True)
+                logger.info("[RentzyBrandService:Bootstrap] Đã seed registry thương hiệu vào PostgreSQL")
+            except Exception as persist_exc:
+                logger.warning("[RentzyBrandService:BootstrapWarning] Không thể seed PostgreSQL: %s", persist_exc)
         except Exception as exc:
             logger.error("[RentzyBrandService] Lỗi khi tải file thương hiệu: %s. Thử tải dự phòng từ API...", exc)
             self._fetch_brands_from_api()
@@ -293,25 +614,15 @@ class RentzyBrandService:
                 compacted = "".join(words_in_name)
                 if len(compacted) >= 4 and compacted not in GENERIC_BRAND_STOPWORDS:
                     aliases.add(compacted)
+                meaningful_words = [word for word in words_in_name if word not in GENERIC_BRAND_STOPWORDS]
+                acronym = "".join(word[0] for word in meaningful_words if word)
+                if len(acronym) >= 2:
+                    aliases.add(acronym)
 
             for al in aliases:
                 # Nếu chưa có hoặc ưu tiên brand có ID thấp hơn/chuẩn hơn
                 if al not in self._alias_map:
                     self._alias_map[al] = b
-
-        # Bổ sung Acronym & Monogram của đối tác vào alias map
-        for acr, canonical in BRAND_ACRONYMS_AND_MONOGRAMS.items():
-            norm_can = normalize_brand_key(canonical)
-            target_brand = self._exact_map.get(norm_can)
-            if not target_brand:
-                for b in self._brands:
-                    if (b.get("name") or "").lower() == canonical.lower():
-                        target_brand = b
-                        break
-            if target_brand:
-                norm_acr = normalize_brand_key(acr)
-                if norm_acr not in self._alias_map:
-                    self._alias_map[norm_acr] = target_brand
 
         # Sắp xếp các alias theo độ dài giảm dần (ưu tiên match cụm từ dài trước cụm từ ngắn)
         self._sorted_aliases = sorted(
@@ -322,6 +633,7 @@ class RentzyBrandService:
 
     def get_brand_by_id(self, brand_id: Optional[int]) -> Optional[Dict[str, Any]]:
         """Lấy thông tin thương hiệu Rentzy theo ID. Hỗ trợ JIT Dynamic Discovery nếu là ID mới."""
+        self._maybe_refresh_database_cache()
         if brand_id is None:
             return None
         try:
@@ -347,76 +659,138 @@ class RentzyBrandService:
                         self._build_indexes()
                         logger.info("[RentzyBrandService:JIT] Đã nạp động thương hiệu mới ID %d: '%s'", bid, b["name"])
                         try:
-                            self.data_path.parent.mkdir(parents=True, exist_ok=True)
-                            with open(self.data_path, "w", encoding="utf-8") as f:
-                                json.dump(self._brands, f, ensure_ascii=False, indent=2)
-                        except Exception:
-                            pass
+                            self._persist_brands([b], complete_snapshot=False)
+                        except Exception as persist_exc:
+                            logger.warning("[RentzyBrandService:JITPersist] %s", persist_exc)
                         return b
         except Exception as exc:
             logger.debug("[RentzyBrandService:JITError] Không thể nạp brand ID %d: %s", bid, exc)
 
         return None
 
-    def sync_new_brands(self) -> Dict[str, Any]:
+    def sync_new_brands(self, *, already_claimed: bool = False) -> Dict[str, Any]:
         """
         Đồng bộ toàn diện các thương hiệu mới nhất từ Rentzy API (https://api.rentzy.vn/v1/brand).
         Tự động phát hiện các brand ID chưa có trong danh bạ và nạp bổ sung.
         """
         import httpx
+        if not already_claimed and not self._begin_persistent_sync():
+            return {
+                "success": False,
+                "reason": "sync_already_running",
+                "new_brands": 0,
+                "total_brands": len(self._brands),
+            }
         logger.info("[RentzyBrandService:Sync] Bắt đầu đồng bộ danh mục thương hiệu từ Rentzy API...")
         try:
             with httpx.Client(timeout=10.0) as client:
                 res = client.get("https://api.rentzy.vn/v1/brand")
                 if res.status_code != 200:
                     logger.warning("[RentzyBrandService:Sync] Không thể truy vấn v1/brand (HTTP %d)", res.status_code)
+                    self._mark_sync_error(RuntimeError(f"HTTP {res.status_code}"))
                     return {"success": False, "error": f"HTTP {res.status_code}", "new_brands": 0, "total_brands": len(self._brands)}
 
                 data = res.json()
-                total = data.get("total", 0) if isinstance(data, dict) else 0
-
+                total = int(data.get("total", 0) or 0) if isinstance(data, dict) else 0
+                api_items = data.get("items", []) if isinstance(data, dict) else data
+                api_items = api_items if isinstance(api_items, list) else []
                 existing_ids = set(self._id_map.keys())
-                max_id = max(existing_ids) if existing_ids else total
-                target_max = max(total, max_id)
+                merged = {
+                    int(item["id"]): item
+                    for item in self._brands
+                    if isinstance(item, dict) and item.get("id") is not None and item.get("name")
+                }
+                for item in api_items:
+                    if isinstance(item, dict) and item.get("id") is not None and item.get("name"):
+                        item["name"] = str(item["name"]).strip()
+                        merged[int(item["id"])] = item
 
-                missing_ids = [bid for bid in range(1, target_max + 1) if bid not in existing_ids]
+                self._update_sync_progress(
+                    "catalog_discovery" if total > len(merged) else "persisting",
+                    brands_total=max(total, len(merged)),
+                    brands_processed=len(merged),
+                )
 
-                newly_added: List[Dict[str, Any]] = []
-                for bid in missing_ids:
+                # The public brand endpoint currently exposes a total but does not
+                # paginate all rows. Discover only brand IDs referenced by the live
+                # catalog, rather than guessing a sequential ID range. This remains
+                # correct when IDs are sparse or deleted.
+                if total > len(merged):
+                    from app.services.rentzy_catalog import rentzy_catalog_service
+
                     try:
-                        r = client.get(f"https://api.rentzy.vn/v1/brand/{bid}")
-                        if r.status_code == 200:
-                            b = r.json()
-                            if isinstance(b, dict) and b.get("name"):
-                                b["name"] = str(b["name"]).strip()
-                                newly_added.append(b)
-                                self._brands.append(b)
-                    except Exception:
-                        pass
+                        catalog_brands = rentzy_catalog_service.list_catalog_brand_references(
+                            progress_callback=lambda _products, _brands, _total_products: self._update_sync_progress(
+                                "catalog_discovery",
+                                brands_total=max(total, len(merged)),
+                                brands_processed=len(merged),
+                            )
+                        )
+                    except Exception as discovery_exc:
+                        # Keep the last complete registry usable when the catalog
+                        # endpoint is temporarily unavailable. A later admin or
+                        # startup sync can resume discovery safely.
+                        logger.warning(
+                            "[RentzyBrandService:CatalogDiscoveryWarning] %s",
+                            discovery_exc,
+                        )
+                        catalog_brands = {}
+                    missing_ids = sorted(set(catalog_brands) - set(merged))
+                    for index, bid in enumerate(missing_ids, start=1):
+                        brand: Optional[Dict[str, Any]] = None
+                        try:
+                            detail = client.get(f"https://api.rentzy.vn/v1/brand/{bid}")
+                            if detail.status_code == 200 and isinstance(detail.json(), dict):
+                                brand = detail.json()
+                        except Exception as detail_exc:
+                            logger.debug("[RentzyBrandService:Discovery] ID %s: %s", bid, detail_exc)
+                        if not brand or not brand.get("name"):
+                            fallback_name = catalog_brands.get(bid)
+                            brand = {"id": bid, "name": fallback_name} if fallback_name else None
+                        if brand and brand.get("name"):
+                            brand["name"] = str(brand["name"]).strip()
+                            merged[bid] = brand
+                        if index % 20 == 0 or index == len(missing_ids):
+                            self._update_sync_progress(
+                                "catalog_discovery",
+                                brands_total=max(total, len(merged)),
+                                brands_processed=len(merged),
+                            )
 
+                self._brands = [merged[bid] for bid in sorted(merged)]
+                self._build_indexes()
+                newly_added = [item for bid, item in merged.items() if bid not in existing_ids]
+                self._update_sync_progress(
+                    "persisting",
+                    brands_total=max(total, len(self._brands)),
+                    brands_processed=len(self._brands),
+                )
                 if newly_added:
-                    self._build_indexes()
                     logger.info("[RentzyBrandService:Sync] Đã nạp thành công %d thương hiệu mới (Tổng: %d)", len(newly_added), len(self._brands))
-                    try:
-                        self.data_path.parent.mkdir(parents=True, exist_ok=True)
-                        with open(self.data_path, "w", encoding="utf-8") as f:
-                            json.dump(self._brands, f, ensure_ascii=False, indent=2)
-                    except Exception as save_err:
-                        logger.warning("[RentzyBrandService:Sync] Lỗi lưu cache file: %s", save_err)
+                persist_result = self._persist_brands(
+                    self._brands,
+                    complete_snapshot=bool(total and len(self._brands) >= total),
+                    complete_sync=True,
+                )
 
                 return {
                     "success": True,
                     "new_brands": len(newly_added),
                     "total_brands": len(self._brands),
-                    "newly_added_names": [b["name"] for b in newly_added[:10]]
+                    "newly_added_names": [b["name"] for b in newly_added[:10]],
+                    "persistent": True,
+                    "registry_inserted": persist_result["inserted"],
+                    "registry_updated": persist_result["updated"],
                 }
 
         except Exception as exc:
+            self._mark_sync_error(exc)
             logger.error("[RentzyBrandService:SyncError] Lỗi khi đồng bộ thương hiệu: %s", exc)
             return {"success": False, "error": str(exc), "new_brands": 0, "total_brands": len(self._brands)}
 
     def get_all_brands(self) -> List[Dict[str, Any]]:
         """Trả về toàn bộ danh sách thương hiệu đối tác của Rentzy."""
+        self._maybe_refresh_database_cache()
         return self._brands
 
     def is_partner_brand(self, brand_name: Optional[str]) -> bool:
@@ -435,22 +809,13 @@ class RentzyBrandService:
         Trả về:
           dict thương hiệu chính thức (chứa 'name', 'id', 'logo', ...) hoặc None.
         """
+        self._maybe_refresh_database_cache()
         if not text:
             return None
 
         # Nếu đầu vào có dấu hiệu của URL, tiền xử lý loại bỏ các slug kỹ thuật TMĐT
         clean_input = sanitize_url_for_brand_matching(text) if ("/" in text or "http" in text.lower()) else text
         norm_text = normalize_brand_key(clean_input)
-
-        # 1. Kiểm tra nhanh Acronym / Monogram / Logo OCR (áp dụng khi text ngắn <= 8 ký tự)
-        if len(norm_text) <= 8 and norm_text in BRAND_ACRONYMS_AND_MONOGRAMS:
-            target_canonical = BRAND_ACRONYMS_AND_MONOGRAMS[norm_text]
-            norm_can = normalize_brand_key(target_canonical)
-            if norm_can in self._exact_map:
-                return self._exact_map[norm_can]
-            for b in self._brands:
-                if (b.get("name") or "").lower() == target_canonical.lower():
-                    return b
 
         padded_text = f" {norm_text} "
 

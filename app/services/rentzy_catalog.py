@@ -8,16 +8,31 @@ import json
 import logging
 import re
 import time
-from typing import Any, Dict, List, Optional, Set, Tuple
+from difflib import SequenceMatcher
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 import httpx
 
+from app.core.config import settings
 from app.services.rentzy_brands import rentzy_brand_service, normalize_brand_key
-from app.services.brand_resolution import resolve_brand_override
+from app.services.brand_resolution import is_brand_identity_verified, resolve_brand_override
 from app.services.reranker import visual_product_reranker
 from app.services.rentzy_urls import build_rentzy_product_url
 from app.services.visual_fingerprint import visual_fingerprint_service
 
 logger = logging.getLogger(__name__)
+
+
+def normalize_available_sizes(raw_sizes: Any) -> List[str]:
+    sizes: List[str] = []
+    for item in raw_sizes or []:
+        if isinstance(item, dict):
+            value = item.get("name") or item.get("size") or item.get("label")
+        else:
+            value = item
+        clean = str(value or "").strip().upper()
+        if clean and clean not in sizes:
+            sizes.append(clean)
+    return sizes
 
 
 def collect_brand_override_evidence(
@@ -34,8 +49,14 @@ def collect_brand_override_evidence(
         evidence.append("exact_image_bytes")
     if candidate.get("visual_fingerprint_verified"):
         evidence.append("perceptual_image_match")
+    recall_distance = candidate.get("catalog_recall_distance")
+    if recall_distance is not None and float(recall_distance) <= settings.CATALOG_FINGERPRINT_RECALL_DISTANCE:
+        evidence.append("catalog_fingerprint_recall")
     if candidate.get("same_lookbook"):
         evidence.append("same_lookbook")
+    embedding_score = float(candidate.get("catalog_embedding_score") or 0.0)
+    if embedding_score >= settings.CATALOG_VISUAL_IDENTITY_MIN_SCORE:
+        evidence.append("catalog_embedding_match")
 
     candidate_brand = candidate.get("brand_name") or candidate.get("brand")
     logo_text = analysis_data.get("detected_logo_or_text")
@@ -52,8 +73,45 @@ def collect_brand_override_evidence(
     candidate_name = normalize_brand_key(str(candidate.get("name") or ""))
     if len([token for token in model_tokens if token in candidate_name]) >= 2:
         evidence.append("model_name_match")
+    elif (
+        float(candidate.get("catalog_model_similarity") or 0.0)
+        >= settings.CATALOG_MODEL_MATCH_MIN_SCORE
+        and int(candidate.get("catalog_model_matched_tokens") or 0)
+        >= settings.CATALOG_MODEL_MATCH_MIN_TOKENS
+    ):
+        evidence.append("model_name_match")
 
     return list(dict.fromkeys(evidence))
+
+
+def has_corroborated_exact_identity(candidate: Dict[str, Any], evidence: List[str]) -> bool:
+    """Require an exact visual verdict plus independent first-party evidence."""
+    if not bool(candidate.get("is_exact_design_match", False)):
+        return False
+    if bool(candidate.get("major_mismatch", False)):
+        return False
+    strong_first_party = {
+        "direct_rentzy_product",
+        "exact_image_bytes",
+        "perceptual_image_match",
+        "regional_perceptual_match",
+    }
+    if strong_first_party.intersection(evidence):
+        return True
+    # Neither signal is authoritative alone. Together they independently tie
+    # the uploaded image and the externally observed model name to one Rentzy
+    # catalog record, which is strong enough for an exact reranker verdict.
+    evidence_set = set(evidence)
+    if {"catalog_fingerprint_recall", "model_name_match"}.issubset(evidence_set):
+        return True
+    return "catalog_embedding_match" in evidence_set and bool(
+        evidence_set.intersection({
+            "model_name_match",
+            "catalog_fingerprint_recall",
+            "same_lookbook",
+            "garment_ocr",
+        })
+    )
 
 # Bảng quy đổi thuộc tính thời trang sang từ khóa tìm kiếm Rentzy
 COLOR_MAP = {
@@ -176,6 +234,44 @@ def extract_distinctive_model_tokens(model_name: str, brand: Optional[str] = Non
     return tokens
 
 
+def catalog_model_name_similarity(model_name: str, candidate_name: str) -> Tuple[float, int]:
+    """Fuzzy token similarity for model names, independent of brand and language."""
+    query_tokens = [
+        normalize_brand_key(token)
+        for token in extract_distinctive_model_tokens(sanitize_catalog_model_name(model_name))
+        if normalize_brand_key(token)
+    ]
+    candidate_tokens = [
+        normalize_brand_key(token)
+        for token in extract_distinctive_model_tokens(str(candidate_name or ""))
+        if normalize_brand_key(token)
+    ]
+    if not query_tokens or not candidate_tokens:
+        return 0.0, 0
+
+    remaining = list(dict.fromkeys(candidate_tokens))
+    matched = 0
+    quality = 0.0
+    for query_token in dict.fromkeys(query_tokens):
+        if not remaining:
+            break
+        best_token = max(
+            remaining,
+            key=lambda token: SequenceMatcher(None, query_token, token).ratio(),
+        )
+        ratio = SequenceMatcher(None, query_token, best_token).ratio()
+        if ratio < 0.78:
+            continue
+        matched += 1
+        quality += ratio
+        remaining.remove(best_token)
+
+    denominator = max(1, len(set(query_tokens)))
+    coverage = matched / denominator
+    average_quality = quality / matched if matched else 0.0
+    return round(coverage * average_quality, 4), matched
+
+
 class RentzyCatalogService:
     """Service tra cứu và đối chiếu sản phẩm thời trang trực tiếp trên kho Rentzy."""
 
@@ -185,50 +281,230 @@ class RentzyCatalogService:
         self._search_url = f"{self.base_url}/v1/consumer/product/list"
         self._detail_url = f"{self.base_url}/v1/product/product-detail"
 
-    def get_product_by_id(self, product_id: int) -> Optional[Dict[str, Any]]:
+    def get_product_by_id(
+        self,
+        product_id: int,
+        *,
+        client: Optional[httpx.Client] = None,
+    ) -> Optional[Dict[str, Any]]:
         """Truy vấn thông tin chi tiết một sản phẩm theo ID từ Rentzy API."""
+        owned_client = client is None
+        active_client = client or httpx.Client(timeout=self.timeout)
         try:
-            url = f"{self.base_url}/v1/product/{product_id}"
-            with httpx.Client(timeout=self.timeout) as client:
-                res = client.get(url)
-                if res.status_code != 200:
-                    return None
-                it = res.json()
-                if not it or not isinstance(it, dict) or "id" not in it:
-                    return None
+            url = f"{self._detail_url}/{product_id}"
+            res = active_client.get(url)
+            if res.status_code != 200:
+                return None
+            it = res.json()
+            if not it or not isinstance(it, dict) or "id" not in it:
+                return None
 
-                bid = it.get("brandId")
-                brand_info = rentzy_brand_service.get_brand_by_id(bid) if bid else None
-                brand_name = brand_info.get("name") if brand_info else f"Brand #{bid}" if bid else "Thương hiệu đối tác Rentzy"
+            raw_brand = it.get("brand") if isinstance(it.get("brand"), dict) else {}
+            bid = raw_brand.get("id") or it.get("brandId")
+            brand_info = rentzy_brand_service.get_brand_by_id(bid) if bid else None
+            brand_name = (
+                raw_brand.get("name")
+                or (brand_info.get("name") if brand_info else None)
+                or (f"Brand #{bid}" if bid else "Thương hiệu đối tác Rentzy")
+            )
 
-                img_path = it.get("primaryImageUrl") or ""
-                full_img = f"https://img.rentzy.vn{img_path}" if img_path.startswith("/") else img_path
-                image_urls = [
-                    f"https://img.rentzy.vn{path}" if str(path).startswith("/") else str(path)
-                    for path in (it.get("imageUrls") or [])
-                    if path
-                ]
+            img_path = it.get("primaryImageUrl") or ""
+            full_img = f"https://img.rentzy.vn{img_path}" if img_path.startswith("/") else img_path
+            image_paths = list(it.get("imageUrls") or [])
+            image_paths.extend(
+                variant.get("imageUrl")
+                for variant in (it.get("variants") or [])
+                if isinstance(variant, dict) and variant.get("imageUrl")
+            )
+            image_urls = list(dict.fromkeys(
+                f"https://img.rentzy.vn{path}" if str(path).startswith("/") else str(path)
+                for path in image_paths
+                if path
+            ))
+            available_sizes = [
+                item.get("size")
+                for item in (it.get("attributeSerials") or [])
+                if isinstance(item, dict) and item.get("size")
+            ]
 
-                return {
-                    "product_id": it.get("id"),
-                    "name": it.get("name"),
-                    "product_code": it.get("productCode"),
-                    "brand_id": bid,
-                    "brand_name": brand_name,
-                    "brand": brand_name,
-                    "category_id": it.get("categoryId"),
-                    "category": it.get("categoryName") or "Đầm",
-                    "description": it.get("description", "") or "",
-                    "primary_image_url": full_img,
-                    "image_urls": image_urls,
-                    "detail_url": build_rentzy_product_url(it.get("id"), it.get("name")),
-                    "rental_price": it.get("rentalPrice"),
-                    "sale_price": it.get("salePrice"),
-                    "original_price": it.get("originalPrice"),
-                }
+            return {
+                "product_id": it.get("id"),
+                "name": it.get("name"),
+                "product_code": it.get("productCode"),
+                "brand_id": bid,
+                "brand_name": brand_name,
+                "brand": brand_name,
+                "category_id": it.get("categoryId"),
+                "category": it.get("category") or it.get("categoryName") or "Đầm",
+                "description": it.get("description", "") or "",
+                "primary_image_url": full_img,
+                "image_urls": image_urls,
+                "detail_url": build_rentzy_product_url(it.get("id"), it.get("name")),
+                "rental_price": it.get("rentalPrice"),
+                "sale_price": it.get("salePrice"),
+                "original_price": it.get("originalPrice"),
+                "available_sizes": normalize_available_sizes(available_sizes),
+            }
         except Exception as exc:
             logger.warning("[RentzyCatalog:Error] Lỗi khi tra cứu product ID %s: %s", product_id, exc)
             return None
+        finally:
+            if owned_client:
+                active_client.close()
+
+    def list_all_products(self, page_size: int = 10, max_pages: int = 2000) -> List[Dict[str, Any]]:
+        """Read the complete live catalog for background fingerprint sync.
+
+        This uses the same consumer endpoint as keyword search but deliberately
+        sends an empty search term.  It is never called in the user request path.
+        """
+        products: List[Dict[str, Any]] = []
+        seen_ids = set()
+        with httpx.Client(timeout=max(self.timeout, 20.0)) as client:
+            for page in range(1, max_pages + 1):
+                payload = {
+                    "search": "",
+                    "pagination": {"page": page, "pageSize": page_size},
+                }
+                response = client.post(self._search_url, json=payload)
+                response.raise_for_status()
+                data = response.json()
+                raw_items = data.get("items", []) if isinstance(data, dict) else []
+                if not raw_items and isinstance(data, dict):
+                    nested = data.get("data")
+                    if isinstance(nested, dict):
+                        raw_items = nested.get("items", []) or nested.get("content", []) or []
+                if not raw_items:
+                    break
+
+                for item in raw_items:
+                    product_id = item.get("id")
+                    if product_id is None or str(product_id) in seen_ids:
+                        continue
+                    seen_ids.add(str(product_id))
+                    brand_id = item.get("brandId")
+                    brand_info = rentzy_brand_service.get_brand_by_id(brand_id) if brand_id else None
+                    brand_name = brand_info.get("name") if brand_info else item.get("brandName")
+                    primary_path = item.get("primaryImageUrl") or ""
+                    primary_url = (
+                        f"https://img.rentzy.vn{primary_path}"
+                        if str(primary_path).startswith("/")
+                        else str(primary_path)
+                    )
+                    image_urls = [
+                        f"https://img.rentzy.vn{path}" if str(path).startswith("/") else str(path)
+                        for path in (item.get("imageUrls") or [])
+                        if path
+                    ]
+                    products.append({
+                        "product_id": product_id,
+                        "name": item.get("name") or f"Sản phẩm {product_id}",
+                        "brand_id": brand_id,
+                        "brand_name": brand_name,
+                        "brand": brand_name,
+                        "category": item.get("categoryName") or "Đầm",
+                        "description": item.get("description") or "",
+                        "primary_image_url": primary_url or None,
+                        "image_urls": image_urls,
+                        "detail_url": build_rentzy_product_url(product_id, item.get("name")),
+                        "rental_price": item.get("rentalPrice"),
+                        "sale_price": item.get("salePrice"),
+                        "source_updated_at": item.get("updatedAt") or item.get("modifiedAt"),
+                    })
+
+                total = data.get("total") if isinstance(data, dict) else None
+                if total is None and isinstance(data, dict) and isinstance(data.get("pagination"), dict):
+                    total = data["pagination"].get("total")
+                if total and len(seen_ids) >= int(total):
+                    break
+                # The consumer API currently caps pages at 10 even when a larger
+                # pageSize is requested, so use the actual server page size.
+                if len(raw_items) < 10:
+                    break
+
+        if not products:
+            # Some deployments reject an empty search term. Fall back to the
+            # dynamic Rentzy brand registry so coverage remains complete without
+            # embedding any brand-specific constants in code.
+            logger.warning(
+                "[RentzyCatalog:FullListFallback] Empty catalog listing; quét theo danh bạ brand động"
+            )
+            for brand in rentzy_brand_service.get_all_brands():
+                brand_name = str(brand.get("name") or "").strip()
+                if not brand_name:
+                    continue
+                for product in self.search_products(
+                    brand_name,
+                    page=1,
+                    page_size=100,
+                    max_pages=50,
+                ):
+                    product_id = str(product.get("product_id"))
+                    if not product_id or product_id in seen_ids:
+                        continue
+                    seen_ids.add(product_id)
+                    products.append(product)
+
+        return products
+
+    def list_catalog_brand_references(
+        self,
+        page_size: int = 10,
+        max_pages: int = 2000,
+        progress_callback: Optional[Callable[[int, int, Optional[int]], None]] = None,
+    ) -> Dict[int, Optional[str]]:
+        """Return brand IDs referenced by the live catalog without JIT lookups.
+
+        The brand API currently reports a total but does not expose reliable
+        pagination. Product references provide sparse, authoritative IDs and
+        avoid scanning an assumed numeric range.
+        """
+        brands: Dict[int, Optional[str]] = {}
+        seen_products: Set[str] = set()
+        with httpx.Client(timeout=max(self.timeout, 20.0)) as client:
+            for page in range(1, max_pages + 1):
+                response = client.post(
+                    self._search_url,
+                    json={"search": "", "pagination": {"page": page, "pageSize": page_size}},
+                )
+                response.raise_for_status()
+                data = response.json()
+                raw_items = data.get("items", []) if isinstance(data, dict) else []
+                if not raw_items and isinstance(data, dict) and isinstance(data.get("data"), dict):
+                    raw_items = data["data"].get("items", []) or data["data"].get("content", []) or []
+                if not raw_items:
+                    break
+
+                for item in raw_items:
+                    product_id = item.get("id")
+                    if product_id is not None:
+                        seen_products.add(str(product_id))
+                    raw_brand = item.get("brand") if isinstance(item.get("brand"), dict) else {}
+                    brand_id = raw_brand.get("id") or item.get("brandId")
+                    if brand_id is None:
+                        continue
+                    try:
+                        bid = int(brand_id)
+                    except (TypeError, ValueError):
+                        continue
+                    brands[bid] = raw_brand.get("name") or item.get("brandName") or brands.get(bid)
+
+                total = data.get("total") if isinstance(data, dict) else None
+                if total is None and isinstance(data, dict) and isinstance(data.get("pagination"), dict):
+                    total = data["pagination"].get("total")
+                if progress_callback and (page == 1 or page % 10 == 0):
+                    progress_callback(
+                        len(seen_products),
+                        len(brands),
+                        int(total) if total is not None else None,
+                    )
+                if total and len(seen_products) >= int(total):
+                    break
+                if len(raw_items) < 10:
+                    break
+        if progress_callback:
+            progress_callback(len(seen_products), len(brands), None)
+        return brands
 
     def search_products(self, query: str, page: int = 1, page_size: int = 10, max_pages: int = 2) -> List[Dict[str, Any]]:
         """Truy vấn danh sách sản phẩm từ Rentzy Consumer API theo từ khóa tìm kiếm (hỗ trợ pagination lồng nhau)."""
@@ -285,14 +561,20 @@ class RentzyCatalogService:
                             "brand_name": brand_name,
                             "category_id": it.get("categoryId"),
                             "category": it.get("categoryName") or "Đầm",
-                            "color": clean_query,
+                            "color": it.get("colorName") or it.get("color") or clean_query,
                             "description": it.get("description", "") or "",
                             "primary_image_url": full_img,
                             "image_urls": image_urls,
                             "detail_url": build_rentzy_product_url(pid, it.get("name")),
+                            "product_detail_url": build_rentzy_product_url(pid, it.get("name")),
                             "rental_price": it.get("rentalPrice"),
                             "sale_price": it.get("salePrice"),
                             "original_price": it.get("originalPrice"),
+                            "available_sizes": normalize_available_sizes(
+                                it.get("availableSizes") or it.get("sizes")
+                            ),
+                            "status": "active",
+                            "similarity_score": 0.0,
                         })
 
                     total = data.get("total", 0)
@@ -495,11 +777,68 @@ class RentzyCatalogService:
         generic_markers = ["chưa", "may đo", "unknown", "không rõ", "tự thiết kế"]
         is_known_brand = bool(raw_brand) and not any(g in raw_brand.lower() for g in generic_markers)
 
-        # A registry match is not enough to present a brand as verified, but it
-        # is enough to constrain catalog candidates to that brand. This keeps an
-        # OCR/Lens hint from drifting to an unrelated partner during fallback.
+        # Registry membership proves only that the brand exists on Rentzy.  A
+        # catalog lock requires independent identity evidence; otherwise the
+        # name remains a recall hypothesis and global candidates stay eligible.
         matched_partner = rentzy_brand_service.match_brand(raw_brand) if is_known_brand else None
         is_partner_brand = bool(analysis_data.get("is_in_rentzy") or matched_partner)
+        brand_source = str(analysis_data.get("brand_evidence_source") or "unverified")
+        brand_confidence = float(analysis_data.get("brand_confidence") or 0.0)
+        direct_lens_ids = analysis_data.get("lens_rentzy_product_ids") or []
+        brand_verified = is_brand_identity_verified(
+            source=brand_source,
+            confidence=brand_confidence,
+            # A direct product ID verifies that product's own brand, not an
+            # unrelated raw hint.  Compatibility is established later after
+            # the product record has been loaded.
+            has_direct_rentzy_product=False,
+            explicitly_verified=bool(analysis_data.get("brand_verified")),
+        )
+        analysis_data["brand_verified"] = brand_verified
+        analysis_data["brand_lock_level"] = "verified" if brand_verified else "hypothesis"
+
+        # A catalog fingerprint was computed offline from Rentzy's own images.
+        # It is stronger than text search or multimodal reranking and must not be
+        # made dependent on an external LLM being available at request time.
+        verified_catalog_product = analysis_data.get("verified_catalog_product")
+        if isinstance(verified_catalog_product, dict) and verified_catalog_product.get("product_id"):
+            def exact_grounded(product: Dict[str, Any]) -> Dict[str, Any]:
+                return {
+                    "product_id": product.get("product_id"),
+                    "name": product.get("name"),
+                    "brand": product.get("brand_name") or product.get("brand"),
+                    "brand_id": product.get("brand_id"),
+                    "category": product.get("category"),
+                    "primary_image_url": product.get("primary_image_url"),
+                    "detail_url": product.get("detail_url") or product.get("product_detail_url"),
+                    "rental_price": product.get("rental_price"),
+                    "sale_price": product.get("sale_price"),
+                    "confidence_score": 1.0,
+                    "is_exact_design_match": True,
+                    "match_level": "exact",
+                    "same_garment_structure": True,
+                    "major_mismatch": False,
+                    "visual_fingerprint_verified": True,
+                    "brand_override_allowed": True,
+                    "brand_override_reason": "catalog_fingerprint_verified",
+                    "brand_override_evidence": [brand_source],
+                    "match_type": "exact",
+                }
+
+            grounded = exact_grounded(verified_catalog_product)
+            related = [
+                exact_grounded(product)
+                for product in (analysis_data.get("verified_catalog_related_products") or [])
+                if isinstance(product, dict) and product.get("product_id")
+            ]
+            grounded["related_exact_products"] = related
+            logger.info(
+                "  ├── [RentzyGrounding:CatalogFingerprintExact] Product=%s Brand=%s Related=%d",
+                grounded.get("product_id"),
+                grounded.get("brand"),
+                len(related),
+            )
+            return grounded
 
         model_name = sanitize_catalog_model_name(analysis_data.get("model_name"))
         clean_model = model_name
@@ -509,17 +848,74 @@ class RentzyCatalogService:
             if is_known_brand:
                 clean_model = re.sub(re.escape(raw_brand), "", clean_model, flags=re.IGNORECASE).strip()
 
-        distinctive_tokens = extract_distinctive_model_tokens(model_name, brand=raw_brand)
-        distinctive_token_set = {tok.lower() for tok in distinctive_tokens}
-
         queries = self.generate_search_queries(analysis_data)
-        direct_lens_ids = analysis_data.get("lens_rentzy_product_ids") or []
         if not queries and not direct_lens_ids:
             return None
 
-        logger.info("  ├── [RentzyGrounding:Start] Bắt đầu tra cứu kho Rentzy với %d queries: %s (Brand: '%s', Partner: %s)", len(queries), queries[:4], raw_brand or "Không rõ", is_partner_brand)
+        brand_state = "BrandConfirmed" if brand_verified else "BrandHypothesis"
+        logger.info(
+            "  ├── [RentzyGrounding:%s] Bắt đầu tra cứu với %d queries: %s "
+            "(Brand: '%s', Partner: %s, Source: %s, Confidence: %.2f)",
+            brand_state,
+            len(queries),
+            queries[:4],
+            raw_brand or "Không rõ",
+            is_partner_brand,
+            brand_source,
+            brand_confidence,
+        )
 
-        candidates: Dict[int, Dict[str, Any]] = {}
+        candidates: Dict[Any, Dict[str, Any]] = {}
+
+        # A rejected fingerprint is still valuable for recall. It is never an
+        # identity by itself, but it ensures that first-party catalog products
+        # survive a wrong external brand hypothesis and reach visual reranking.
+        for recall_product in analysis_data.get("catalog_recall_candidates") or []:
+            if not isinstance(recall_product, dict) or not recall_product.get("product_id"):
+                continue
+            item = dict(recall_product)
+            raw_pid = item.get("product_id")
+            pid = int(str(raw_pid)) if str(raw_pid).isdigit() else str(raw_pid)
+            item["product_id"] = pid
+            candidates[pid] = {
+                "item": item,
+                "matches": ["catalog:fingerprint_recall"],
+                "rule_score": 0.0,
+                "has_model_match": False,
+                "has_catalog_recall": True,
+            }
+
+        for embedding_product in analysis_data.get("catalog_embedding_candidates") or []:
+            if not isinstance(embedding_product, dict) or not embedding_product.get("product_id"):
+                continue
+            item = dict(embedding_product)
+            raw_pid = item.get("product_id")
+            pid = int(str(raw_pid)) if str(raw_pid).isdigit() else str(raw_pid)
+            item["product_id"] = pid
+            if pid not in candidates:
+                candidates[pid] = {
+                    "item": item,
+                    "matches": ["catalog:visual_embedding"],
+                    "rule_score": 0.0,
+                    "has_model_match": False,
+                    "has_catalog_embedding": True,
+                }
+                continue
+
+            candidate = candidates[pid]
+            candidate["matches"].append("catalog:visual_embedding")
+            candidate["has_catalog_embedding"] = True
+            existing_item = candidate["item"]
+            if float(item.get("catalog_embedding_score") or 0.0) > float(
+                existing_item.get("catalog_embedding_score") or 0.0
+            ):
+                existing_item["catalog_embedding_score"] = item.get("catalog_embedding_score")
+                existing_item["catalog_embedding_image_url"] = item.get("catalog_embedding_image_url")
+                existing_item["fingerprint_image_url"] = item.get("catalog_embedding_image_url")
+            for key, value in item.items():
+                if value not in (None, "", [], ()) and not existing_item.get(key):
+                    existing_item[key] = value
+
         # A product page returned by the Rentzy-first Lens pass is the strongest
         # retrieval signal. It still goes through visual reranking before it can
         # be presented as the exact model.
@@ -573,13 +969,26 @@ class RentzyCatalogService:
                     }
                 else:
                     candidates[pid]["matches"].append("brand:inventory")
+
+        model_recall_hits: Dict[Any, Dict[str, Any]] = {}
         for q in queries:
-            is_model_specific_query = (
-                q.lower() in distinctive_token_set
-                or (clean_model and len(clean_model) >= 3 and clean_model.lower() in q.lower())
-            )
             items = self.search_products(q, page=1, page_size=10, max_pages=2)
             for it in items:
+                model_similarity, model_matched_tokens = catalog_model_name_similarity(
+                    clean_model or model_name,
+                    str(it.get("name") or ""),
+                )
+                item_model_match = (
+                    model_similarity >= settings.CATALOG_MODEL_MATCH_MIN_SCORE
+                    and model_matched_tokens >= settings.CATALOG_MODEL_MATCH_MIN_TOKENS
+                )
+                if item_model_match:
+                    model_recall_hits[it.get("product_id")] = {
+                        "product": it.get("product_id"),
+                        "brand": it.get("brand_name"),
+                        "score": model_similarity,
+                        "tokens": model_matched_tokens,
+                    }
                 # Brand Protection Guardrail:
                 # 1. Nếu là truy vấn đích danh tên thương hiệu (vd: 'Hazzys', '2Fleurs', '2Fleurs vest'):
                 #    BẮT BUỘC chỉ chấp nhận sản phẩm của chính thương hiệu đó.
@@ -591,35 +1000,66 @@ class RentzyCatalogService:
                 if is_brand_in_query:
                     if not is_compat:
                         continue
-                elif is_partner_brand and not is_model_specific_query:
+                elif brand_verified and is_partner_brand and not item_model_match:
                     # Cho phép ứng viên thuộc phong cách chung (golf, vest, dạ hội, áo dài...) để đối chiếu thị giác đa phương thức
                     is_generic_style_query = any(w in q.lower() for w in ["golf", "vest", "blazer", "dạ hội", "áo dài", "peplum", "corset", "chân váy"])
                     if not is_compat and not is_generic_style_query:
                         continue
-                elif is_known_brand and not is_model_specific_query:
+                elif brand_verified and is_known_brand and not item_model_match:
                     if not is_compat:
                         continue
 
                 pid = it["product_id"]
                 if pid not in candidates:
+                    if item_model_match:
+                        it["catalog_model_similarity"] = model_similarity
+                        it["catalog_model_matched_tokens"] = model_matched_tokens
                     candidates[pid] = {
                         "item": it,
                         "matches": [q],
                         "rule_score": 0.0,
-                        "has_model_match": is_model_specific_query,
+                        "has_model_match": item_model_match,
                     }
                 else:
                     candidates[pid]["matches"].append(q)
-                    if is_model_specific_query:
+                    if item_model_match:
                         candidates[pid]["has_model_match"] = True
+                        existing_item = candidates[pid]["item"]
+                        existing_item["catalog_model_similarity"] = max(
+                            float(existing_item.get("catalog_model_similarity") or 0.0),
+                            model_similarity,
+                        )
+                        existing_item["catalog_model_matched_tokens"] = max(
+                            int(existing_item.get("catalog_model_matched_tokens") or 0),
+                            model_matched_tokens,
+                        )
+                        # Fill API metadata without replacing the fingerprint URL.
+                        for key, value in it.items():
+                            if value not in (None, "", [], ()) and not existing_item.get(key):
+                                existing_item[key] = value
+
+        if model_recall_hits:
+            logger.info(
+                "  ├── [CatalogModelRecall] Model='%s' Matches=%s",
+                clean_model or model_name,
+                list(model_recall_hits.values())[:8],
+            )
+        logger.info(
+            "  ├── [CatalogCandidateMerge] Total=%d Fingerprint=%d Embedding=%d ModelName=%d BrandInventory=%d",
+            len(candidates),
+            sum(1 for candidate in candidates.values() if candidate.get("has_catalog_recall")),
+            sum(1 for candidate in candidates.values() if candidate.get("has_catalog_embedding")),
+            len(model_recall_hits),
+            sum(1 for candidate in candidates.values() if "brand:inventory" in candidate.get("matches", [])),
+        )
 
         if not candidates:
             # Vòng 1 không tìm thấy ứng viên nào theo thương hiệu ban đầu -> Kích hoạt Phase 2 tìm kiếm theo thuộc tính thị giác
             # Vì thương hiệu ban đầu có 0 sản phẩm trên Rentzy, mở rộng tìm kiếm toàn kho để tìm sản phẩm chính xác
-            # Never broaden a recognized partner hint into unrelated brands. If
-            # the hint is wrong, the safe result is "unverified", not a forced
-            # match from another partner.
-            if image_bytes and not is_partner_brand:
+            # A verified identity stays protected.  An unverified hypothesis may
+            # broaden, but the fallback still needs exact corroborated evidence
+            # before it can replace the original brand.
+            if image_bytes and not brand_verified:
                 logger.info("  ├── [RentzyGrounding:Phase2] Vòng 1 có 0 ứng viên -> Kích hoạt Phase 2 Visual Attribute Search toàn kho...")
                 fallback_res = self._fallback_visual_attribute_search(
                     analysis_data=analysis_data,
@@ -628,7 +1068,7 @@ class RentzyCatalogService:
                     existing_candidates={},
                     previous_best_score=0.0,
                     is_partner_brand=False,
-                    raw_brand="",
+                    raw_brand=raw_brand,
                 )
                 if fallback_res:
                     return fallback_res
@@ -654,11 +1094,20 @@ class RentzyCatalogService:
 
             # Ưu tiên vượt trội cho ứng viên khớp từ truy vấn tên mẫu định danh độc nhất (+100.0)
             if cand.get("has_model_match"):
-                score += 100.0
+                score += 100.0 * max(0.5, float(it.get("catalog_model_similarity") or 0.0))
 
-            # Bonus ưu tiên vượt bậc nếu thương hiệu trùng khớp (+200.0)
+            if cand.get("has_catalog_recall"):
+                distance = float(it.get("catalog_recall_distance") or 128.0)
+                score += max(0.0, settings.CATALOG_FINGERPRINT_RECALL_DISTANCE - distance) * 3.0
+
+            if cand.get("has_catalog_embedding"):
+                score += 100.0 * float(it.get("catalog_embedding_score") or 0.0)
+
+            # A verified identity may strongly prioritize its own inventory.
+            # A hypothesis receives only a small recall nudge so global visual
+            # evidence can still outrank a wrong Lens/Gemini guess.
             if is_known_brand and rentzy_brand_service.are_brands_compatible(raw_brand, it.get("brand_name")):
-                score += 200.0
+                score += 200.0 if brand_verified else 40.0
 
             for c in ["nâu", "trắng", "đen", "đỏ", "xanh", "vàng", "hồng", "tím", "cam", "be", "kem"]:
                 if c in color and c in full_text:
@@ -693,22 +1142,52 @@ class RentzyCatalogService:
             c for c in candidate_list
             if not (is_known_brand and rentzy_brand_service.are_brands_compatible(raw_brand, c.get("brand_name")))
         ]
-        top_candidates = (same_brand_cands + other_cands)[:12]
+        evidence_cands = [
+            c for c in candidate_list
+            if c.get("catalog_recall_distance") is not None
+            or c.get("catalog_embedding_score") is not None
+            or float(c.get("catalog_model_similarity") or 0.0) >= settings.CATALOG_MODEL_MATCH_MIN_SCORE
+        ]
+        ordered_seed = (
+            [*evidence_cands, *same_brand_cands, *other_cands]
+            if brand_verified
+            else [*evidence_cands, *candidate_list]
+        )
+        top_candidates = []
+        seen_top_ids = set()
+        for item in ordered_seed:
+            pid = item.get("product_id")
+            if pid in seen_top_ids:
+                continue
+            seen_top_ids.add(pid)
+            top_candidates.append(item)
+            if len(top_candidates) >= 12:
+                break
 
-        # Brand-scoped visual recall. Compare every same-brand thumbnail before
-        # truncating to the multimodal rerank window. A conservative unique
-        # perceptual match is deterministic first-party catalog evidence.
-        if image_bytes and same_brand_cands:
+        # Verified brands compare their inventory; hypotheses compare the whole
+        # merged pool.  A conservative unique perceptual match is deterministic
+        # first-party catalog evidence and may safely resolve a wrong hint.
+        fingerprint_pool = []
+        seen_fingerprint_ids = set()
+        for item in [*evidence_cands, *same_brand_cands, *candidate_list]:
+            pid = item.get("product_id")
+            if pid in seen_fingerprint_ids:
+                continue
+            seen_fingerprint_ids.add(pid)
+            fingerprint_pool.append(item)
+            if len(fingerprint_pool) >= 32:
+                break
+        if image_bytes and fingerprint_pool:
             try:
                 fingerprint_ranking = visual_fingerprint_service.rank_products(
                     image_bytes,
-                    same_brand_cands,
+                    fingerprint_pool,
                 )
                 # When primary thumbnails are cropped differently, compare a
                 # small nearest-neighbour pool against alternate catalog images.
                 if fingerprint_ranking and fingerprint_ranking[0].distance > 12:
                     nearest_ids = {match.product_id for match in fingerprint_ranking[:16]}
-                    alternate_pool = [item for item in same_brand_cands if item.get("product_id") in nearest_ids]
+                    alternate_pool = [item for item in fingerprint_pool if item.get("product_id") in nearest_ids]
                     alternate_ranking = visual_fingerprint_service.rank_products(
                         image_bytes,
                         alternate_pool,
@@ -748,7 +1227,16 @@ class RentzyCatalogService:
 
                 ordered: List[Dict[str, Any]] = []
                 seen_candidate_ids = set()
-                for item in [*fingerprint_candidates, *same_brand_cands, *other_cands]:
+                prioritized_candidates = (
+                    [*evidence_cands, *fingerprint_candidates, *same_brand_cands, *other_cands]
+                    if brand_verified
+                    else [
+                        *evidence_cands,
+                        *[item for item in fingerprint_candidates if item.get("visual_fingerprint_verified")],
+                        *candidate_list,
+                    ]
+                )
+                for item in prioritized_candidates:
                     pid = item.get("product_id")
                     if pid in seen_candidate_ids:
                         continue
@@ -834,6 +1322,22 @@ class RentzyCatalogService:
 
                     is_brand_compat = rentzy_brand_service.are_brands_compatible(raw_brand, best.get("brand_name"))
                     is_exact_match = bool(best.get("is_exact_design_match", False))
+                    exact_evidence = collect_brand_override_evidence(analysis_data, best)
+                    if is_exact_match and not has_corroborated_exact_identity(best, exact_evidence):
+                        best["is_exact_design_match"] = False
+                        best["match_level"] = "similar"
+                        best["unverified_exact_rejected"] = True
+                        is_exact_match = False
+                        score_val = min(score_val, settings.CATALOG_UNVERIFIED_RERANK_MAX_SCORE)
+                        best["rerank_score"] = score_val
+                        best["similarity_score"] = score_val
+                        logger.warning(
+                            "  ├── [RentzyGrounding:ExactRejected] [%s] %s chỉ có nhận định từ reranker; hạ xuống mẫu tương tự (Evidence: %s, Score: %.2f)",
+                            best.get("product_id"),
+                            best.get("name"),
+                            exact_evidence,
+                            score_val,
+                        )
 
                     if is_known_brand and not is_brand_compat:
                         same_brand_matches = [
@@ -880,7 +1384,7 @@ class RentzyCatalogService:
                                 override_decision.reason,
                                 list(override_decision.evidence),
                             )
-                            if same_brand_matches:
+                            if brand_verified and same_brand_matches:
                                 best = same_brand_matches[0]
                                 score_val = float(best.get("rerank_score") or 0.0)
                                 is_brand_compat = True
@@ -905,12 +1409,45 @@ class RentzyCatalogService:
                         best.get("brand_name"),
                         score_val,
                     )
-                    min_score = 0.65 if (is_known_brand and is_brand_compat) else 0.80
+                    min_score = 0.65 if (brand_verified and is_brand_compat) else 0.80
                     is_confident = (score_val >= min_score if score_val <= 1.0 else score_val >= min_score * 100.0)
+
+                    # A same-brand result cannot self-validate a weak hint merely
+                    # because that brand exists in the registry.  Promote the
+                    # hypothesis only after an exact structural match plus an
+                    # independent catalog/image/model signal.
+                    if is_known_brand and is_brand_compat and not brand_verified:
+                        hypothesis_evidence = collect_brand_override_evidence(analysis_data, best)
+                        hypothesis_verified = has_corroborated_exact_identity(
+                            best,
+                            hypothesis_evidence,
+                        )
+                        is_confident = is_confident and hypothesis_verified
+                        if hypothesis_verified:
+                            brand_verified = True
+                            analysis_data["brand_verified"] = True
+                            analysis_data["brand_lock_level"] = "verified"
+                            analysis_data["brand_evidence_source"] = "rentzy_catalog_exact"
+                            logger.info(
+                                "  ├── [RentzyGrounding:BrandConfirmed] Hypothesis '%s' được xác minh bởi exact catalog evidence: %s",
+                                raw_brand,
+                                hypothesis_evidence,
+                            )
+                        else:
+                            analysis_data["brand_hypothesis_rejected"] = True
+                            logger.warning(
+                                "  ├── [RentzyGrounding:BrandRejectedByInventory] Hypothesis '%s' không có exact corroborated match (Score: %.2f)",
+                                raw_brand,
+                                score_val,
+                            )
 
                     # Phase 2 Trigger: Nếu điểm Rerank vòng 1 < 0.85 và có tên mẫu cụ thể, thử mở rộng tìm kiếm theo thuộc tính thị giác
                     # để đảm bảo không bỏ sót sản phẩm chuẩn xác hơn từ thương hiệu thực sự
-                    if image_bytes and score_val < 0.85 and (not is_known_brand or (clean_model and len(clean_model) >= 3)):
+                    should_expand_hypothesis = not brand_verified and not is_confident
+                    should_expand_low_score = score_val < 0.85 and (
+                        not brand_verified or not is_known_brand or (clean_model and len(clean_model) >= 3)
+                    )
+                    if image_bytes and (should_expand_hypothesis or should_expand_low_score):
                         logger.info("  ├── [RentzyGrounding:Phase2] Điểm Rerank vòng 1 là %.2f < 0.85 -> Thử tìm kiếm mở rộng theo thuộc tính thị giác (Phase 2)...", score_val)
                         fallback_res = self._fallback_visual_attribute_search(
                             analysis_data=analysis_data,
@@ -918,7 +1455,7 @@ class RentzyCatalogService:
                             user_message=user_message,
                             existing_candidates=candidates,
                             previous_best_score=score_val,
-                            is_partner_brand=is_partner_brand,
+                            is_partner_brand=brand_verified,
                             raw_brand=raw_brand,
                         )
                         if fallback_res:
@@ -1212,9 +1749,16 @@ class RentzyCatalogService:
                     score_val,
                 )
 
-                # Bảo vệ thương hiệu đối tác nếu không phải cùng 1 mẫu thiết kế 1:1
+                # Any named brand hypothesis may be replaced only by an exact,
+                # corroborated cross-brand identity.  Verified brands use the
+                # stricter threshold inside resolve_brand_override.
                 is_exact_match = bool(best.get("is_exact_design_match", False))
-                if is_partner_brand and not rentzy_brand_service.are_brands_compatible(raw_brand, best.get("brand_name")):
+                brands_compatible = rentzy_brand_service.are_brands_compatible(
+                    raw_brand,
+                    best.get("brand_name"),
+                )
+                candidate_evidence = collect_brand_override_evidence(analysis_data, best)
+                if raw_brand and not brands_compatible:
                     override_decision = resolve_brand_override(
                         brands_compatible=False,
                         initial_source=analysis_data.get("brand_evidence_source"),
@@ -1225,7 +1769,7 @@ class RentzyCatalogService:
                         match_level=best.get("match_level"),
                         same_garment_structure=best.get("same_garment_structure"),
                         major_mismatch=bool(best.get("major_mismatch", False)),
-                        independent_evidence=collect_brand_override_evidence(analysis_data, best),
+                        independent_evidence=candidate_evidence,
                     )
                     best["brand_override_allowed"] = override_decision.allowed
                     best["brand_override_reason"] = override_decision.reason
@@ -1250,7 +1794,23 @@ class RentzyCatalogService:
                             list(override_decision.evidence),
                         )
 
-                min_fb_score = 0.65 if (best.get("brand_name") and rentzy_brand_service.match_brand(best.get("brand_name"))) else 0.80
+                # A weak same-brand hypothesis also needs exact independent
+                # evidence; otherwise catalog membership would validate its own
+                # guess and recreate the original false-brand lock.
+                if raw_brand and brands_compatible and not is_partner_brand:
+                    hypothesis_verified = has_corroborated_exact_identity(
+                        best,
+                        candidate_evidence,
+                    )
+                    if not hypothesis_verified:
+                        logger.warning(
+                            "  ├── [VisualFallback:BrandHypothesisRejected] '%s' chưa có exact corroborated evidence (Score: %.2f)",
+                            raw_brand,
+                            score_val,
+                        )
+                        return None
+
+                min_fb_score = 0.65 if is_partner_brand and brands_compatible else 0.80
                 if score_val >= min_fb_score and score_val > previous_best_score:
                     logger.info(
                         "  ├── [VisualFallback:Accepted] Phase 2 Visual Search cứu lại thành công sản phẩm: [%s] %s | Brand: %s (%.2f > %.2f)",

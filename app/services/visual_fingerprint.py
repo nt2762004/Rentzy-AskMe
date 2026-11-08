@@ -20,6 +20,8 @@ from PIL import Image, ImageOps
 
 logger = logging.getLogger(__name__)
 
+FINGERPRINT_VERSION = 2
+
 
 @dataclass(frozen=True)
 class FingerprintMatch:
@@ -33,18 +35,49 @@ def _crop_variants(image: Image.Image) -> Iterable[Image.Image]:
     yield image
     width, height = image.size
     side = min(width, height)
-    if width == height:
-        return
     if height > width:
         max_top = height - side
         for ratio in (0.0, 0.25, 0.5, 0.75, 1.0):
             top = int(max_top * ratio)
             yield image.crop((0, top, side, top + side))
-    else:
+    elif width > height:
         max_left = width - side
         for ratio in (0.0, 0.25, 0.5, 0.75, 1.0):
             left = int(max_left * ratio)
             yield image.crop((left, 0, left + side, side))
+
+    # Product pages and social posts frequently compose two lookbook photos in
+    # one canvas. These multi-scale regions let a standalone upload match the
+    # corresponding part of that composite without depending on a brand or SKU.
+    normalized_regions = [
+        (0.0, 0.0, 0.50, 1.0),
+        (0.50, 0.0, 1.0, 1.0),
+        (0.0, 0.0, 2 / 3, 1.0),
+        (1 / 3, 0.0, 1.0, 1.0),
+        (0.0, 0.0, 0.75, 1.0),
+        (0.25, 0.0, 1.0, 1.0),
+        (0.0, 0.0, 1.0, 0.50),
+        (0.0, 0.50, 1.0, 1.0),
+        (0.0, 0.0, 1.0, 2 / 3),
+        (0.0, 1 / 3, 1.0, 1.0),
+        (0.0, 0.0, 1.0, 0.75),
+        (0.0, 0.25, 1.0, 1.0),
+        (0.0, 0.0, 0.50, 0.50),
+        (0.50, 0.0, 1.0, 0.50),
+        (0.0, 0.50, 0.50, 1.0),
+        (0.50, 0.50, 1.0, 1.0),
+        (0.10, 0.10, 0.90, 0.90),
+    ]
+    for left, top, right, bottom in normalized_regions:
+        box = (
+            int(width * left),
+            int(height * top),
+            max(int(width * right), int(width * left) + 1),
+            max(int(height * bottom), int(height * top) + 1),
+        )
+        region = image.crop(box)
+        if min(region.size) >= 48:
+            yield region
 
 
 def _combined_hash(image: Image.Image) -> int:
@@ -80,6 +113,40 @@ def hash_distance(left: Sequence[int], right: Sequence[int]) -> int:
     if not left or not right:
         return 128
     return min((a ^ b).bit_count() for a in left for b in right)
+
+
+def regional_hash_match_stats(
+    left: Sequence[int],
+    right: Sequence[int],
+    *,
+    max_distance: int,
+) -> Tuple[int, int]:
+    """Return minimum distance and distinct agreeing region-pair count.
+
+    A greedy one-to-one assignment prevents one generic patch from inflating
+    the evidence by matching every crop on the other image.
+    """
+    if not left or not right:
+        return 128, 0
+    best_distance = 128
+    pairs = []
+    for left_index, a in enumerate(left):
+        for right_index, b in enumerate(right):
+            distance = (a ^ b).bit_count()
+            best_distance = min(best_distance, distance)
+            if distance <= max_distance:
+                pairs.append((distance, left_index, right_index))
+    pairs.sort()
+    used_left = set()
+    used_right = set()
+    matches = 0
+    for _distance, left_index, right_index in pairs:
+        if left_index in used_left or right_index in used_right:
+            continue
+        used_left.add(left_index)
+        used_right.add(right_index)
+        matches += 1
+    return best_distance, matches
 
 
 class VisualFingerprintService:

@@ -9,12 +9,12 @@ import uuid
 import logging
 from pathlib import Path
 from typing import Optional, List, Dict, Any
-from fastapi import APIRouter, UploadFile, File, Form, HTTPException, status
-from google import genai
+from fastapi import APIRouter, BackgroundTasks, Depends, UploadFile, File, Form, HTTPException, status
 
-from app.core.config import settings
-from app.services.embedder import validate_and_process_image, embedding_service
-from app.services.product_search import visual_product_search_service
+from app.core.auth import verify_admin_access
+from app.services.embedder import validate_and_process_image
+from app.services.catalog_sync import catalog_sync_service
+from app.services.catalog_visual_retrieval import catalog_visual_retrieval_service
 from app.agents.product.graph import run as run_catalog_agent
 from app.agents.product.constraints import parse_user_constraints
 from app.services.session import session_service
@@ -25,6 +25,51 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/products", tags=["Product Visual Search"])
 
 MAX_IMAGE_SIZE_BYTES = 5 * 1024 * 1024  # 5MB
+
+
+@router.post("/catalog-sync", summary="Đồng bộ fingerprint từ catalog Rentzy")
+def sync_catalog_fingerprints(
+    background_tasks: BackgroundTasks,
+    force_refresh: bool = False,
+    _admin: bool = Depends(verify_admin_access),
+):
+    if catalog_sync_service.status().get("running"):
+        return {"accepted": False, "reason": "sync_already_running", **catalog_sync_service.status()}
+    background_tasks.add_task(
+        catalog_sync_service.sync_catalog,
+        force_refresh=force_refresh,
+    )
+    return {"accepted": True, "message": "Đã bắt đầu đồng bộ catalog fingerprint ở background"}
+
+
+@router.get("/catalog-sync-status", summary="Trạng thái catalog fingerprint")
+def catalog_sync_status(_admin: bool = Depends(verify_admin_access)):
+    return catalog_sync_service.status()
+
+
+@router.post("/catalog-visual-sync", summary="Đồng bộ Gemini embedding và NumPy catalog matrix")
+def sync_catalog_visual_retrieval(
+    background_tasks: BackgroundTasks,
+    max_products: Optional[int] = None,
+    _admin: bool = Depends(verify_admin_access),
+):
+    current = catalog_visual_retrieval_service.status()
+    if current.get("running"):
+        return {"accepted": False, "reason": "sync_already_running", **current}
+    background_tasks.add_task(
+        catalog_visual_retrieval_service.sync,
+        max_products=max_products,
+    )
+    return {
+        "accepted": True,
+        "message": "Đã bắt đầu đồng bộ embedding catalog và dựng NumPy matrix",
+        "max_products": max_products,
+    }
+
+
+@router.get("/catalog-visual-sync-status", summary="Trạng thái Gemini embedding và NumPy matrix")
+def catalog_visual_sync_status(_admin: bool = Depends(verify_admin_access)):
+    return catalog_visual_retrieval_service.status()
 
 
 
@@ -42,9 +87,9 @@ async def visual_product_search(
     """
     Tiếp nhận ảnh trang phục khách hàng tải lên:
     1. Xác thực file (MIME type, giới hạn dung lượng < 5MB).
-    2. Gọi Gemini Embedding (gemini-embedding-2) sinh vector thị giác 3072 chiều.
-    3. Tìm kiếm trong Qdrant collection `rentzy_product_images`.
-    4. Khử trùng lặp sản phẩm & áp dụng bộ lọc ngân sách / size nếu khách có nêu.
+    2. Ưu tiên fingerprint để xác minh ảnh catalog gốc.
+    3. Dùng Gemini embedding 768 chiều và NumPy matrix để recall toàn catalog.
+    4. Chỉ dùng VLM cho ứng viên mơ hồ; Google Lens là external fallback.
     5. Lưu vector ảnh vào session để phục vụ câu hỏi nối tiếp (follow-up).
     6. Trả về danh sách thẻ sản phẩm cùng câu trả lời tư vấn tự nhiên.
     """

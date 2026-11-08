@@ -1,6 +1,7 @@
-from fastapi import APIRouter, Depends, HTTPException, status, Query, UploadFile, File, Form
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status, Query, UploadFile, File, Form
 from sqlalchemy.orm import Session, selectinload
 from typing import List, Optional, Dict, Any
+from datetime import datetime, timedelta, timezone
 from app.core.config import settings
 from app.db.postgres import get_db
 from app.models.document import Document, DocumentChunk
@@ -11,6 +12,7 @@ from app.schemas.knowledge import (
 from app.services.extractor import excel_extractor
 from app.services.docx_extractor import docx_extractor
 from app.services.ingestion import ingestion_service
+from app.services.embedding_errors import EmbeddingQuotaExhausted
 from app.services.search import search_service
 from app.core.auth import verify_admin_access
 
@@ -70,9 +72,26 @@ async def upload_docx_document(
             "total_chunks": len(db_doc.chunks) if hasattr(db_doc, "chunks") and db_doc.chunks else 0,
         }
 
+    except EmbeddingQuotaExhausted as exc:
+        db.rollback()
+        resume_after = (
+            datetime.now(timezone.utc) + timedelta(seconds=exc.retry_after_seconds)
+            if exc.retry_after_seconds is not None
+            else None
+        )
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail={
+                "reason": "embedding_quota_exhausted",
+                "quota_scope": exc.quota_scope,
+                "resume_after": resume_after.isoformat() if resume_after else None,
+            },
+        ) from exc
     except HTTPException:
+        db.rollback()
         raise
     except Exception as exc:
+        db.rollback()
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Lỗi khi xử lý nạp file Word (.docx): {str(exc)}",
@@ -101,8 +120,11 @@ async def upload_docx_batch(
 
     results: List[Dict[str, Any]] = []
     errors: List[Dict[str, Any]] = []
+    pending: List[Dict[str, Any]] = []
+    stopped_reason: Optional[str] = None
+    resume_after: Optional[str] = None
 
-    for file in files:
+    for file_index, file in enumerate(files):
         filename = file.filename or "unknown.docx"
         if not filename.lower().endswith(".docx"):
             errors.append({
@@ -139,7 +161,25 @@ async def upload_docx_batch(
                 "status": db_doc.status,
                 "total_chunks": len(db_doc.chunks) if hasattr(db_doc, "chunks") and db_doc.chunks else 0,
             })
+        except EmbeddingQuotaExhausted as exc:
+            db.rollback()
+            stopped_reason = "embedding_quota_exhausted"
+            retry_at = (
+                datetime.now(timezone.utc) + timedelta(seconds=exc.retry_after_seconds)
+                if exc.retry_after_seconds is not None
+                else None
+            )
+            resume_after = retry_at.isoformat() if retry_at else None
+            pending.extend(
+                {
+                    "filename": pending_file.filename or "unknown.docx",
+                    "reason": stopped_reason,
+                }
+                for pending_file in files[file_index:]
+            )
+            break
         except Exception as exc:
+            db.rollback()
             errors.append({
                 "filename": filename,
                 "error": str(exc),
@@ -148,13 +188,22 @@ async def upload_docx_batch(
     total_chunks_ingested = sum(r.get("total_chunks", 0) for r in results)
 
     return {
-        "message": f"Xử lý hoàn tất: {len(results)}/{len(files)} tài liệu thành công.",
+        "message": (
+            f"Tạm dừng do hết quota embedding: {len(results)} thành công, "
+            f"{len(pending)} chưa xử lý."
+            if stopped_reason
+            else f"Xử lý hoàn tất: {len(results)}/{len(files)} tài liệu thành công."
+        ),
         "total_files": len(files),
         "successful_count": len(results),
         "failed_count": len(errors),
+        "pending_count": len(pending),
+        "stopped_reason": stopped_reason,
+        "resume_after": resume_after,
         "total_chunks_ingested": total_chunks_ingested,
         "results": results,
         "errors": errors,
+        "pending": pending,
     }
 
 
@@ -401,23 +450,35 @@ def delete_documents_batch_endpoint(
 
 
 @router.post("/sync-brands", summary="Đồng bộ danh bạ thương hiệu mới từ Rentzy API")
-def sync_brands_endpoint(_admin: str = Depends(verify_admin_access)):
+def sync_brands_endpoint(
+    background_tasks: BackgroundTasks,
+    _admin: str = Depends(verify_admin_access),
+):
     """
     Kích hoạt đồng bộ danh sách thương hiệu mới từ Rentzy API (https://api.rentzy.vn/v1/brand):
-    - Quét tìm các thương hiệu mới bổ sung vào bộ nhớ và file cache.
+    - Quét các brand được API và catalog Rentzy tham chiếu rồi lưu vào PostgreSQL.
     - Được bảo mật bằng phiên đăng nhập Admin.
     """
     from app.services.rentzy_brands import rentzy_brand_service
-    res = rentzy_brand_service.sync_new_brands()
-    if not res.get("success"):
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Lỗi khi đồng bộ thương hiệu: {res.get('error', 'Unknown error')}"
-        )
+    if not rentzy_brand_service.claim_sync():
+        current = rentzy_brand_service.sync_status()
+        return {
+            "accepted": False,
+            "reason": "sync_already_running",
+            **current,
+        }
+    background_tasks.add_task(
+        rentzy_brand_service.sync_new_brands,
+        already_claimed=True,
+    )
     return {
-        "message": f"Đồng bộ thành công! Đã nạp {res.get('new_brands', 0)} thương hiệu mới. Tổng cộng hiện có {res.get('total_brands', 0)} thương hiệu đối tác.",
-        "new_brands": res.get("new_brands", 0),
-        "total_brands": res.get("total_brands", 0),
-        "newly_added_names": res.get("newly_added_names", [])
+        "accepted": True,
+        "message": "Đã bắt đầu đồng bộ registry thương hiệu ở background.",
     }
+
+
+@router.get("/sync-brands/status", summary="Trạng thái registry thương hiệu persistent")
+def sync_brands_status_endpoint(_admin: str = Depends(verify_admin_access)):
+    from app.services.rentzy_brands import rentzy_brand_service
+    return rentzy_brand_service.sync_status()
 

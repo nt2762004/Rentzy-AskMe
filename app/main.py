@@ -44,10 +44,11 @@ from app.api.v1.knowledge import router as knowledge_router
 from app.api.v1.chat import router as chat_router
 from app.api.v1.meta_webhook import router as meta_router
 from app.api.v1.products import router as products_router
+from app.api.v1.visual_evaluation import router as visual_evaluation_router
 from app.api.v1.auth import router as auth_router
 import asyncio
 from app.db.postgres import init_postgres_db
-from app.db.qdrant import init_qdrant_collection, init_product_image_collection
+from app.db.qdrant import init_qdrant_collection
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -59,12 +60,27 @@ async def lifespan(app: FastAPI):
             logger.warning(f"[Lifespan Warning] Khởi tạo DB: {e}")
         try:
             init_qdrant_collection()
-            init_product_image_collection()
         except Exception as e:
             logger.warning(f"[Lifespan Warning] Khởi tạo Qdrant: {e}")
         try:
+            from app.services.catalog_fingerprint import catalog_fingerprint_service
+            catalog_fingerprint_service.warm_cache()
+            if settings.CATALOG_SYNC_ON_STARTUP:
+                from app.services.catalog_sync import catalog_sync_service
+                await asyncio.to_thread(catalog_sync_service.sync_catalog)
+        except Exception as e:
+            logger.warning(f"[Lifespan Warning] Khởi tạo catalog fingerprint: {e}")
+        try:
+            from app.services.catalog_visual_retrieval import catalog_visual_retrieval_service
+            await asyncio.to_thread(catalog_visual_retrieval_service.reload_from_cache)
+            if settings.CATALOG_RETRIEVAL_SYNC_ON_STARTUP:
+                await asyncio.to_thread(catalog_visual_retrieval_service.sync)
+        except Exception as e:
+            logger.warning(f"[Lifespan Warning] Khởi tạo catalog retrieval matrix: {e}")
+        try:
             from app.services.rentzy_brands import rentzy_brand_service
-            rentzy_brand_service.sync_new_brands()
+            if settings.BRAND_SYNC_ON_STARTUP:
+                await asyncio.to_thread(rentzy_brand_service.sync_new_brands)
         except Exception as e:
             logger.warning(f"[Lifespan Warning] Đồng bộ thương hiệu: {e}")
 
@@ -95,6 +111,7 @@ app.include_router(knowledge_router, prefix=settings.API_V1_STR)
 app.include_router(chat_router, prefix=settings.API_V1_STR)
 app.include_router(meta_router, prefix=settings.API_V1_STR)
 app.include_router(products_router, prefix=settings.API_V1_STR)
+app.include_router(visual_evaluation_router, prefix=settings.API_V1_STR)
 
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse

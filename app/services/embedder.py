@@ -6,6 +6,8 @@ from google import genai
 from google.genai import types
 
 from app.core.config import settings
+from app.services.embedding_errors import raise_for_embedding_quota
+from app.services.embedding_rate_limiter import embedding_rate_limiter
 
 logger = logging.getLogger(__name__)
 
@@ -106,27 +108,47 @@ class EmbeddingService:
             self._client = genai.Client(api_key=key)
         return self._client
 
-    def generate_embedding(self, text: str) -> List[float]:
+    def _embed_content(self, *, contents, config, priority: str):
+        """Call Gemini once and normalize quota errors for every embedding caller."""
+        embedding_rate_limiter.acquire(priority=priority)
+        try:
+            return self.client.models.embed_content(
+                model=self.model_name,
+                contents=contents,
+                config=config,
+            )
+        except Exception as exc:
+            raise_for_embedding_quota(exc)
+            raise
+
+    def generate_embedding(self, text: str, *, priority: str = "online") -> List[float]:
         """Tạo vector embedding cho 1 đoạn văn bản bằng Google GenAI SDK."""
         if not text or not text.strip():
             raise ValueError("Đoạn văn bản cần tạo embedding không được để trống.")
 
-        response = self.client.models.embed_content(
-            model=self.model_name,
+        response = self._embed_content(
             contents=text,
+            config=types.EmbedContentConfig(output_dimensionality=settings.EMBEDDING_DIMENSION),
+            priority=priority,
         )
         return response.embeddings[0].values
 
-    def generate_embeddings_batch(self, texts: List[str]) -> List[List[float]]:
+    def generate_embeddings_batch(
+        self,
+        texts: List[str],
+        *,
+        priority: str = "background",
+    ) -> List[List[float]]:
         """Tạo vector embedding cho danh sách các đoạn văn bản theo batch."""
         if not texts:
             return []
 
         # Google GenAI yêu cầu truyền list các Content để nhận về N embeddings riêng biệt
         contents = [types.Content(parts=[types.Part.from_text(text=t)]) for t in texts]
-        response = self.client.models.embed_content(
-            model=self.model_name,
+        response = self._embed_content(
             contents=contents,
+            config=types.EmbedContentConfig(output_dimensionality=settings.EMBEDDING_DIMENSION),
+            priority=priority,
         )
         return [emb.values for emb in response.embeddings]
 
@@ -135,6 +157,8 @@ class EmbeddingService:
         image_bytes: bytes,
         mime_type: Optional[str] = None,
         max_dimension: int = 4096,
+        output_dimensionality: Optional[int] = None,
+        priority: str = "online",
     ) -> List[float]:
         """
         Tạo vector embedding cho 1 bức ảnh bằng Google GenAI Multimodal Embedding (gemini-embedding-2).
@@ -142,15 +166,33 @@ class EmbeddingService:
         """
         clean_bytes, detected_mime = validate_and_process_image(image_bytes, max_dimension=max_dimension)
         final_mime = mime_type or detected_mime
+        if final_mime not in {"image/jpeg", "image/png"}:
+            with Image.open(io.BytesIO(clean_bytes)) as image:
+                image.load()
+                output = io.BytesIO()
+                if image.mode in ("RGBA", "LA") or (
+                    image.mode == "P" and "transparency" in image.info
+                ):
+                    image.convert("RGBA").save(output, format="PNG", optimize=True)
+                    final_mime = "image/png"
+                else:
+                    image.convert("RGB").save(output, format="JPEG", quality=95, optimize=True)
+                    final_mime = "image/jpeg"
+                clean_bytes = output.getvalue()
+
+        dimension = int(output_dimensionality or settings.EMBEDDING_DIMENSION)
+        if dimension < 128 or dimension > 3072:
+            raise ValueError("output_dimensionality must be between 128 and 3072")
 
         image_part = types.Part.from_bytes(
             data=clean_bytes,
             mime_type=final_mime,
         )
 
-        response = self.client.models.embed_content(
-            model=self.model_name,
+        response = self._embed_content(
             contents=[image_part],
+            config=types.EmbedContentConfig(output_dimensionality=dimension),
+            priority=priority,
         )
 
         if not response.embeddings or not response.embeddings[0].values:
