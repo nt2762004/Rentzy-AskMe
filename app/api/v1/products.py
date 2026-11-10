@@ -172,8 +172,15 @@ async def visual_product_search(
             intent="product_search",
         )
 
-        # 8. Lưu focused_product vào Session Store nếu có nhận diện mẫu trang phục
-        if agent_output.get("focused_product"):
+        # 8. Lưu toàn bộ nhóm sản phẩm để các câu hỏi tiếp theo có thể tham chiếu
+        # theo mã, tên, thương hiệu hoặc thứ tự hiển thị.
+        if products:
+            session_service.add_product_context(
+                session_id,
+                products,
+                source="visual_search",
+            )
+        elif agent_output.get("focused_product"):
             session_service.set_focused_product(session_id, agent_output["focused_product"])
 
         elapsed_total_ms = (time.perf_counter() - t_start) * 1000

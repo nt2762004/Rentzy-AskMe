@@ -20,6 +20,7 @@ class IntentClassificationResult(BaseModel):
     confidence: float = Field(..., description="Độ tin cậy từ 0.00 đến 1.00")
     need_clarification: bool = Field(default=False, description="CHỈ True nếu câu hỏi quá ngắn, tối nghĩa hoặc thiếu thông tin trầm trọng")
     suggested_options: Optional[List[str]] = Field(default=None, description="Danh sách các lựa chọn làm rõ")
+    intent_detail: Optional[str] = Field(default=None, description="Tác vụ chi tiết trong domain đã phân loại")
     reasoning: Optional[str] = Field(default=None, description="Giải thích lý do nhận diện")
 
 class IntentClassifierService:
@@ -146,7 +147,12 @@ Quy tắc phân loại TOÀN CỤC:
    - Đặt `need_clarification = false`.
    - TUYỆT ĐỐI KHÔNG xếp các câu hỏi truy hồi lịch sử này vào 'support' hoặc 'fallback'.
 
-4. Tính toán `confidence` từ 0.00 đến 1.00. Nếu không liên quan đến Rentzy hoặc thời trang (VD: thời tiết, toán học), xếp vào `fallback` với confidence = 1.00.
+4. HƯỚNG DẪN TÌM BẰNG HÌNH ẢNH:
+   - Nếu khách muốn tìm sản phẩm bằng ảnh, hỏi cách gửi ảnh, tra cứu từ ảnh hoặc muốn tải ảnh lên nhưng CHƯA gửi ảnh, xếp `intent = "product"` và `intent_detail = "visual_search_guidance"`.
+   - Không biến yêu cầu này thành luồng chọn loại váy, phong cách hoặc ngân sách.
+   - Với các yêu cầu khác, đặt `intent_detail = null`.
+
+5. Tính toán `confidence` từ 0.00 đến 1.00. Nếu không liên quan đến Rentzy hoặc thời trang (VD: thời tiết, toán học), xếp vào `fallback` với confidence = 1.00.
 
 BẮT BUỘC TRẢ VỀ DẠNG JSON SCHEMA CHÍNH XÁC:
 {{
@@ -156,6 +162,7 @@ BẮT BUỘC TRẢ VỀ DẠNG JSON SCHEMA CHÍNH XÁC:
   "confidence": 0.95,
   "need_clarification": false,
   "suggested_options": null,
+  "intent_detail": "visual_search_guidance hoặc null",
   "reasoning": "Lý do phân loại"
 }}
 """
@@ -196,6 +203,12 @@ BẮT BUỘC TRẢ VỀ DẠNG JSON SCHEMA CHÍNH XÁC:
                 confidence=float(result_dict.get("confidence", 0.85)),
                 need_clarification=need_clarification,
                 suggested_options=result_dict.get("suggested_options") if need_clarification else None,
+                intent_detail=(
+                    "visual_search_guidance"
+                    if intent_code == IntentEnum.PRODUCT.value
+                    and result_dict.get("intent_detail") == "visual_search_guidance"
+                    else None
+                ),
                 reasoning=result_dict.get("reasoning")
             )
 

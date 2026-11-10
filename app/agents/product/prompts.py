@@ -15,6 +15,7 @@ PRODUCT_SUB_INTENTS: Dict[str, str] = {
     "rent_vs_liquidation": "Tư vấn nên thuê hay mua thanh lý dựa trên số lần mặc",
     "liquidation_items":   "Xem và mua lại đồ thanh lý đã qua sử dụng của Rentzy",
     "image_inquiry":       "Hỏi lại hoặc trao đổi tiếp về bức ảnh trang phục vừa tra cứu",
+    "visual_search_guidance": "Hướng dẫn khách gửi ảnh để tìm sản phẩm",
     "general":             "Tư vấn lựa chọn trang phục chung",
 }
 
@@ -51,6 +52,14 @@ PRODUCT_FALLBACK_REPLY = (
     "Nàng cho mình biết thêm về dịp tiệc, màu sắc hoặc size mong muốn để mình chọn mẫu ưng ý nhất cho Nàng nhé!"
 )
 
+VISUAL_SEARCH_GUIDANCE_REPLY = (
+    "Nàng hãy nhấn nút **Gửi ảnh** bên dưới để chọn hoặc chụp ảnh trang phục. "
+    "Nàng cũng có thể sao chép ảnh và dán trực tiếp vào khung chat bằng **Ctrl + V**. "
+    "Ảnh càng rõ và hiển thị đầy đủ trang phục thì kết quả càng chính xác nhé!"
+)
+
+VISUAL_SEARCH_UPLOAD_ACTION = {"type": "upload_image", "label": "📷 Gửi ảnh"}
+
 
 def build_product_prompt(
     context_str: str,
@@ -58,6 +67,7 @@ def build_product_prompt(
     sub_intent: str,
     chat_history: Optional[List[Dict[str, str]]] = None,
     focused_product: Optional[Dict[str, Any]] = None,
+    referenced_products: Optional[List[Dict[str, Any]]] = None,
     is_first_turn: bool = True,
 ) -> str:
     """
@@ -72,7 +82,27 @@ def build_product_prompt(
     )
 
     product_section = ""
-    if focused_product:
+    selected_products = list(referenced_products or ([] if focused_product is None else [focused_product]))
+    if selected_products:
+        lines = ["\n[Các sản phẩm người dùng đang đề cập - dữ liệu chính thức từ session]:"]
+        for index, product in enumerate(selected_products, start=1):
+            lines.append(f"- Sản phẩm {index}:")
+            for label, keys in (
+                ("Product ID", ("product_id", "id")),
+                ("Tên mẫu", ("name", "model_name")),
+                ("Thương hiệu", ("brand_name", "brand", "brand_or_designer")),
+                ("Phân loại", ("category",)),
+                ("Giá thuê", ("rental_price",)),
+                ("Giá bán", ("sale_price", "brand_price")),
+                ("Size", ("available_sizes",)),
+                ("URL", ("product_detail_url", "detail_url")),
+            ):
+                value = next((product.get(key) for key in keys if product.get(key) not in (None, "", [])), None)
+                if value is not None:
+                    lines.append(f"  + {label}: {value}")
+        lines.append("Chỉ dùng đúng các dữ liệu trên; không suy diễn sang sản phẩm khác.")
+        product_section = "\n".join(lines) + "\n"
+    elif focused_product:
         p_name = focused_product.get("name") or focused_product.get("model_name", "")
         p_brand = focused_product.get("brand") or focused_product.get("brand_or_designer", "")
         p_cat = focused_product.get("category", "")
@@ -124,7 +154,7 @@ def build_product_prompt(
         "  + Tuyệt đối KHÔNG giả vờ không biết, KHÔNG yêu cầu khách chọn lại tiêu chí tìm kiếm và KHÔNG nhầm lẫn giữa các trang phục trong phiên.\n"
         "- Hiện tại hệ thống không tự động đính kèm thẻ sản phẩm, hãy tập trung tư vấn bằng văn bản tự nhiên, tinh tế.\n"
         "- TUYỆT ĐỐI KHÔNG tự ý đưa thông tin Địa chỉ Showroom hoặc Số Hotline vào câu trả lời, TRỪ KHI khách hàng trực tiếp yêu cầu hoặc hỏi địa chỉ/showroom/hotline/gặp nhân viên tư vấn.\n"
-        "- Tuyệt đối KHÔNG đính kèm bất kỳ đường link URL thô nào (như https://...). Chỉ hướng dẫn bằng lời tự nhiên: 'Nàng có thể ghé website Rentzy để xem chi tiết nhé'.\n"
+        "- Chỉ cung cấp URL sản phẩm chính thức khi khách trực tiếp hỏi link/đường dẫn; không tự tạo URL.\n"
         "- Tuyệt đối không dùng emoji rườm rà (✨, hoa lá, icon đèn).\n\n"
         f"{history_section}"
         f"{product_section}"

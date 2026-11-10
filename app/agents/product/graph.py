@@ -61,6 +61,10 @@ def run(state: Dict[str, Any]) -> Dict[str, Any]:
         "image_mime_type": state.get("image_mime_type"),
         "focused_product": state.get("focused_product"),
         "is_first_turn": state.get("is_first_turn", False),
+        "intent_detail": state.get("intent_detail"),
+        "referenced_products": state.get("referenced_products") or [],
+        "ambiguous_products": state.get("ambiguous_products") or [],
+        "actions": [],
     }
 
     result = product_graph.invoke(sub_state)
@@ -77,4 +81,5 @@ def run(state: Dict[str, Any]) -> Dict[str, Any]:
         "need_clarification": result.get("need_clarification", False),
         "handled_by": "product_agent",
         "focused_product": result.get("focused_product"),
+        "actions": result.get("actions") or [],
     }

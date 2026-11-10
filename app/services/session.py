@@ -58,6 +58,8 @@ class SessionService:
                     messages = [ChatMessage(**m) for m in messages_raw]
                     focused_raw = hash_data.get("focused_product")
                     focused_product = json.loads(focused_raw) if focused_raw else None
+                    contexts_raw = hash_data.get("product_contexts")
+                    product_contexts = json.loads(contexts_raw) if contexts_raw else []
                     profile_raw = hash_data.get("user_profile")
                     user_profile = json.loads(profile_raw) if profile_raw else None
                     is_guest = hash_data.get("is_guest", "0") in ("1", "true", "True")
@@ -69,6 +71,7 @@ class SessionService:
                         fallback_count=int(hash_data.get("fallback_count", 0)),
                         current_intent=hash_data.get("current_intent") or None,
                         focused_product=focused_product,
+                        product_contexts=product_contexts,
                         user_profile=user_profile,
                         is_guest=is_guest,
                         has_contact_info=has_contact,
@@ -112,6 +115,7 @@ class SessionService:
             "fallback_count": str(session.fallback_count),
             "current_intent": session.current_intent or "",
             "focused_product": json.dumps(session.focused_product, ensure_ascii=False) if session.focused_product else "",
+            "product_contexts": json.dumps(session.product_contexts, ensure_ascii=False),
             "user_profile": json.dumps(session.user_profile, ensure_ascii=False) if session.user_profile else "",
             "is_guest": "1" if session.is_guest else "0",
             "has_contact_info": "1" if session.has_contact_info else "0",
@@ -157,6 +161,29 @@ class SessionService:
         """Lấy thông tin sản phẩm đang được thảo luận gần nhất trong phiên."""
         session = self.get_session(session_id)
         return session.focused_product
+
+    def add_product_context(
+        self,
+        session_id: str,
+        products: List[Dict[str, Any]],
+        *,
+        source: str,
+    ) -> SessionState:
+        """Append every displayed product group; Redis TTL owns lifecycle cleanup."""
+        from app.services.product_context import build_product_context
+
+        session = self.get_session(session_id)
+        if products:
+            session.product_contexts.append(
+                build_product_context(
+                    products,
+                    source=source,
+                    created_at=datetime.now().isoformat(),
+                )
+            )
+            session.focused_product = dict(session.product_contexts[-1]["products"][0])
+            self.save_session(session)
+        return session
 
     def reset_fallback_count(self, session_id: str) -> SessionState:
         """Đặt lại biến đếm số lần thất bại (Fallback count = 0)."""
@@ -225,6 +252,16 @@ class SessionService:
             new_session.focused_product = old_session.focused_product
         if old_session.current_intent and not new_session.current_intent:
             new_session.current_intent = old_session.current_intent
+
+        # Product groups are part of the conversation history. Preserve every
+        # group when a guest session is upgraded, while avoiding duplicates if
+        # the destination session already contains the same group.
+        if old_session.product_contexts:
+            merged_contexts = list(old_session.product_contexts)
+            for context in new_session.product_contexts:
+                if context not in merged_contexts:
+                    merged_contexts.append(context)
+            new_session.product_contexts = merged_contexts
 
         self.save_session(new_session)
 

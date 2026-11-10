@@ -23,3 +23,7 @@ class ProductAgentState(TypedDict):
     image_mime_type: Optional[str]
     focused_product: Optional[Dict[str, Any]]
     is_first_turn: Optional[bool]
+    intent_detail: Optional[str]
+    referenced_products: List[Dict[str, Any]]
+    ambiguous_products: List[Dict[str, Any]]
+    actions: List[Dict[str, str]]

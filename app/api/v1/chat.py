@@ -245,6 +245,7 @@ def chat_with_askme(req: ChatRequest):
             suggested_options=graph_output.get("suggested_options"),
             sources=graph_output.get("sources"),
             products=graph_output.get("products"),
+            actions=graph_output.get("actions") or [],
             handled_by=handled_by,
             require_contact_info=False,
         )

@@ -25,6 +25,8 @@ from app.agents.product.tools import (
 )
 from app.agents.product.prompts import (
     PRODUCT_FALLBACK_REPLY,
+    VISUAL_SEARCH_GUIDANCE_REPLY,
+    VISUAL_SEARCH_UPLOAD_ACTION,
     build_product_prompt,
     build_product_image_stylist_prompt,
 )
@@ -155,6 +157,30 @@ def analyze_product_query_node(state: ProductAgentState) -> Dict[str, Any]:
             "suggested_options": None,
         }
 
+    if state.get("intent_detail") == "visual_search_guidance":
+        logger.info("  └── [ProductAgent:SubIntent] LLM detected visual_search_guidance")
+        return {
+            "sub_intent": "visual_search_guidance",
+            "need_clarification": False,
+            "suggested_options": None,
+        }
+
+    if state.get("ambiguous_products"):
+        return {
+            "sub_intent": "product_reference_ambiguous",
+            "need_clarification": False,
+            "suggested_options": None,
+        }
+
+    if state.get("referenced_products"):
+        msg = state["message"].lower().strip()
+        return {
+            "sub_intent": "product_price" if any(word in msg for word in ["giá", "bao nhiêu", "nhiêu tiền"]) else "image_inquiry",
+            "need_clarification": False,
+            "suggested_options": None,
+            "focused_product": state["referenced_products"][0],
+        }
+
     msg = state["message"].lower().strip()
 
     # 1. Kiểm tra câu hỏi tiếp nối ngữ cảnh / tham chiếu ảnh hoặc sản phẩm vừa trao đổi
@@ -272,7 +298,7 @@ def retrieve_product_knowledge_node(state: ProductAgentState) -> Dict[str, Any]:
     Chỉ khi khách nêu rõ chủ đề cụ thể (tiệc cưới, size, màu, kiểu dáng) mới truy vấn vector kho đầm.
     """
     sub_intent = state.get("sub_intent", "general")
-    if sub_intent in ["image_consultation", "image_inquiry"]:
+    if sub_intent in ["image_consultation", "image_inquiry", "visual_search_guidance", "product_reference_ambiguous"]:
         logger.info("  └── [ProductAgent:Knowledge] Xử lý đàm thoại / hỏi lại về ảnh -> Bỏ qua truy vấn Qdrant cũ (products=[])")
         return {
             "retrieved_chunks": [],
@@ -372,6 +398,32 @@ def generate_product_response_node(state: ProductAgentState) -> Dict[str, Any]:
     Nếu có ảnh: Kích hoạt catalog-first retrieval; Lens chỉ là external fallback.
     Nếu need_clarification == True: Hỏi làm rõ nhu cầu theo đúng chủ đề, KHÔNG kèm sản phẩm và KHÔNG đưa Showroom/Hotline.
     """
+    if state.get("sub_intent") == "visual_search_guidance":
+        return {
+            "reply_message": VISUAL_SEARCH_GUIDANCE_REPLY,
+            "sources": [],
+            "products": [],
+            "actions": [dict(VISUAL_SEARCH_UPLOAD_ACTION)],
+            "suggest_sales": False,
+            "suggested_options": None,
+            "need_clarification": False,
+            "handled_by": "product_agent",
+        }
+
+    if state.get("sub_intent") == "product_reference_ambiguous":
+        candidates = state.get("ambiguous_products") or []
+        names = [item.get("name") or item.get("product_id") for item in candidates]
+        return {
+            "reply_message": "Rentzy tìm thấy nhiều sản phẩm phù hợp với cách Nàng nhắc tới: " + ", ".join(filter(None, names)) + ". Nàng cho Rentzy biết rõ tên hoặc mã mẫu muốn hỏi nhé.",
+            "sources": [],
+            "products": candidates,
+            "actions": [],
+            "suggest_sales": False,
+            "suggested_options": None,
+            "need_clarification": True,
+            "handled_by": "product_agent",
+        }
+
     if state.get("image_bytes"):
         clean_bytes = state["image_bytes"]
         user_msg = state.get("message") or ""
@@ -426,7 +478,7 @@ def generate_product_response_node(state: ProductAgentState) -> Dict[str, Any]:
                         or ("exact" if rentzy_product.get("is_exact_design_match") else "same_brand_similar")
                     ),
                 })
-            focused_prod = {
+            focused_prod = dict(products[0]) if products else {
                 "name": analysis.get("model_name") or "Trang phục dạ hội",
                 "brand": analysis.get("brand_or_designer") or "Thiết kế may đo",
                 "category": analysis.get("category") or "Đầm dạ hội",
@@ -449,6 +501,7 @@ def generate_product_response_node(state: ProductAgentState) -> Dict[str, Any]:
             "need_clarification": False,
             "handled_by": "product_agent",
             "focused_product": focused_prod,
+            "actions": [],
         }
 
     need_clarification = state.get("need_clarification", False)
@@ -534,6 +587,7 @@ def generate_product_response_node(state: ProductAgentState) -> Dict[str, Any]:
         sub_intent=sub_intent,
         chat_history=state.get("chat_history"),
         focused_product=state.get("focused_product"),
+        referenced_products=state.get("referenced_products"),
         is_first_turn=is_first_turn,
     )
 
@@ -606,4 +660,5 @@ def generate_product_response_node(state: ProductAgentState) -> Dict[str, Any]:
         "need_clarification": False,
         "handled_by": "product_agent",
         "focused_product": state.get("focused_product"),
+        "actions": [],
     }

@@ -838,7 +838,7 @@
   const PRIMARY_MENU = [
     {
       emoji: "👗",
-      title: "Tìm trang phục",
+      title: "Tìm bằng hình ảnh",
       query: "action:find_outfit"
     },
     {
@@ -1949,17 +1949,11 @@
   }
 
   function handleFindOutfitAction() {
-    appendUserMessage("Tìm trang phục");
+    appendUserMessage("Tôi muốn tìm sản phẩm bằng hình ảnh");
     appendBotResponse({
-      reply_message: "Nàng có thể mô tả trang phục cần tìm (như màu sắc, kiểu dáng, ngân sách hoặc dịp tiệc) hoặc chọn nhanh các danh mục đặc trưng của Rentzy dưới đây nhé:",
-      suggested_options: [
-        "👗 Đầm dạ hội sang trọng",
-        "✨ Đầm maxi / Dáng dài",
-        "💃 Đầm ngắn trẻ trung",
-        "💎 Set đồ & Áo vest thiết kế",
-        "🌸 Áo dài thiết kế",
-        "💰 Giá thuê dưới 300k"
-      ],
+      reply_message: "Nàng hãy nhấn nút **Gửi ảnh** bên dưới để chọn ảnh. Nàng cũng có thể sao chép ảnh và dán trực tiếp vào khung chat. Ảnh càng rõ và hiển thị đầy đủ trang phục thì kết quả càng chính xác nhé!",
+      suggested_options: [],
+      actions: [{ type: "upload_image", label: "📷 Gửi ảnh" }],
       products: []
     });
 
@@ -2432,6 +2426,26 @@
       `;
     }
 
+    if (Array.isArray(data.actions) && data.actions.length > 0) {
+      const allowedActions = data.actions.filter((action) => action && action.type === "upload_image");
+      if (allowedActions.length > 0) {
+        inner += `
+          <div class="rw-quick-replies rw-message-actions">
+            ${allowedActions.map((action) => `
+              <button
+                type="button"
+                class="rw-pill-btn rw-action-btn"
+                data-action="upload_image"
+                title="${esc(action.label || "Gửi ảnh")}"
+              >
+                <span class="rw-pill-text">${esc(action.label || "📷 Gửi ảnh")}</span>
+              </button>
+            `).join("")}
+          </div>
+        `;
+      }
+    }
+
     if (data.suggest_sales) {
       inner += `
         <div class="rw-sales-banner">
@@ -2458,7 +2472,10 @@
 
     element.querySelectorAll(".rw-pill-btn").forEach((button) => {
       button.addEventListener("click", () => {
-        if (!isSending) {
+        if (button.dataset.action === "upload_image") {
+          const fileInput = document.getElementById("rw-file-input");
+          if (fileInput && !isSending) fileInput.click();
+        } else if (!isSending) {
           sendMessage(button.dataset.opt || button.dataset.raw);
         }
       });

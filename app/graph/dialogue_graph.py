@@ -24,6 +24,7 @@ from app.schemas.knowledge import SearchRequest, SearchFilter
 
 # Sub-agents (4-Core Architecture)
 from app.agents import overview, product, booking, support
+from app.services.product_context import resolve_product_references
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +51,11 @@ class AgentState(TypedDict):
     secondary_intents: Optional[List[str]]
     is_compound: Optional[bool]
     focused_product: Optional[Dict[str, Any]]
+    product_contexts: Optional[List[Dict[str, Any]]]
+    referenced_products: Optional[List[Dict[str, Any]]]
+    ambiguous_products: Optional[List[Dict[str, Any]]]
+    intent_detail: Optional[str]
+    actions: Optional[List[Dict[str, str]]]
 
 
 # ---------------------------------------------------------------------------
@@ -70,6 +76,25 @@ def preprocess_input_node(state: AgentState) -> Dict[str, Any]:
     is_first_turn = False
     is_greeting = is_simple_greeting(state["message"])
     focused_product = session.focused_product
+    resolution = resolve_product_references(
+        state["message"],
+        session.product_contexts,
+        focused_product,
+    )
+    referenced_products = list(resolution.referenced_products)
+    ambiguous_products = list(resolution.ambiguous_products)
+    if referenced_products:
+        focused_product = referenced_products[0]
+        logger.info(
+            "[ProductContext:Resolved] Products=%s Reason=%s",
+            [item.get("product_id") or item.get("name") for item in referenced_products],
+            resolution.reason,
+        )
+    elif ambiguous_products:
+        logger.info(
+            "[ProductContext:Ambiguous] Candidates=%s",
+            [item.get("product_id") or item.get("name") for item in ambiguous_products],
+        )
 
     logger.info(
         "\n============================================================\n"
@@ -85,6 +110,9 @@ def preprocess_input_node(state: AgentState) -> Dict[str, Any]:
         "is_first_turn": is_first_turn,
         "is_greeting": is_greeting,
         "focused_product": focused_product,
+        "product_contexts": session.product_contexts,
+        "referenced_products": referenced_products,
+        "ambiguous_products": ambiguous_products,
     }
 
 
@@ -147,6 +175,7 @@ def classify_intent_node(state: AgentState) -> Dict[str, Any]:
         "confidence": result.confidence,
         "need_clarification": result.need_clarification,
         "suggested_options": result.suggested_options,
+        "intent_detail": result.intent_detail,
         "fallback_count": session.fallback_count,
     }
 
@@ -177,7 +206,13 @@ def product_agent_node(state: AgentState) -> Dict[str, Any]:
     logger.info("[Supervisor:Delegate] Chuyen giao sang [ProductAgent]")
     output = product.run(state)
     output["handled_by"] = "product_agent"
-    if output.get("focused_product"):
+    if output.get("products") and not state.get("ambiguous_products"):
+        session_service.add_product_context(
+            state["session_id"],
+            output["products"],
+            source="text_product_search",
+        )
+    elif output.get("focused_product"):
         session_service.set_focused_product(state["session_id"], output["focused_product"])
     return output
 

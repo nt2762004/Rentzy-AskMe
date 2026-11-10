@@ -1,6 +1,6 @@
 import re
 from pydantic import BaseModel, Field, field_validator
-from typing import Optional, List, Dict, Any
+from typing import Literal, Optional, List, Dict, Any
 from datetime import datetime
 
 class ChatMessage(BaseModel):
@@ -21,6 +21,11 @@ class ChatRequest(BaseModel):
     user_profile: Optional[UserProfile] = Field(default=None, description="Thông tin khách hàng cung cấp (nếu có)")
 
 
+class ChatAction(BaseModel):
+    type: Literal["upload_image"] = Field(..., description="Loại thao tác UI được phép thực hiện")
+    label: str = Field(default="📷 Gửi ảnh", description="Nhãn hiển thị trên nút thao tác")
+
+
 class ChatResponse(BaseModel):
     session_id: str = Field(..., description="Mã định danh phiên làm việc")
     intent: str = Field(..., description="Mã Intent nhận diện được (1 trong 14 mã)")
@@ -32,16 +37,21 @@ class ChatResponse(BaseModel):
     suggested_options: Optional[List[str]] = Field(default=None, description="Danh sách gợi ý chọn lựa khi cần làm rõ nhu cầu")
     sources: Optional[List[Dict[str, Any]]] = Field(default=None, description="Trích dẫn các bài viết nguồn từ Story 1 nếu có")
     products: Optional[List[Dict[str, Any]]] = Field(default=None, description="Danh sách sản phẩm gợi ý nếu có")
+    actions: List[ChatAction] = Field(default_factory=list, description="Các thao tác UI có cấu trúc")
     handled_by: Optional[str] = Field(default=None, description="Tên Agent hoặc Sub-agent chịu trách nhiệm xử lý yêu cầu")
     require_contact_info: bool = Field(default=False, description="True nếu hành động yêu cầu khách phải cung cấp Tên/SĐT (Lazy Gate)")
 
 
 class SessionState(BaseModel):
     session_id: str
-    messages: List[ChatMessage] = []
+    messages: List[ChatMessage] = Field(default_factory=list)
     fallback_count: int = 0
     current_intent: Optional[str] = None
     focused_product: Optional[Dict[str, Any]] = None
+    product_contexts: List[Dict[str, Any]] = Field(
+        default_factory=list,
+        description="Toàn bộ nhóm sản phẩm đã hiển thị trong phiên 24 giờ",
+    )
     user_profile: Optional[Dict[str, Any]] = None
     is_guest: bool = False
     has_contact_info: bool = False
