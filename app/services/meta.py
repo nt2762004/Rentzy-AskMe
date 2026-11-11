@@ -10,7 +10,7 @@ import httpx
 from app.core.config import settings
 from app.services.session import session_service
 from app.services.contact_capture import capture_contact, build_contact_prompt, requires_identity
-from app.core.pii import mask_pii_in_text, mask_phone
+from app.core.pii import mask_phone, redact_pii_for_llm
 from app.graph.dialogue_graph import dialogue_graph
 
 logger = logging.getLogger(__name__)
@@ -132,7 +132,7 @@ class MetaService:
         logger.info(
             "[MetaService:Inbound] Nhận tin nhắn từ PSID: %s | Text: '%s'",
             sender_id,
-            mask_pii_in_text(message_text),
+            redact_pii_for_llm(message_text),
         )
 
         try:
@@ -207,7 +207,7 @@ class MetaService:
             # 3. Kích hoạt LangGraph Multi-Agent
             state_input = {
                 "session_id": session_id,
-                "message": mask_pii_in_text(message_for_agent),
+                "message": redact_pii_for_llm(message_for_agent),
             }
             graph_output = dialogue_graph.invoke(state_input)
 

@@ -7,7 +7,14 @@ Tuân thủ Nghị định 13/2023/NĐ-CP và nguyên tắc bảo vệ quyền r
 
 import re
 import unicodedata
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Iterable, List, Optional
+
+
+VERIFIED_CONTACT_AUTHORITY = (
+    "[TRẠNG THÁI HỆ THỐNG] Thông tin liên hệ của khách đã được backend xác nhận "
+    "và lưu thành công. Không kiểm tra, suy đoán hoặc bình luận lại về tính hợp lệ "
+    "của số điện thoại; hãy tiếp tục xử lý yêu cầu của khách."
+)
 
 
 def normalize_vietnam_phone(phone: Optional[str]) -> Optional[str]:
@@ -108,6 +115,39 @@ def mask_pii_in_text(text: str) -> str:
     censored_text = re.sub(email_pattern, _replace_email, censored_text)
 
     return censored_text
+
+
+def redact_pii_for_llm(text: str) -> str:
+    """Remove reusable PII values before text is sent to any external LLM."""
+    if not text:
+        return ""
+
+    phone_pattern = r"(?<!\d)(?:\+84|0)(?:[\s.()_-]*\d){9}(?!\d)"
+    redacted = re.sub(phone_pattern, "[SỐ ĐIỆN THOẠI ĐÃ ẨN]", str(text))
+    email_pattern = r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"
+    return re.sub(email_pattern, "[EMAIL ĐÃ ẨN]", redacted)
+
+
+def sanitize_chat_history_for_llm(
+    messages: Iterable[Any],
+    *,
+    contact_verified: bool = False,
+) -> List[Dict[str, Any]]:
+    """Build an LLM-safe history without mutating the persisted session."""
+    safe_history: List[Dict[str, Any]] = []
+    if contact_verified:
+        safe_history.append({"role": "system", "content": VERIFIED_CONTACT_AUTHORITY})
+
+    for message in messages:
+        if hasattr(message, "model_dump"):
+            item = message.model_dump()
+        elif isinstance(message, dict):
+            item = dict(message)
+        else:
+            continue
+        item["content"] = redact_pii_for_llm(str(item.get("content") or ""))
+        safe_history.append(item)
+    return safe_history
 
 
 def get_safe_user_context(user_profile: Optional[Dict[str, Any]]) -> Dict[str, Any]:

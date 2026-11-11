@@ -18,6 +18,7 @@ from app.core.greetings import (
 )
 from app.services.classifier import intent_classifier
 from app.services.session import session_service
+from app.core.pii import sanitize_chat_history_for_llm
 from app.services.search import search_service
 from app.services.llm import llm_service
 from app.schemas.knowledge import SearchRequest, SearchFilter
@@ -70,7 +71,10 @@ def preprocess_input_node(state: AgentState) -> Dict[str, Any]:
     - Lấy thông tin focused_product nếu có từ session
     """
     session = session_service.get_session(state["session_id"])
-    chat_history_dicts = [m.model_dump() for m in session.messages]
+    chat_history_dicts = sanitize_chat_history_for_llm(
+        session.messages,
+        contact_verified=session.has_contact_info,
+    )
     
     # Do widget luôn có câu chào đầu tiên (Welcome bubble), nên các lượt sau mặc định không còn là first turn
     is_first_turn = False

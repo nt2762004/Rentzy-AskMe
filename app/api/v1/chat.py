@@ -15,7 +15,7 @@ from app.core.intents import INTENT_CATALOG
 from app.core.pii import (
     mask_phone,
     mask_email,
-    mask_pii_in_text,
+    redact_pii_for_llm,
     get_safe_user_context,
     generate_named_session_id,
 )
@@ -313,7 +313,7 @@ def chat_with_askme(req: ChatRequest):
             session_service.add_message(active_session_id, role="user", content=req.message)
 
         # 5. Không đưa PII thô vào LLM.
-        safe_message = mask_pii_in_text(message_for_agent)
+        safe_message = redact_pii_for_llm(message_for_agent)
 
         # 6. Chạy LangGraph StateGraph Execution
         state_input = {
