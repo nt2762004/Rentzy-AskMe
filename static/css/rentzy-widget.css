@@ -1245,6 +1245,12 @@
   color: #b82e42;
 }
 
+.rw-support-phone-action {
+  width: 100%;
+  box-sizing: border-box;
+  text-decoration: none;
+}
+
 .rw-address-badge:hover .rw-contact-hint,
 .rw-address-badge:hover .rw-addr-hint {
   color: #e05263;

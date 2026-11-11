@@ -9,8 +9,8 @@ import httpx
 
 from app.core.config import settings
 from app.services.session import session_service
-from app.services.contact_capture import capture_contact, build_contact_prompt, requires_identity
-from app.core.pii import mask_phone, redact_pii_for_llm
+from app.services.customer_identity import customer_identity_service
+from app.core.pii import redact_pii_for_llm
 from app.graph.dialogue_graph import dialogue_graph
 
 logger = logging.getLogger(__name__)
@@ -139,68 +139,16 @@ class MetaService:
             # 1. Bật typing indicator (đang soạn tin...)
             asyncio.run(self.send_sender_action(sender_id, "typing_on"))
 
-            session = session_service.get_session(session_id)
-            capture_state = dict(session.contact_capture or {})
-            partial_profile = dict(capture_state.get("profile") or session.user_profile or {})
-            contact_result = capture_contact(
-                message_text,
-                existing_profile=partial_profile,
-                capture_pending=bool(capture_state.get("pending")),
-            )
             message_for_agent = message_text
             reply_prefix = ""
-
-            if not session.has_contact_info and (capture_state.get("pending") or contact_result.detected):
-                session_service.add_message(session_id, role="user", content=message_text)
-                if not contact_result.complete:
-                    session_service.set_contact_capture(
-                        session_id,
-                        profile=contact_result.profile,
-                        pending=True,
-                        pending_request=capture_state.get("pending_request"),
-                    )
-                    reply = build_contact_prompt(contact_result)
-                    session_service.add_message(session_id, role="assistant", content=reply, intent="require_contact")
-                    asyncio.run(self.send_text_message(sender_id, reply))
-                    return
-
-                profile = {
-                    "name": str(contact_result.profile["name"]).strip(),
-                    "phone": str(contact_result.profile["phone"]).strip(),
-                    "email": contact_result.profile.get("email"),
-                }
-                session_service.set_user_profile(session_id, profile=profile, is_guest=False)
-                session_service.clear_contact_capture(session_id)
-                logger.info(
-                    "[MetaService:ContactIdentified] Session=%s Name=%s Phone=%s",
-                    session_id,
-                    profile["name"],
-                    mask_phone(profile["phone"]),
-                )
-                confirmation = f"Rentzy đã ghi nhận thông tin của Nàng **{profile['name']}** thành công."
-                pending_request = capture_state.get("pending_request")
-                if not pending_request and requires_identity(message_text):
-                    pending_request = message_text
-                if pending_request:
-                    message_for_agent = str(pending_request)
-                    reply_prefix = confirmation + "\n\n"
-                else:
-                    session_service.add_message(session_id, role="assistant", content=confirmation, intent="contact_captured")
-                    asyncio.run(self.send_text_message(sender_id, confirmation))
-                    return
-            elif not session.has_contact_info and requires_identity(message_text):
-                session_service.add_message(session_id, role="user", content=message_text)
-                session_service.set_contact_capture(
-                    session_id,
-                    profile=partial_profile,
-                    pending=True,
-                    pending_request=message_text,
-                )
-                reply = build_contact_prompt(contact_result)
-                session_service.add_message(session_id, role="assistant", content=reply, intent="require_contact")
-                asyncio.run(self.send_text_message(sender_id, reply))
+            identity_flow = customer_identity_service.process_message(session_id, message_text)
+            if identity_flow.handled:
+                asyncio.run(self.send_text_message(sender_id, identity_flow.reply))
                 return
-            else:
+            if identity_flow.resume_request:
+                message_for_agent = identity_flow.resume_request
+                reply_prefix = identity_flow.confirmation_prefix
+            if not identity_flow.message_saved:
                 # 2. Ghi nhận tin nhắn người dùng vào session
                 session_service.add_message(session_id, role="user", content=message_text)
 

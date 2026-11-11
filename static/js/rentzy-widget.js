@@ -730,6 +730,9 @@
 
   const STORAGE_KEY_SESSION = "rentzy_askme_session_id";
   const STORAGE_KEY_PROFILE = "rentzy_user_profile";
+  // Customer identity is backend-owned. Remove legacy raw profile data that
+  // older widget versions stored in the browser.
+  localStorage.removeItem(STORAGE_KEY_PROFILE);
 
   function getOrCreateSessionId() {
     let id = localStorage.getItem(STORAGE_KEY_SESSION);
@@ -743,23 +746,6 @@
   }
 
   let SESSION_ID = getOrCreateSessionId();
-
-  function getUserProfile() {
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY_PROFILE);
-      return raw ? JSON.parse(raw) : null;
-    } catch (_) {
-      return null;
-    }
-  }
-
-  function saveUserProfile(profile) {
-    if (!profile) {
-      localStorage.removeItem(STORAGE_KEY_PROFILE);
-    } else {
-      localStorage.setItem(STORAGE_KEY_PROFILE, JSON.stringify(profile));
-    }
-  }
 
   let historyLoaded = false;
 
@@ -878,16 +864,9 @@
       "tại website Rentzy"
     );
 
-    // 2. Highlight Phone Numbers -> Click to call hotline
-    text = text.replace(
-      /(?<!\w)(0[2-9]\d{8,9}|0[2-9]\d{1,2}[\s.-]\d{3}[\s.-]\d{3,4}|1[89]00[\s.-]?\d{4,6})(?!\w)/g,
-      (match) => {
-        const cleanDigits = match.replace(/[\s.-]/g, "");
-        return `<a href="tel:${cleanDigits}" class="rw-contact-badge rw-phone-badge" title="Nhấn để gọi hotline Rentzy"><span class="rw-contact-main rw-addr-main"><svg class="rw-hl-icon rw-phone-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6.62 10.79a15.05 15.05 0 006.59 6.59l2.2-2.2a1 1 0 011.02-.24c1.12.37 2.33.57 3.57.57a1 1 0 011 1V20a1 1 0 01-1 1A17 17 0 013 4a1 1 0 011-1h3.5a1 1 0 011 1c0 1.25.2 2.45.57 3.57.1.34.02.72-.25 1.02l-2.2 2.2z"/></svg><span class="rw-contact-text rw-addr-text">${match}</span></span><span class="rw-contact-hint rw-addr-hint">Gọi hotline ngay ↗</span></a>`;
-      }
-    );
-
-    // 3. Highlight Showroom Address -> Click to open Google Maps
+    // Public support phone actions are rendered from structured backend data,
+    // never inferred from arbitrary numbers in LLM text.
+    // 2. Highlight Showroom Address -> Click to open Google Maps
     const RENTZY_SHOWROOM_MAP_URL = "https://maps.app.goo.gl/ShHNabftWGUSmy6N6";
     text = text.replace(
       /(51\s+(?:đường\s+số|đ\.\s*số|đường)?\s*41[^,\n<]*,\s*(?:phường|p\.)\s*Khánh\s*Hội[^,\n<]*,\s*(?:TP\.\s*Hồ\s*Chí\s*Minh|TPHCM|TP\s+Hồ\s+Chí\s+Minh|Quận\s*4)[^.\n<]*)/gi,
@@ -1040,8 +1019,7 @@
      ============================================================ */
 
   function buildWelcomeHTML() {
-    const profile = getUserProfile();
-    const displayName = (profile && !profile.is_guest && profile.full_name) ? ` ${esc(profile.full_name)}` : "";
+    const displayName = "";
     return `
       <div class="rw-welcome-area" id="rw-welcome-card" aria-label="Lời chào Rentzy">
         <div class="rw-msg rw-msg-bot">
@@ -1694,10 +1672,7 @@
       }).catch(() => {});
     }
 
-    // 1. Xóa thông tin cá nhân hiện tại để cho phép người dùng nhập lại thông tin mới
-    saveUserProfile(null);
-
-    // 2. Làm mới Session ID để bắt đầu phiên hoàn toàn mới
+    // 1. Làm mới Session ID để bắt đầu phiên hoàn toàn mới
     const newSessionId = "rz_" + Math.random().toString(36).slice(2, 10) + "_" + Date.now();
     localStorage.setItem(STORAGE_KEY_SESSION, newSessionId);
     SESSION_ID = newSessionId;
@@ -1944,20 +1919,34 @@
     }
 
     if (Array.isArray(data.actions) && data.actions.length > 0) {
-      const allowedActions = data.actions.filter((action) => action && action.type === "upload_image");
+      const allowedActions = data.actions.filter((action) => action && ["upload_image", "call_support"].includes(action.type));
       if (allowedActions.length > 0) {
         inner += `
           <div class="rw-quick-replies rw-message-actions">
-            ${allowedActions.map((action) => `
-              <button
-                type="button"
-                class="rw-pill-btn rw-action-btn"
-                data-action="upload_image"
-                title="${esc(action.label || "Gửi ảnh")}"
-              >
-                <span class="rw-pill-text">${esc(action.label || "📷 Gửi ảnh")}</span>
-              </button>
-            `).join("")}
+            ${allowedActions.map((action) => {
+              if (action.type === "call_support") {
+                const phone = String(action.phone || "").replace(/\D/g, "");
+                if (!phone) return "";
+                return `
+                  <a href="tel:${esc(phone)}" class="rw-contact-badge rw-phone-badge rw-support-phone-action" title="${esc(action.label || "Gọi hotline Rentzy")}">
+                    <span class="rw-contact-main rw-addr-main">
+                      <span class="rw-contact-text rw-addr-text">${esc(action.display_phone || action.phone)}</span>
+                    </span>
+                    <span class="rw-contact-hint rw-addr-hint">Gọi hotline Rentzy ↗</span>
+                  </a>
+                `;
+              }
+              return `
+                <button
+                  type="button"
+                  class="rw-pill-btn rw-action-btn"
+                  data-action="upload_image"
+                  title="${esc(action.label || "Gửi ảnh")}"
+                >
+                  <span class="rw-pill-text">${esc(action.label || "📷 Gửi ảnh")}</span>
+                </button>
+              `;
+            }).join("")}
           </div>
         `;
       }
@@ -2018,13 +2007,6 @@
     appendUserMessage(text);
     showTyping();
 
-    const profile = getUserProfile();
-    const reqProfile = (profile && !profile.is_guest && profile.phone) ? {
-      name: profile.full_name,
-      phone: profile.phone,
-      email: profile.email || null
-    } : null;
-
     fetch(`${apiBaseUrl}/api/v1/chat`, {
       method: "POST",
       headers: {
@@ -2033,8 +2015,7 @@
       },
       body: JSON.stringify({
         session_id: SESSION_ID,
-        message: text,
-        user_profile: reqProfile
+        message: text
       })
     })
       .then((response) => {

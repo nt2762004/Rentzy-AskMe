@@ -4,7 +4,8 @@ Prompts, constants, and templates for Support Agent.
 
 from typing import Dict, List, Optional, Any
 
-HOTLINE_NUMBER = "0798969040"
+from app.agents.support.contact import SUPPORT_PHONE as HOTLINE_NUMBER
+
 SHOWROOM_ADDRESS = "51 đường số 41, phường Khánh Hội, TP. Hồ Chí Minh"
 SUPPORT_HOURS = "09:00 - 21:00 (Tất cả các ngày trong tuần)"
 ZALO_URL = "https://zalo.me/0798969040"
@@ -35,13 +36,13 @@ SUPPORT_SUB_INTENT_FOCUS: Dict[str, str] = {
     ),
     "order_support": (
         "Hãy hướng dẫn khách tra cứu đơn hàng qua các phương thức hỗ trợ:\n"
-        "1. **Qua Hotline CSKH:** Gọi 0798969040 và cung cấp Mã đơn hàng hoặc Số điện thoại đặt đồ.\n"
+        f"1. **Qua Hotline CSKH:** Gọi {HOTLINE_NUMBER} và cung cấp Mã đơn hàng hoặc Số điện thoại đặt đồ.\n"
         "2. **Qua Chat Zalo:** Nhấn nút Chat Zalo bên dưới để nhân viên kiểm tra lịch trình giao nhận ngay lập tức.\n"
         "Lưu ý: Chuẩn bị sẵn số điện thoại đặt hàng để được hỗ trợ nhanh nhất."
     ),
     "complaint": (
         "Hãy thể hiện sự đồng cảm, lịch sự và lắng nghe phản ánh của khách qua các kênh ưu tiên:\n"
-        "1. **Hotline xử lý khẩn cấp:** Gọi ngay 0798969040 để gặp nhân viên hỗ trợ trực tiếp.\n"
+        f"1. **Hotline xử lý khẩn cấp:** Gọi ngay {HOTLINE_NUMBER} để gặp nhân viên hỗ trợ trực tiếp.\n"
         "2. **Kênh Chat Zalo:** Nhấn nút Chat Zalo bên dưới để gửi hình ảnh sự cố và đổi mẫu nhanh chóng.\n"
         "Lưu ý: Rentzy luôn ưu tiên hỗ trợ đổi trang phục mới hoặc xử lý khiếu nại trong thời gian sớm nhất."
     ),

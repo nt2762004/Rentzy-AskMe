@@ -11,6 +11,7 @@ from google import genai
 
 from app.core.config import settings
 from app.core.greetings import strip_opening_greeting
+from app.agents.support.contact import SUPPORT_PHONE, build_call_support_action
 from app.schemas.knowledge import SearchRequest, SearchFilter
 from app.services.search import search_service
 from app.services.llm import llm_service
@@ -95,7 +96,7 @@ def generate_support_response_node(state: SupportAgentState) -> Dict[str, Any]:
     context_str = (
         "\n".join(state["retrieved_chunks"])
         if state["retrieved_chunks"]
-        else "Rentzy hỗ trợ khách hàng qua Hotline 0798969040 và Showroom tại 51 đường số 41, phường Khánh Hội, TP. Hồ Chí Minh."
+        else f"Rentzy hỗ trợ khách hàng qua Hotline {SUPPORT_PHONE} và Showroom tại 51 đường số 41, phường Khánh Hội, TP. Hồ Chí Minh."
     )
 
     is_first_turn = state.get("is_first_turn", False)
@@ -129,6 +130,9 @@ def generate_support_response_node(state: SupportAgentState) -> Dict[str, Any]:
         "reply_message": reply,
         "suggest_sales": True,
         "suggested_options": None,
+        # The official support number is an explicit backend action. The UI
+        # must never infer hotline controls from arbitrary phone-like text.
+        "actions": [build_call_support_action()],
         "need_clarification": False,
         "handled_by": "support_agent",
     }

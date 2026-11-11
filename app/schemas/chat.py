@@ -24,8 +24,10 @@ class ChatRequest(BaseModel):
 
 
 class ChatAction(BaseModel):
-    type: Literal["upload_image"] = Field(..., description="Loại thao tác UI được phép thực hiện")
+    type: Literal["upload_image", "call_support"] = Field(..., description="Loại thao tác UI được phép thực hiện")
     label: str = Field(default="📷 Gửi ảnh", description="Nhãn hiển thị trên nút thao tác")
+    phone: Optional[str] = Field(default=None, description="Số hotline chính thức do backend cung cấp")
+    display_phone: Optional[str] = Field(default=None, description="Số hotline đã định dạng để hiển thị")
 
 
 class ChatResponse(BaseModel):
@@ -61,6 +63,11 @@ class SessionState(BaseModel):
         default_factory=dict,
         description="Thông tin liên hệ từng phần và yêu cầu đang chờ trong luồng hội thoại",
     )
+    profile_update: Dict[str, Any] = Field(
+        default_factory=dict,
+        description="Trạng thái cập nhật thông tin khách hàng do backend quản lý",
+    )
+    profile_revision: int = Field(default=0, description="Phiên bản dữ liệu khách hàng trong session")
     is_guest: bool = False
     has_contact_info: bool = False
     created_at: str = Field(default_factory=lambda: datetime.now().isoformat())

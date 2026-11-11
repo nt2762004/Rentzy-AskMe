@@ -66,6 +66,7 @@ class SessionService:
                     contact_capture = json.loads(capture_raw) if capture_raw else {}
                     is_guest = hash_data.get("is_guest", "0") in ("1", "true", "True")
                     has_contact = hash_data.get("has_contact_info", "0") in ("1", "true", "True")
+                    profile_update_raw = hash_data.get("profile_update")
 
                     return SessionState(
                         session_id=session_id,
@@ -78,6 +79,8 @@ class SessionService:
                         contact_capture=contact_capture,
                         is_guest=is_guest,
                         has_contact_info=has_contact,
+                        profile_update=json.loads(profile_update_raw) if profile_update_raw else {},
+                        profile_revision=int(hash_data.get("profile_revision", 0)),
                         created_at=hash_data.get("created_at", datetime.now().isoformat()),
                         updated_at=hash_data.get("updated_at", datetime.now().isoformat())
                     )
@@ -108,25 +111,7 @@ class SessionService:
         key = self._get_redis_key(session_id=session.session_id)
         session.updated_at = datetime.now().isoformat()
         ttl = ttl_seconds if ttl_seconds is not None else settings.REDIS_TTL
-
-        # Chuyển tin nhắn sang danh sách Dict & Format JSON có lùi lề (indent=2) giúp xem trực quan trong Redis GUI
-        messages_dicts = [m.model_dump() for m in session.messages]
-        messages_pretty_json = json.dumps(messages_dicts, ensure_ascii=False, indent=2)
-
-        mapping = {
-            "session_id": session.session_id,
-            "fallback_count": str(session.fallback_count),
-            "current_intent": session.current_intent or "",
-            "focused_product": json.dumps(session.focused_product, ensure_ascii=False) if session.focused_product else "",
-            "product_contexts": json.dumps(session.product_contexts, ensure_ascii=False),
-            "user_profile": json.dumps(session.user_profile, ensure_ascii=False) if session.user_profile else "",
-            "contact_capture": json.dumps(session.contact_capture, ensure_ascii=False),
-            "is_guest": "1" if session.is_guest else "0",
-            "has_contact_info": "1" if session.has_contact_info else "0",
-            "created_at": str(session.created_at),
-            "updated_at": str(session.updated_at),
-            "messages": messages_pretty_json
-        }
+        mapping = self._serialize_session(session)
 
         if self._redis_client:
             try:
@@ -140,6 +125,27 @@ class SessionService:
         else:
             self._memory_store[key] = session.model_dump()
             return True
+
+    @staticmethod
+    def _serialize_session(session: SessionState) -> Dict[str, str]:
+        """Build the canonical Redis hash payload for regular and transactional writes."""
+        messages = [message.model_dump() for message in session.messages]
+        return {
+            "session_id": session.session_id,
+            "fallback_count": str(session.fallback_count),
+            "current_intent": session.current_intent or "",
+            "focused_product": json.dumps(session.focused_product, ensure_ascii=False) if session.focused_product else "",
+            "product_contexts": json.dumps(session.product_contexts, ensure_ascii=False),
+            "user_profile": json.dumps(session.user_profile, ensure_ascii=False) if session.user_profile else "",
+            "contact_capture": json.dumps(session.contact_capture, ensure_ascii=False),
+            "profile_update": json.dumps(session.profile_update, ensure_ascii=False),
+            "profile_revision": str(session.profile_revision),
+            "is_guest": "1" if session.is_guest else "0",
+            "has_contact_info": "1" if session.has_contact_info else "0",
+            "created_at": str(session.created_at),
+            "updated_at": str(session.updated_at),
+            "messages": json.dumps(messages, ensure_ascii=False, indent=2),
+        }
 
     def add_message(
         self,
@@ -222,6 +228,56 @@ class SessionService:
                 logger.warning("Lỗi cập nhật phone index cho session %s: %s", session_id, e)
         return session
 
+    def set_profile_update(self, session_id: str, state: Optional[Dict[str, Any]]) -> SessionState:
+        """Persist a backend-owned customer profile update state machine."""
+        session = self.get_session(session_id)
+        session.profile_update = dict(state or {})
+        self.save_session(session)
+        return session
+
+    def update_verified_phone(self, session_id: str, new_phone: str) -> SessionState:
+        """Replace a verified phone while preserving the stable conversation session."""
+        session = self.get_session(session_id)
+        if not session.has_contact_info or not session.user_profile:
+            raise ValueError("Session chưa có thông tin khách hàng đã xác minh.")
+
+        existing = self.get_session_by_phone(new_phone)
+        if existing and existing.session_id != session_id and existing.has_contact_info:
+            raise ValueError("Số điện thoại này đang được liên kết với một phiên khác.")
+
+        old_phone = str(session.user_profile.get("phone") or "")
+        updated_profile = dict(session.user_profile)
+        updated_profile["phone"] = new_phone
+        session.user_profile = updated_profile
+        session.profile_revision += 1
+        session.profile_update = {}
+        session.updated_at = datetime.now().isoformat()
+
+        if self._redis_client:
+            try:
+                session_key = self._get_redis_key(session_id)
+                pipeline = self._redis_client.pipeline(transaction=True)
+                pipeline.hset(session_key, mapping=self._serialize_session(session))
+                pipeline.expire(session_key, settings.REDIS_TTL)
+                if old_phone and old_phone != new_phone:
+                    old_key = self._get_phone_index_key(old_phone)
+                    if self._redis_client.get(old_key) == session_id:
+                        pipeline.delete(old_key)
+                pipeline.setex(self._get_phone_index_key(new_phone), settings.REDIS_TTL, session_id)
+                pipeline.execute()
+            except Exception as exc:
+                logger.error("[Identity:PhoneTransactionFailed] Session=%s Error=%s", session_id, exc)
+                raise RuntimeError("Không thể cập nhật thông tin khách hàng vào Redis.") from exc
+        else:
+            self.save_session(session)
+
+        logger.info(
+            "[Identity:PhoneIndexUpdated] Session=%s Revision=%s",
+            session_id,
+            session.profile_revision,
+        )
+        return session
+
     def set_contact_capture(
         self,
         session_id: str,
@@ -263,6 +319,14 @@ class SessionService:
                     return self.get_session(session_id)
             except Exception as e:
                 logger.warning(f"Lỗi tra cứu Redis phone index ({e})")
+        for data in self._memory_store.values():
+            try:
+                session = SessionState(**data)
+                stored_phone = str((session.user_profile or {}).get("phone") or "")
+                if stored_phone and self._get_phone_index_key(stored_phone) == self._get_phone_index_key(phone):
+                    return session
+            except Exception:
+                continue
         return None
 
     def get_chat_history(self, session_id: str) -> List[ChatMessage]:

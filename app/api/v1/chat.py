@@ -9,9 +9,10 @@ from app.schemas.chat import (
     ChatResetResponse,
 )
 from app.services.session import session_service
-from app.services.contact_capture import capture_contact, build_contact_prompt, requires_identity
+from app.services.customer_identity import customer_identity_service, is_support_contact_request
 from app.graph.dialogue_graph import dialogue_graph
 from app.core.intents import INTENT_CATALOG
+from app.agents.support.contact import build_call_support_action
 from app.core.pii import (
     mask_phone,
     mask_email,
@@ -162,151 +163,31 @@ def chat_with_askme(req: ChatRequest):
         message_for_agent = req.message
         user_message_saved = False
 
-        # 1. Cập nhật profile nếu client gửi kèm
-        if req.user_profile and req.user_profile.phone and req.user_profile.name:
-            named_session_id = generate_named_session_id(req.user_profile.name, req.user_profile.phone)
-            if (
-                active_session_id != named_session_id
-                and (active_session_id.startswith("rz_") or active_session_id.startswith("guest_"))
-            ):
-                session_service.migrate_session(active_session_id, named_session_id)
-                active_session_id = named_session_id
-            elif active_session_id != named_session_id:
-                active_session_id = named_session_id
-
-            session_service.set_user_profile(
-                active_session_id,
-                profile=req.user_profile.model_dump(),
-                is_guest=False
-            )
-
-        session = session_service.get_session(active_session_id)
-
-        # 2. Thu thập thông tin trực tiếp từ hội thoại, dùng chung cho Web/Social.
-        capture_state = dict(session.contact_capture or {})
-        partial_profile = dict(capture_state.get("profile") or session.user_profile or {})
-        capture_pending = bool(capture_state.get("pending"))
-        contact_result = capture_contact(
-            req.message,
-            existing_profile=partial_profile,
-            capture_pending=capture_pending,
-        )
-
-        if not session.has_contact_info and (capture_pending or contact_result.detected):
-            session_service.add_message(active_session_id, role="user", content=req.message)
-            user_message_saved = True
-
-            if not contact_result.complete:
-                session_service.set_contact_capture(
-                    active_session_id,
-                    profile=contact_result.profile,
-                    pending=True,
-                    pending_request=capture_state.get("pending_request"),
-                )
-                contact_reply = build_contact_prompt(contact_result)
-                session_service.add_message(
-                    active_session_id,
-                    role="assistant",
-                    content=contact_reply,
-                    intent="require_contact",
-                )
-                logger.info(
-                    "[ContactCapture:Partial] Session=%s Fields=%s Missing=%s",
-                    active_session_id,
-                    list(contact_result.detected_fields),
-                    list(contact_result.missing_fields),
-                )
-                return ChatResponse(
-                    session_id=active_session_id,
-                    intent="require_contact",
-                    intent_title="Cần thông tin liên hệ",
-                    confidence=1.0,
-                    reply_message=contact_reply,
-                    require_contact_info=True,
-                    has_contact_info=False,
-                    handled_by="contact_capture",
-                )
-
-            profile = {
-                "name": str(contact_result.profile["name"]).strip(),
-                "phone": str(contact_result.profile["phone"]).strip(),
-                "email": (
-                    str(contact_result.profile.get("email")).strip()
-                    if contact_result.profile.get("email") else None
-                ),
-            }
-            pending_request = capture_state.get("pending_request")
-            if not pending_request and requires_identity(req.message):
-                pending_request = req.message
-            named_session_id = generate_named_session_id(profile["name"], profile["phone"])
-            if active_session_id != named_session_id:
-                session_service.migrate_session(
-                    active_session_id,
-                    named_session_id,
-                    replace_destination=True,
-                )
-                active_session_id = named_session_id
-            session_service.set_user_profile(active_session_id, profile=profile, is_guest=False)
-            session_service.clear_contact_capture(active_session_id)
-            identity_updated = True
-            session = session_service.get_session(active_session_id)
-            logger.info(
-                "[ContactCapture:Identified] Session=%s Name=%s Phone=%s",
-                active_session_id,
-                profile["name"],
-                mask_phone(profile["phone"]),
-            )
-
-            confirmation = (
-                f"Rentzy đã ghi nhận thông tin của Nàng **{profile['name']}** thành công."
-            )
-            if pending_request:
-                message_for_agent = str(pending_request)
-                reply_prefix = confirmation + "\n\n"
-            else:
-                session_service.add_message(
-                    active_session_id,
-                    role="assistant",
-                    content=confirmation,
-                    intent="contact_captured",
-                )
-                return ChatResponse(
-                    session_id=active_session_id,
-                    intent="contact_captured",
-                    intent_title="Đã ghi nhận thông tin liên hệ",
-                    confidence=1.0,
-                    reply_message=confirmation,
-                    has_contact_info=True,
-                    identity_updated=True,
-                    handled_by="contact_capture",
-                )
-
-        # 3. Lazy Gate chỉ yêu cầu người dùng trả lời ngay trong khung chat.
-        is_identity_gated_action = requires_identity(req.message)
-
-        if not session.has_contact_info and is_identity_gated_action:
-            logger.info("[LazyGate:Intercept] Yêu cầu thông tin trực tiếp trong hội thoại.")
-            gate_reply = build_contact_prompt(contact_result)
-            session_service.add_message(active_session_id, role="user", content=req.message)
-            user_message_saved = True
-            session_service.set_contact_capture(
-                active_session_id,
-                profile=partial_profile,
-                pending=True,
-                pending_request=req.message,
-            )
-            session_service.add_message(active_session_id, role="assistant", content=gate_reply, intent="require_contact")
-
+        # Backend owns all identity state. Client profile data is intentionally
+        # ignored on normal chat requests and retained only for API compatibility.
+        identity_flow = customer_identity_service.process_message(active_session_id, req.message)
+        identity_updated = identity_flow.identity_updated
+        user_message_saved = identity_flow.message_saved
+        if identity_flow.handled:
+            current = session_service.get_session(active_session_id)
             return ChatResponse(
                 session_id=active_session_id,
-                intent="require_contact",
-                intent_title="Cần thông tin liên hệ",
+                intent=identity_flow.intent,
+                intent_title="Thông tin liên hệ",
                 confidence=1.0,
-                reply_message=gate_reply,
-                require_contact_info=True,
-                has_contact_info=False,
-                handled_by="lazy_gate",
+                reply_message=identity_flow.reply,
+                require_contact_info=identity_flow.intent == "require_contact",
+                has_contact_info=current.has_contact_info,
+                identity_updated=identity_flow.identity_updated,
+                handled_by=(
+                    "lazy_gate"
+                    if identity_flow.intent == "require_contact" and not session_service.get_session(active_session_id).contact_capture.get("profile")
+                    else "customer_identity_service"
+                ),
             )
+        if identity_flow.resume_request:
+            message_for_agent = identity_flow.resume_request
+            reply_prefix = identity_flow.confirmation_prefix
 
         # 4. Ghi tin nhắn user nếu chưa được contact capture lưu trước đó.
         if not user_message_saved:
@@ -332,6 +213,19 @@ def chat_with_askme(req: ChatRequest):
         session_service.add_message(active_session_id, role="assistant", content=reply, intent=intent_code)
 
         handled_by = graph_output.get("handled_by", "supervisor")
+        actions = list(graph_output.get("actions") or [])
+        if is_support_contact_request(message_for_agent):
+            actions = [
+                action
+                for action in actions
+                if (
+                    action.get("type")
+                    if isinstance(action, dict)
+                    else getattr(action, "type", None)
+                ) != "call_support"
+            ]
+            actions.append(build_call_support_action())
+            logger.info("[SupportContact:ActionAttached] Session=%s", active_session_id)
         logger.info(
             "[Supervisor:Outbound] Hoàn tất | Handled By: [%s] | Reply Length: %d chars\n"
             "============================================================",
@@ -350,7 +244,7 @@ def chat_with_askme(req: ChatRequest):
             suggested_options=graph_output.get("suggested_options"),
             sources=graph_output.get("sources"),
             products=graph_output.get("products"),
-            actions=graph_output.get("actions") or [],
+            actions=actions,
             handled_by=handled_by,
             require_contact_info=False,
             has_contact_info=session_service.get_session(active_session_id).has_contact_info,
