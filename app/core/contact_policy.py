@@ -1,0 +1,49 @@
+"""Deterministic backend policy for customer-contact and callback requests."""
+
+import re
+
+
+_DIRECT_SUPPORT_RE = re.compile(
+    r"\b(?:"
+    r"(?:liên\s*hệ|kết\s*nối|gặp|nói\s*chuyện|chat|trao\s*đổi)\s*"
+    r"(?:trực\s*tiếp\s*)?(?:với\s*)?"
+    r"(?:nhân\s*viên|tư\s*vấn(?:\s*viên)?|chuyên\s*viên|sale|cskh|người\s*thật|bộ\s*phận\s*hỗ\s*trợ)"
+    r"|(?:cần|muốn|nhờ)\s*(?:được\s*)?(?:nhân\s*viên|tư\s*vấn(?:\s*viên)?|chuyên\s*viên|sale|cskh)\s*"
+    r"(?:liên\s*hệ|tư\s*vấn|hỗ\s*trợ|gọi\s*lại)"
+    r"|(?:gọi|liên\s*lạc)\s*lại"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_PUBLIC_SUPPORT_CONTACT_RE = re.compile(
+    r"\b(?:hotline|tổng\s*đài|"
+    r"số\s*(?:điện\s*thoại|đt|phone)?\s*(?:của\s*)?(?:rentzy|shop|cửa\s*hàng|cskh)|"
+    r"gọi\s*(?:cho|đến)\s*(?:rentzy|shop|cửa\s*hàng|cskh))\b",
+    re.IGNORECASE,
+)
+
+_TRANSACTION_CALLBACK_RE = re.compile(
+    r"\b(?:giữ\s+(?:đồ|mẫu|váy|đầm)|đặt\s+(?:lịch|thuê)|thuê\s+mẫu|muốn\s+thuê)\b",
+    re.IGNORECASE,
+)
+
+
+def is_direct_support_request(message: str) -> bool:
+    """Return True when the customer explicitly asks to reach a human advisor."""
+    return bool(_DIRECT_SUPPORT_RE.search(message or ""))
+
+
+def is_public_support_contact_request(message: str) -> bool:
+    """Return True when the response should expose official Support Agent channels."""
+    return bool(
+        _PUBLIC_SUPPORT_CONTACT_RE.search(message or "")
+        or is_direct_support_request(message)
+    )
+
+
+def requires_verified_identity(message: str) -> bool:
+    """Return True for actions that require a backend-verified callback identity."""
+    return bool(
+        _TRANSACTION_CALLBACK_RE.search(message or "")
+        or is_direct_support_request(message)
+    )

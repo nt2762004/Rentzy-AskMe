@@ -6,6 +6,7 @@ from redis import Redis
 from datetime import datetime
 from app.core.config import settings
 from app.schemas.chat import SessionState, ChatMessage
+from app.core.actions import PendingAction
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +68,7 @@ class SessionService:
                     is_guest = hash_data.get("is_guest", "0") in ("1", "true", "True")
                     has_contact = hash_data.get("has_contact_info", "0") in ("1", "true", "True")
                     profile_update_raw = hash_data.get("profile_update")
+                    pending_action_raw = hash_data.get("pending_action")
 
                     return SessionState(
                         session_id=session_id,
@@ -80,6 +82,10 @@ class SessionService:
                         is_guest=is_guest,
                         has_contact_info=has_contact,
                         profile_update=json.loads(profile_update_raw) if profile_update_raw else {},
+                        pending_action=(
+                            PendingAction(**json.loads(pending_action_raw))
+                            if pending_action_raw else None
+                        ),
                         profile_revision=int(hash_data.get("profile_revision", 0)),
                         created_at=hash_data.get("created_at", datetime.now().isoformat()),
                         updated_at=hash_data.get("updated_at", datetime.now().isoformat())
@@ -139,6 +145,10 @@ class SessionService:
             "user_profile": json.dumps(session.user_profile, ensure_ascii=False) if session.user_profile else "",
             "contact_capture": json.dumps(session.contact_capture, ensure_ascii=False),
             "profile_update": json.dumps(session.profile_update, ensure_ascii=False),
+            "pending_action": (
+                json.dumps(session.pending_action.model_dump(), ensure_ascii=False)
+                if session.pending_action else ""
+            ),
             "profile_revision": str(session.profile_revision),
             "is_guest": "1" if session.is_guest else "0",
             "has_contact_info": "1" if session.has_contact_info else "0",
@@ -232,6 +242,17 @@ class SessionService:
         """Persist a backend-owned customer profile update state machine."""
         session = self.get_session(session_id)
         session.profile_update = dict(state or {})
+        self.save_session(session)
+        return session
+
+    def set_pending_action(
+        self,
+        session_id: str,
+        pending_action: Optional[PendingAction],
+    ) -> SessionState:
+        """Persist the backend-owned action lifecycle in the current session."""
+        session = self.get_session(session_id)
+        session.pending_action = pending_action
         self.save_session(session)
         return session
 
@@ -378,6 +399,8 @@ class SessionService:
                 if old_profile:
                     old_capture["profile"] = old_profile
                 new_session.contact_capture = old_capture
+            if old_session.pending_action and not new_session.pending_action:
+                new_session.pending_action = old_session.pending_action.model_copy(deep=True)
 
             # Product groups are part of the conversation history. Preserve every
             # group when a guest session is upgraded, while avoiding duplicates if

@@ -787,8 +787,8 @@
     },
     {
       emoji: "📍",
-      title: "Showroom & Giới thiệu",
-      query: "Showroom của Rentzy ở đâu và giới thiệu về dịch vụ Rentzy?"
+      title: "Địa chỉ Showroom",
+      query: "action:showroom_address"
     },
     {
       emoji: "📞",
@@ -1498,23 +1498,57 @@
       handleFindOutfitAction();
       return;
     }
+    if (query === "action:showroom_address") {
+      sendClientAction("get_showroom_address", "Tôi muốn xem địa chỉ showroom Rentzy");
+      return;
+    }
     if (query) {
       sendMessage(query);
     }
   }
 
   function handleFindOutfitAction() {
-    appendUserMessage("Tôi muốn tìm sản phẩm bằng hình ảnh");
-    appendBotResponse({
-      reply_message: "Nàng hãy nhấn nút **Gửi ảnh** bên dưới để chọn ảnh. Nàng cũng có thể sao chép ảnh và dán trực tiếp vào khung chat. Ảnh càng rõ và hiển thị đầy đủ trang phục thì kết quả càng chính xác nhé!",
-      suggested_options: [],
-      actions: [{ type: "upload_image", label: "📷 Gửi ảnh" }],
-      products: []
-    });
+    sendClientAction(
+      "show_visual_search_guidance",
+      "Tôi muốn tìm sản phẩm bằng hình ảnh"
+    );
+  }
 
-    const input = document.getElementById("rw-input");
-    if (input) {
-      input.focus();
+  async function sendClientAction(actionName, displayText) {
+    if (!actionName || isSending) return;
+
+    isSending = true;
+    const sendBtn = document.getElementById("rw-send");
+    if (sendBtn) sendBtn.disabled = true;
+
+    try {
+      await ensureSessionReady();
+      appendUserMessage(displayText || actionName);
+      showTyping();
+
+      const response = await fetch(`${apiBaseUrl}/api/v1/chat`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json"
+        },
+        body: JSON.stringify({
+          session_id: SESSION_ID,
+          client_action: actionName
+        })
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const data = await response.json();
+      appendBotResponse(data);
+    } catch (_) {
+      appendBotResponse({
+        reply_message: "Dạ hiện tại hệ thống chưa thể thực hiện thao tác này. Nàng vui lòng thử lại sau nhé ạ."
+      });
+    } finally {
+      isSending = false;
+      if (sendBtn) sendBtn.disabled = false;
+      const input = document.getElementById("rw-input");
+      if (input) input.focus();
     }
   }
 
@@ -1967,7 +2001,7 @@
     }
 
     if (Array.isArray(data.actions) && data.actions.length > 0) {
-      const allowedActions = data.actions.filter((action) => action && ["upload_image", "call_support"].includes(action.type));
+      const allowedActions = data.actions.filter((action) => action && ["upload_image", "call_support", "open_map"].includes(action.type));
       if (allowedActions.length > 0) {
         inner += `
           <div class="rw-quick-replies rw-message-actions">
@@ -1981,6 +2015,19 @@
                       <span class="rw-contact-text rw-addr-text">${esc(action.display_phone || action.phone)}</span>
                     </span>
                     <span class="rw-contact-hint rw-addr-hint">Gọi hotline Rentzy ↗</span>
+                  </a>
+                `;
+              }
+              if (action.type === "open_map") {
+                const mapUrl = String(action.url || "");
+                const isAllowedMapUrl = /^https:\/\/maps\.app\.goo\.gl\/[A-Za-z0-9_-]+$/.test(mapUrl);
+                if (!isAllowedMapUrl || !action.address) return "";
+                return `
+                  <a href="${esc(mapUrl)}" target="_blank" rel="noopener noreferrer" class="rw-contact-badge rw-address-badge" title="${esc(action.label || "Chỉ đường Google Maps")}">
+                    <span class="rw-contact-main rw-addr-main">
+                      <span class="rw-contact-text rw-addr-text">${esc(action.address)}</span>
+                    </span>
+                    <span class="rw-contact-hint rw-addr-hint">${esc(action.label || "Chỉ đường Google Maps")} ↗</span>
                   </a>
                 `;
               }

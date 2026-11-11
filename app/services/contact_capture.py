@@ -6,11 +6,14 @@ from dataclasses import dataclass
 import re
 from typing import Any, Dict, Optional, Tuple
 
+from app.core.contact_policy import requires_verified_identity
 from app.core.pii import normalize_vietnam_phone
 
 
 PHONE_CANDIDATE_RE = re.compile(
-    r"(?<!\d)(?:\+?84|0)(?:[\s.()_-]*\d){9,10}(?!\d)"
+    # Deliberately include the adjacent 9/11-digit local forms so the
+    # backend can reject them explicitly instead of silently ignoring them.
+    r"(?<!\d)(?:\+?84|0)(?:[\s.()_-]*\d){8,10}(?!\d)"
 )
 EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 EXPLICIT_NAME_RE = re.compile(
@@ -34,21 +37,14 @@ NON_NAME_REPLY_RE = re.compile(
     r"\b(?:tôi|mình|em|muốn|cần|thuê|tìm|đặt|giữ|xem|hỏi|giá|mẫu|váy|đầm|sản\s+phẩm)\b",
     re.IGNORECASE,
 )
-IDENTITY_ACTION_RE = re.compile(
-    r"\b(?:giữ\s+(?:đồ|mẫu|váy|đầm)|đặt\s+(?:lịch|thuê)|thuê\s+mẫu|"
-    r"muốn\s+thuê|gặp\s+(?:nhân\s+viên|tư\s+vấn)|gọi\s+lại)\b",
-    re.IGNORECASE,
-)
-
-
 def normalize_phone(value: Optional[str]) -> Optional[str]:
     """Backward-compatible contact helper using the shared phone contract."""
     return normalize_vietnam_phone(value)
 
 
 def requires_identity(message: str) -> bool:
-    """Return whether an action needs a verified callback identity."""
-    return bool(IDENTITY_ACTION_RE.search(message or ""))
+    """Legacy/fallback policy helper; primary natural requests use the LLM."""
+    return requires_verified_identity(message)
 
 
 def _clean_name(value: Optional[str]) -> Optional[str]:

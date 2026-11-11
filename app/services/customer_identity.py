@@ -5,8 +5,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 import logging
 import re
-from typing import Optional
+from typing import Any, Dict, Optional, Tuple
 
+from app.core.contact_policy import is_public_support_contact_request
 from app.core.pii import mask_phone
 from app.services.contact_capture import (
     EMAIL_RE,
@@ -14,8 +15,8 @@ from app.services.contact_capture import (
     build_contact_prompt,
     capture_contact,
     normalize_phone,
-    requires_identity,
 )
+from app.services.action_workflow import action_workflow_service
 from app.services.session import session_service
 
 
@@ -36,13 +37,6 @@ CANCEL_RE = re.compile(
     r"^\s*(?:hủy|huỷ|không|không\s*đổi|thôi|bỏ\s*qua)\s*[.!ạ]*\s*$",
     re.IGNORECASE,
 )
-SUPPORT_PHONE_TERMS_RE = re.compile(
-    r"\b(?:hotline|tổng\s*đài|số\s*(?:điện\s*thoại)?\s*(?:của\s*)?(?:rentzy|shop|cửa\s*hàng)|"
-    r"gọi\s*(?:cho|đến)\s*(?:rentzy|shop|cửa\s*hàng))\b",
-    re.IGNORECASE,
-)
-
-
 @dataclass(frozen=True)
 class IdentityFlowResult:
     handled: bool = False
@@ -52,11 +46,13 @@ class IdentityFlowResult:
     message_saved: bool = False
     resume_request: Optional[str] = None
     confirmation_prefix: str = ""
+    actions: Tuple[Dict[str, Any], ...] = ()
+    require_contact_info: bool = False
 
 
 def is_support_contact_request(message: str) -> bool:
     """Identify requests for Rentzy's public support contact, not customer PII."""
-    return bool(SUPPORT_PHONE_TERMS_RE.search(message or ""))
+    return is_public_support_contact_request(message)
 
 
 def _looks_like_contact_payload(message: str) -> bool:
@@ -77,6 +73,36 @@ class CustomerIdentityService:
 
     def process_message(self, session_id: str, message: str) -> IdentityFlowResult:
         session = session_service.get_session(session_id)
+        if session.pending_action and session.pending_action.status == "waiting_for_information":
+            had_contact = session.has_contact_info
+            result = action_workflow_service.resume_with_message(session_id, message)
+            if result is not None:
+                session_service.add_message(session_id, role="user", content=message)
+                intent = action_workflow_service.intent_for(
+                    result.action_name or session.pending_action.name
+                )
+                session_service.add_message(
+                    session_id,
+                    role="assistant",
+                    content=result.reply_message,
+                    intent=intent,
+                )
+                current = session_service.get_session(session_id)
+                logger.info(
+                    "[Identity:PendingActionHandled] Session=%s Action=%s Status=%s",
+                    session_id,
+                    result.action_name,
+                    result.status,
+                )
+                return IdentityFlowResult(
+                    handled=True,
+                    reply=result.reply_message,
+                    intent=intent,
+                    identity_updated=not had_contact and current.has_contact_info,
+                    message_saved=True,
+                    actions=tuple(result.actions),
+                    require_contact_info=result.status == "requires_information",
+                )
         if session.has_contact_info:
             return self._process_verified_session(session_id, message)
         return self._process_initial_capture(session_id, message)
@@ -92,14 +118,14 @@ class CustomerIdentityService:
             capture_pending=capture_pending,
         )
 
-        if not (capture_pending or result.detected or requires_identity(message)):
+        # New natural-language requests must reach the LLM first. This branch is
+        # retained only to finish legacy contact_capture sessions already in Redis.
+        if not capture_pending:
             return IdentityFlowResult()
 
         session_service.add_message(session_id, role="user", content=message)
         if not result.complete:
             pending_request = capture_state.get("pending_request")
-            if requires_identity(message) and not pending_request:
-                pending_request = message
             session_service.set_contact_capture(
                 session_id,
                 profile=result.profile,
@@ -127,8 +153,6 @@ class CustomerIdentityService:
             "email": result.profile.get("email"),
         }
         pending_request = capture_state.get("pending_request")
-        if not pending_request and requires_identity(message):
-            pending_request = message
         session_service.set_user_profile(session_id, profile=profile, is_guest=False)
         session_service.clear_contact_capture(session_id)
         confirmation = f"Rentzy đã ghi nhận thông tin của Nàng **{profile['name']}** thành công."

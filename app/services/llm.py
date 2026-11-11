@@ -17,6 +17,14 @@ from app.core.config import settings
 logger = logging.getLogger(__name__)
 
 
+class LLMServiceUnavailableError(RuntimeError):
+    """All configured LLM providers/models are temporarily unavailable."""
+
+    def __init__(self, message: str, *, cause: Optional[Exception] = None):
+        super().__init__(message)
+        self.cause = cause
+
+
 class LLMService:
     """Service điều phối tập trung các mô hình Gemini với cơ chế Failover tự động."""
 
@@ -104,16 +112,26 @@ class LLMService:
                 continue
             except Exception as exc:
                 last_error = exc
-                if self._is_recoverable_error(exc) and idx < len(models) - 1:
-                    logger.warning(
-                        "  [LLMService:Failover] Model [%s] gặp sự cố (%s). Chuẩn bị thử model tiếp theo...",
-                        model_name,
-                        str(exc).split("\n")[0][:120],
-                    )
-                    continue
+                if self._is_recoverable_error(exc):
+                    if idx < len(models) - 1:
+                        logger.warning(
+                            "  [LLMService:Failover] Model [%s] gặp sự cố (%s). Chuẩn bị thử model tiếp theo...",
+                            model_name,
+                            str(exc).split("\n")[0][:120],
+                        )
+                        continue
+                    raise LLMServiceUnavailableError(
+                        "Tất cả model LLM tạm thời không khả dụng.",
+                        cause=exc,
+                    ) from exc
                 raise exc
 
         if last_error:
+            if self._is_recoverable_error(last_error):
+                raise LLMServiceUnavailableError(
+                    "Tất cả model LLM tạm thời không khả dụng.",
+                    cause=last_error,
+                ) from last_error
             raise last_error
 
     def send_chat_message(
@@ -172,9 +190,19 @@ class LLMService:
                         return res.text.strip()
                 except Exception:
                     pass
+                if self._is_recoverable_error(exc):
+                    raise LLMServiceUnavailableError(
+                        "Tất cả model LLM tạm thời không khả dụng.",
+                        cause=exc,
+                    ) from exc
                 raise exc
 
         if last_error:
+            if self._is_recoverable_error(last_error):
+                raise LLMServiceUnavailableError(
+                    "Tất cả model LLM tạm thời không khả dụng.",
+                    cause=last_error,
+                ) from last_error
             raise last_error
         return None
 

@@ -1,15 +1,20 @@
 import json
 import logging
+import re
 import warnings
 warnings.filterwarnings("ignore")
 
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List, Literal, Optional
 from google import genai
 from google.genai import types
 from pydantic import BaseModel, Field
 from app.core.config import settings
+from app.core.contact_policy import (
+    is_direct_support_request,
+    is_public_support_contact_request,
+)
 from app.core.intents import INTENT_CATALOG, IntentEnum
-from app.services.llm import llm_service
+from app.services.llm import LLMServiceUnavailableError, llm_service
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +27,56 @@ class IntentClassificationResult(BaseModel):
     suggested_options: Optional[List[str]] = Field(default=None, description="Danh sách các lựa chọn làm rõ")
     intent_detail: Optional[str] = Field(default=None, description="Tác vụ chi tiết trong domain đã phân loại")
     reasoning: Optional[str] = Field(default=None, description="Giải thích lý do nhận diện")
+    classification_status: Literal["success", "heuristic", "service_unavailable"] = "success"
+    failure_reason: Optional[str] = None
+    action_name: Optional[Literal[
+        "show_visual_search_guidance",
+        "get_support_hotline",
+        "get_showroom_address",
+        "request_consultation",
+    ]] = None
+    action_arguments: Dict[str, Any] = Field(default_factory=dict)
+
+
+VISUAL_SEARCH_REQUEST_RE = re.compile(
+    r"\b(?:tìm|kiếm|tra|search)[^\n]{0,35}\b(?:bằng|qua|từ)\s*(?:hình|ảnh)|"
+    r"\b(?:gửi|tải|upload|dán)[^\n]{0,25}\b(?:hình|ảnh)\b",
+    re.IGNORECASE,
+)
+SHOWROOM_ADDRESS_REQUEST_RE = re.compile(
+    r"^\s*(?:(?:cho\s+)?(?:tôi|mình|em)\s+)?(?:xin\s+)?địa\s*chỉ(?:\s+(?:với|ạ|nhé))?\s*[?.!]*$|"
+    r"\b(?:địa\s*chỉ|ở\s*đâu|chỉ\s*đường|đường\s*đến)\b[^\n]{0,40}"
+    r"\b(?:rentzy|showroom|cửa\s*hàng)\b|"
+    r"\b(?:rentzy|showroom|cửa\s*hàng)\b[^\n]{0,40}"
+    r"\b(?:địa\s*chỉ|ở\s*đâu|chỉ\s*đường|đường\s*đến)\b",
+    re.IGNORECASE,
+)
+SHOWROOM_COMPOUND_REQUEST_RE = re.compile(
+    r"\b(?:và|giới\s*thiệu|mở\s*cửa|mấy\s*giờ|giờ\s*làm\s*việc|"
+    r"chính\s*sách|dịch\s*vụ|thử\s*đồ|đặt\s*lịch)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_safe_showroom_address_request(message: str) -> bool:
+    """Fallback only for a single read-only address request, never compounds."""
+    return bool(
+        SHOWROOM_ADDRESS_REQUEST_RE.search(message or "")
+        and not SHOWROOM_COMPOUND_REQUEST_RE.search(message or "")
+    )
+
+
+def _safe_heuristic_action(message: str) -> Optional[str]:
+    """Resolve only read-only/capture actions after the LLM pool is unavailable."""
+    if is_direct_support_request(message):
+        return "request_consultation"
+    if is_public_support_contact_request(message):
+        return "get_support_hotline"
+    if _is_safe_showroom_address_request(message):
+        return "get_showroom_address"
+    if VISUAL_SEARCH_REQUEST_RE.search(message or ""):
+        return "show_visual_search_guidance"
+    return None
 
 class IntentClassifierService:
     def __init__(self):
@@ -46,72 +101,8 @@ class IntentClassifierService:
                 reasoning="Rule-based fast match for simple greeting"
             )
 
-        # Check liên hệ CSKH / Hotline / Gặp người thật
-        if any(kw in normalized_msg for kw in ["gặp nhân viên", "nói chuyện người thật", "gặp tư vấn", "gọi hotline", "cho xin số cskh", "nhân viên tư vấn", "tư vấn viên", "chuyên viên tư vấn", "chat với sale"]):
-            return IntentClassificationResult(
-                intent=IntentEnum.SUPPORT.value,
-                confidence=0.98,
-                reasoning="Rule-based keyword match for Support"
-            )
-
-        # Check Booking đặt giữ đồ hoặc Đăng ký gói Membership
-        if any(kw in normalized_msg for kw in ["đặt lịch thuê", "book đồ", "booking", "đặt váy này", "đặt mẫu này", "thuê chiếc này"]):
-            return IntentClassificationResult(
-                intent=IntentEnum.BOOKING.value,
-                confidence=0.98,
-                reasoning="Rule-based keyword match for Booking"
-            )
-
-        if any(kw in normalized_msg for kw in ["gói thành viên", "membership", "member-ship", "hội viên", "rentzy.vn/member-ship"]):
-            if any(kw in normalized_msg for kw in ["đăng ký", "mua gói", "kích hoạt", "tham gia"]):
-                return IntentClassificationResult(
-                    intent=IntentEnum.BOOKING.value,
-                    confidence=0.98,
-                    reasoning="Rule-based keyword match for Membership Enrollment"
-                )
-            return IntentClassificationResult(
-                intent=IntentEnum.OVERVIEW.value,
-                confidence=0.98,
-                reasoning="Rule-based keyword match for Membership Info (Overview)"
-            )
-
-        # Check Hàng nhập mới từ hãng hoặc chính sách cọc/thuê
-        if any(kw in normalized_msg for kw in ["hàng nhập mới", "nhập mới", "gửi từ hãng", "hãng gửi", "đồ nhập mới"]):
-            return IntentClassificationResult(
-                intent=IntentEnum.OVERVIEW.value,
-                confidence=0.98,
-                reasoning="Rule-based keyword match for Brand Import Policy (Overview)"
-            )
-
-        # Check câu hỏi truy hồi lịch sử trò chuyện / hỏi tiếp nối (Conversation Recall)
-        history_recall_patterns = [
-            "tôi vừa hỏi gì", "tôi vừa gửi gì", "tôi vừa nhắn gì", "tôi vừa tra gì",
-            "tôi vừa nói gì", "vừa nãy tôi hỏi gì", "lúc nãy tôi hỏi gì", "vừa nãy hỏi gì",
-            "lúc nãy hỏi gì", "lúc nãy mình nói về cái gì", "mình vừa nói gì",
-            "mình vừa trao đổi gì", "nhắc lại câu trước", "vừa hỏi gì thế", "vừa gửi gì vậy",
-            "tôi vừa tìm gì", "mình vừa tìm gì", "vừa hỏi gì",
-            "vừa hỏi về", "bộ váy nào", "váy nào", "mẫu nào", "đầm nào", "chiếc nào",
-            "trước đó nữa", "trước đó", "trước nữa", "bộ trước", "váy trước", "ảnh trước",
-            "chiếc trước", "mẫu trước", "câu trước", "lần trước", "váy đầu tiên", "bộ đầu tiên"
-        ]
-        if any(kw in normalized_msg for kw in history_recall_patterns) and chat_history:
-            has_product_history = False
-            for m in reversed(chat_history):
-                content = m.get("content", "").lower()
-                if any(k in content for k in [
-                    "nhận diện trang phục", "thương hiệu:", "mẫu thiết kế",
-                    "[đã gửi một hình ảnh trang phục]", "váy", "đầm", "áo dài", "giá thuê", "google lens"
-                ]):
-                    has_product_history = True
-                    break
-
-            target_intent = IntentEnum.PRODUCT.value if has_product_history else IntentEnum.OVERVIEW.value
-            return IntentClassificationResult(
-                intent=target_intent,
-                confidence=0.98,
-                need_clarification=False,
-                reasoning=f"Rule-based match for history recall query retaining ongoing {target_intent} context"
-            )
+        # Natural-language requests continue to the LLM. Rules below are used
+        # only as a degraded fallback after every configured model fails.
 
         # 2. Tạo prompt hệ thống với danh mục 5 Intent cấp 1
         intent_descriptions = "\n".join([
@@ -147,10 +138,15 @@ Quy tắc phân loại TOÀN CỤC:
    - Đặt `need_clarification = false`.
    - TUYỆT ĐỐI KHÔNG xếp các câu hỏi truy hồi lịch sử này vào 'support' hoặc 'fallback'.
 
-4. HƯỚNG DẪN TÌM BẰNG HÌNH ẢNH:
-   - Nếu khách muốn tìm sản phẩm bằng ảnh, hỏi cách gửi ảnh, tra cứu từ ảnh hoặc muốn tải ảnh lên nhưng CHƯA gửi ảnh, xếp `intent = "product"` và `intent_detail = "visual_search_guidance"`.
+4. ACTION BACKEND ĐƯỢC PHÉP:
+   - Nếu khách muốn tìm sản phẩm bằng ảnh, hỏi cách gửi ảnh, tra cứu từ ảnh hoặc muốn tải ảnh lên nhưng CHƯA gửi ảnh: `intent = "product"`, `intent_detail = "visual_search_guidance"`, `action_name = "show_visual_search_guidance"`.
+   - Nếu khách chỉ hỏi hotline/số điện thoại chính thức của Rentzy: `intent = "support"`, `action_name = "get_support_hotline"`.
+   - Nếu khách CHỈ hỏi địa chỉ showroom, showroom ở đâu hoặc cách chỉ đường đến Rentzy: `intent = "overview"`, `action_name = "get_showroom_address"`.
+   - Nếu câu hỏi địa chỉ còn kèm giới thiệu, giờ mở cửa, thử đồ hoặc chính sách khác thì đây là câu hỏi phức hợp: giữ `action_name = null` để Overview Agent trả lời đầy đủ mọi ý.
+   - Nếu khách muốn nhân viên/chuyên viên liên hệ, gọi lại hoặc tư vấn trực tiếp: `intent = "support"`, `action_name = "request_consultation"`.
+   - `action_arguments` chỉ chứa tham số được khách nói rõ. Không suy đoán thông tin khách hàng hoặc dữ liệu sản phẩm.
    - Không biến yêu cầu này thành luồng chọn loại váy, phong cách hoặc ngân sách.
-   - Với các yêu cầu khác, đặt `intent_detail = null`.
+   - Với các yêu cầu khác, đặt `intent_detail = null`, `action_name = null`, `action_arguments = {{}}`.
 
 5. Tính toán `confidence` từ 0.00 đến 1.00. Nếu không liên quan đến Rentzy hoặc thời trang (VD: thời tiết, toán học), xếp vào `fallback` với confidence = 1.00.
 
@@ -163,6 +159,8 @@ BẮT BUỘC TRẢ VỀ DẠNG JSON SCHEMA CHÍNH XÁC:
   "need_clarification": false,
   "suggested_options": null,
   "intent_detail": "visual_search_guidance hoặc null",
+  "action_name": "show_visual_search_guidance, get_support_hotline, get_showroom_address, request_consultation hoặc null",
+  "action_arguments": {{}},
   "reasoning": "Lý do phân loại"
 }}
 """
@@ -190,6 +188,30 @@ BẮT BUỘC TRẢ VỀ DẠNG JSON SCHEMA CHÍNH XÁC:
             secondary_raw = result_dict.get("secondary_intents") or []
             secondary_intents = [it for it in secondary_raw if it in INTENT_CATALOG and it != intent_code]
             is_compound = bool(result_dict.get("is_compound", False)) or len(secondary_intents) > 0
+            allowed_actions = {
+                "show_visual_search_guidance",
+                "get_support_hotline",
+                "get_showroom_address",
+                "request_consultation",
+            }
+            action_name = result_dict.get("action_name")
+            if action_name not in allowed_actions:
+                action_name = None
+            action_arguments = result_dict.get("action_arguments")
+            if not isinstance(action_arguments, dict):
+                action_arguments = {}
+            if (
+                action_name is None
+                and intent_code == IntentEnum.PRODUCT.value
+                and result_dict.get("intent_detail") == "visual_search_guidance"
+            ):
+                action_name = "show_visual_search_guidance"
+            if action_name == "show_visual_search_guidance":
+                intent_code = IntentEnum.PRODUCT.value
+            elif action_name in {"get_support_hotline", "request_consultation"}:
+                intent_code = IntentEnum.SUPPORT.value
+            elif action_name == "get_showroom_address":
+                intent_code = IntentEnum.OVERVIEW.value
 
             # Nếu là câu hỏi phức hợp đã có các intent rõ ràng, cấm need_clarification
             need_clarification = bool(result_dict.get("need_clarification", False))
@@ -209,11 +231,32 @@ BẮT BUỘC TRẢ VỀ DẠNG JSON SCHEMA CHÍNH XÁC:
                     and result_dict.get("intent_detail") == "visual_search_guidance"
                     else None
                 ),
-                reasoning=result_dict.get("reasoning")
+                reasoning=result_dict.get("reasoning"),
+                action_name=action_name,
+                action_arguments=action_arguments,
             )
 
         except Exception as e:
             logger.error(f"Lỗi khi gọi Gemini Intent Classifier ({e}). Fallback về Heuristic matching!")
+            safe_action = _safe_heuristic_action(normalized_msg)
+            if safe_action:
+                safe_intent = {
+                    "show_visual_search_guidance": IntentEnum.PRODUCT.value,
+                    "get_showroom_address": IntentEnum.OVERVIEW.value,
+                }.get(safe_action, IntentEnum.SUPPORT.value)
+                return IntentClassificationResult(
+                    intent=safe_intent,
+                    confidence=0.85,
+                    need_clarification=False,
+                    intent_detail=(
+                        "visual_search_guidance"
+                        if safe_action == "show_visual_search_guidance" else None
+                    ),
+                    reasoning="Safe degraded action fallback",
+                    classification_status="heuristic",
+                    failure_reason=type(e).__name__,
+                    action_name=safe_action,
+                )
             # Fallback heuristic: chọn intent có từ khóa khớp đặc thù nhất
             matched_intents = []
             for code, info in INTENT_CATALOG.items():
@@ -233,13 +276,21 @@ BẮT BUỘC TRẢ VỀ DẠNG JSON SCHEMA CHÍNH XÁC:
                     is_compound=is_comp,
                     confidence=0.75,
                     need_clarification=False,
-                    reasoning="Fallback keyword match"
+                    reasoning="Fallback keyword match",
+                    classification_status="heuristic",
+                    failure_reason=type(e).__name__,
                 )
 
             return IntentClassificationResult(
                 intent=IntentEnum.FALLBACK.value,
-                confidence=0.50,
-                reasoning="Fallback default out of scope"
+                confidence=0.0,
+                reasoning="Classifier could not classify because its LLM dependency failed",
+                classification_status="service_unavailable",
+                failure_reason=(
+                    "llm_service_unavailable"
+                    if isinstance(e, LLMServiceUnavailableError)
+                    else "classifier_processing_error"
+                ),
             )
 
 intent_classifier = IntentClassifierService()

@@ -21,6 +21,8 @@ from app.services.session import session_service
 from app.core.pii import sanitize_chat_history_for_llm
 from app.services.search import search_service
 from app.services.llm import llm_service
+from app.core.actions import ActionRequest
+from app.services.action_workflow import action_workflow_service
 from app.schemas.knowledge import SearchRequest, SearchFilter
 
 # Sub-agents (4-Core Architecture)
@@ -56,7 +58,12 @@ class AgentState(TypedDict):
     referenced_products: Optional[List[Dict[str, Any]]]
     ambiguous_products: Optional[List[Dict[str, Any]]]
     intent_detail: Optional[str]
-    actions: Optional[List[Dict[str, str]]]
+    actions: Optional[List[Dict[str, Any]]]
+    classification_status: Optional[str]
+    classification_failure_reason: Optional[str]
+    action_name: Optional[str]
+    action_arguments: Optional[Dict[str, Any]]
+    require_contact_info: Optional[bool]
 
 
 # ---------------------------------------------------------------------------
@@ -161,15 +168,29 @@ def classify_intent_node(state: AgentState) -> Dict[str, Any]:
     intent_title = intent_info.get("title", "Không xác định")
 
     logger.info(
-        "[Supervisor:Classifier] Intent: %s ('%s') | Confidence: %.2f | Clarification: %s",
+        "[Supervisor:Classifier] Intent: %s ('%s') | Confidence: %.2f | Clarification: %s | Status: %s",
         result.intent,
         intent_title,
         result.confidence,
         result.need_clarification,
+        result.classification_status,
     )
 
-    session.current_intent = result.intent
-    session_service.save_session(session)
+    if result.classification_status != "service_unavailable":
+        session.current_intent = result.intent
+        session_service.save_session(session)
+        if result.classification_status == "heuristic" and result.failure_reason:
+            logger.warning(
+                "[Supervisor:ClassifierDegraded] Session=%s Source=heuristic Reason=%s",
+                state["session_id"],
+                result.failure_reason,
+            )
+    else:
+        logger.warning(
+            "[Supervisor:ClassifierUnavailable] Session=%s Reason=%s",
+            state["session_id"],
+            result.failure_reason,
+        )
 
     return {
         "intent": result.intent,
@@ -181,6 +202,42 @@ def classify_intent_node(state: AgentState) -> Dict[str, Any]:
         "suggested_options": result.suggested_options,
         "intent_detail": result.intent_detail,
         "fallback_count": session.fallback_count,
+        "classification_status": result.classification_status,
+        "classification_failure_reason": result.failure_reason,
+        "action_name": result.action_name,
+        "action_arguments": result.action_arguments,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Node 1b: Execute a structured backend action selected by LLM/fallback
+# ---------------------------------------------------------------------------
+def action_workflow_node(state: AgentState) -> Dict[str, Any]:
+    action_name = str(state.get("action_name") or "")
+    source = (
+        "heuristic"
+        if state.get("classification_status") == "heuristic"
+        else "llm"
+    )
+    result = action_workflow_service.execute(
+        state["session_id"],
+        ActionRequest(
+            name=action_name,
+            arguments=state.get("action_arguments") or {},
+            source=source,
+            confidence=state.get("confidence"),
+        ),
+    )
+    return {
+        "intent": action_workflow_service.intent_for(action_name),
+        "confidence": state.get("confidence", 1.0),
+        "reply_message": result.reply_message,
+        "actions": result.actions,
+        "need_clarification": False,
+        "require_contact_info": result.status == "requires_information",
+        "suggest_sales": action_name in {"get_support_hotline", "request_consultation"},
+        "suggested_options": None,
+        "handled_by": "action_workflow",
     }
 
 
@@ -456,7 +513,31 @@ def out_of_scope_node(state: AgentState) -> Dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# Node 7: Upcoming Feature
+# Node 7: Temporary classifier/LLM unavailability
+# ---------------------------------------------------------------------------
+def system_busy_node(state: AgentState) -> Dict[str, Any]:
+    """Return a deterministic retryable response without blaming the user intent."""
+    session = session_service.get_session(state["session_id"])
+    logger.warning(
+        "[Supervisor:SystemBusy] Session=%s Retryable=True Reason=%s",
+        state["session_id"],
+        state.get("classification_failure_reason"),
+    )
+    reply = (
+        "Dạ hiện tại hệ thống Rentzy đang có lượng truy cập cao nên chưa thể xử lý "
+        "chính xác yêu cầu của Nàng. Nàng vui lòng thử lại sau ít phút nhé ạ."
+    )
+    return {
+        "reply_message": reply,
+        "suggest_sales": False,
+        "fallback_count": session.fallback_count,
+        "suggested_options": None,
+        "handled_by": "supervisor_system_busy",
+    }
+
+
+# ---------------------------------------------------------------------------
+# Node 8: Upcoming Feature
 # ---------------------------------------------------------------------------
 def upcoming_feature_node(state: AgentState) -> Dict[str, Any]:
     """Xử lý các tính năng/intent đang trong kế hoạch phát triển (Upcoming)."""
@@ -492,8 +573,13 @@ DOMAIN_AGENT_MAP: Dict[str, str] = {
 
 
 def route_next_step(state: AgentState) -> str:
+    if state.get("action_name"):
+        target = "action_workflow"
+    # Infrastructure failures are not user intent failures.
+    elif state.get("classification_status") == "service_unavailable":
+        target = "system_busy"
     # 1. Fallback & Guardrails
-    if state["intent"] == IntentEnum.FALLBACK.value:
+    elif state["intent"] == IntentEnum.FALLBACK.value:
         target = "out_of_scope"
     elif state.get("confidence", 0) < 0.70:
         target = "fallback"
@@ -541,6 +627,7 @@ def build_dialogue_graph():
 
     # Core Agent Nodes (4-Core Architecture)
     workflow.add_node("classify", classify_intent_node)
+    workflow.add_node("action_workflow", action_workflow_node)
     workflow.add_node("overview_agent", overview_agent_node)
     workflow.add_node("product_agent", product_agent_node)
     workflow.add_node("booking_agent", booking_agent_node)
@@ -550,6 +637,7 @@ def build_dialogue_graph():
     workflow.add_node("fallback", handle_fallback_node)
     workflow.add_node("contact_sales", contact_sales_node)
     workflow.add_node("out_of_scope", out_of_scope_node)
+    workflow.add_node("system_busy", system_busy_node)
     workflow.add_node("upcoming_feature", upcoming_feature_node)
 
     # Entry point is preprocess
@@ -574,11 +662,13 @@ def build_dialogue_graph():
         route_next_step,
         {
             "overview_agent":    "overview_agent",
+            "action_workflow":   "action_workflow",
             "product_agent":     "product_agent",
             "booking_agent":     "booking_agent",
             "support_agent":     "support_agent",
             "contact_sales":     "contact_sales",
             "out_of_scope":      "out_of_scope",
+            "system_busy":       "system_busy",
             "clarification":     "clarification",
             "fallback":          "fallback",
             "upcoming_feature":  "upcoming_feature",
@@ -588,6 +678,7 @@ def build_dialogue_graph():
 
     # All terminal nodes → END
     workflow.add_edge("overview_agent", END)
+    workflow.add_edge("action_workflow", END)
     workflow.add_edge("product_agent", END)
     workflow.add_edge("booking_agent", END)
     workflow.add_edge("support_agent", END)
@@ -596,6 +687,7 @@ def build_dialogue_graph():
     workflow.add_edge("fallback", END)
     workflow.add_edge("contact_sales", END)
     workflow.add_edge("out_of_scope", END)
+    workflow.add_edge("system_busy", END)
     workflow.add_edge("upcoming_feature", END)
 
     return workflow.compile()

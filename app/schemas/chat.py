@@ -1,9 +1,10 @@
 import re
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from typing import Literal, Optional, List, Dict, Any
 from datetime import datetime
 
 from app.core.pii import normalize_vietnam_phone
+from app.core.actions import PendingAction
 
 class ChatMessage(BaseModel):
     role: str = Field(..., description="Vai trò: 'user', 'assistant', 'system'")
@@ -19,15 +20,32 @@ class UserProfile(BaseModel):
 
 class ChatRequest(BaseModel):
     session_id: str = Field(..., description="Mã định danh phiên làm việc (Session UUID)")
-    message: str = Field(..., description="Tin nhắn/câu hỏi của người dùng")
+    message: Optional[str] = Field(default=None, description="Tin nhắn/câu hỏi tự nhiên của người dùng")
+    client_action: Optional[Literal[
+        "show_visual_search_guidance",
+        "get_support_hotline",
+        "get_showroom_address",
+    ]] = Field(default=None, description="Thao tác UI rõ nghĩa, không cần LLM phân loại")
     user_profile: Optional[UserProfile] = Field(default=None, description="Thông tin khách hàng cung cấp (nếu có)")
+
+    @model_validator(mode="after")
+    def validate_single_input(self):
+        has_message = bool((self.message or "").strip())
+        has_action = bool(self.client_action)
+        if has_message == has_action:
+            raise ValueError("Cần cung cấp đúng một trong message hoặc client_action.")
+        if has_message:
+            self.message = self.message.strip()
+        return self
 
 
 class ChatAction(BaseModel):
-    type: Literal["upload_image", "call_support"] = Field(..., description="Loại thao tác UI được phép thực hiện")
+    type: Literal["upload_image", "call_support", "open_map"] = Field(..., description="Loại thao tác UI được phép thực hiện")
     label: str = Field(default="📷 Gửi ảnh", description="Nhãn hiển thị trên nút thao tác")
     phone: Optional[str] = Field(default=None, description="Số hotline chính thức do backend cung cấp")
     display_phone: Optional[str] = Field(default=None, description="Số hotline đã định dạng để hiển thị")
+    address: Optional[str] = Field(default=None, description="Địa chỉ showroom chính thức do backend cung cấp")
+    url: Optional[str] = Field(default=None, description="Liên kết backend đã cho phép cho thao tác UI")
 
 
 class ChatResponse(BaseModel):
@@ -66,6 +84,10 @@ class SessionState(BaseModel):
     profile_update: Dict[str, Any] = Field(
         default_factory=dict,
         description="Trạng thái cập nhật thông tin khách hàng do backend quản lý",
+    )
+    pending_action: Optional[PendingAction] = Field(
+        default=None,
+        description="Action backend đang chờ dữ liệu hoặc vừa hoàn tất trong session",
     )
     profile_revision: int = Field(default=0, description="Phiên bản dữ liệu khách hàng trong session")
     is_guest: bool = False

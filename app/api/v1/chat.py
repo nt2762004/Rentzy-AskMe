@@ -9,10 +9,11 @@ from app.schemas.chat import (
     ChatResetResponse,
 )
 from app.services.session import session_service
-from app.services.customer_identity import customer_identity_service, is_support_contact_request
+from app.services.customer_identity import customer_identity_service
 from app.graph.dialogue_graph import dialogue_graph
 from app.core.intents import INTENT_CATALOG
-from app.agents.support.contact import build_call_support_action
+from app.core.actions import ActionRequest
+from app.services.action_workflow import action_workflow_service
 from app.core.pii import (
     mask_phone,
     mask_email,
@@ -154,18 +155,61 @@ def chat_with_askme(req: ChatRequest):
     API tiếp nhận câu hỏi hội thoại tự nhiên của khách hàng:
     - Lưu và duy trì lịch sử phiên chat theo `session_id` qua Redis.
     - Bảo mật PII: Tự động mask SĐT/Email trước khi gửi cho LLM.
-    - Áp dụng Lazy Gate: Nếu là khách vãng lai (guest) mà thực hiện giữ đồ/đặt lịch/gặp CSKH -> Bắt buộc yêu cầu thông tin.
+    - Tin nhắn tự do qua LLM; client_action rõ nghĩa đi thẳng vào backend Action Workflow.
+    - Backend quản lý pending action và xác thực dữ liệu khách hàng trước khi thực thi.
     """
     try:
         active_session_id = req.session_id
+        if req.client_action:
+            display_text = action_workflow_service.display_text_for(req.client_action)
+            session_service.add_message(
+                active_session_id,
+                role="user",
+                content=display_text,
+            )
+            action_result = action_workflow_service.execute(
+                active_session_id,
+                ActionRequest(
+                    name=req.client_action,
+                    source="ui",
+                    confidence=1.0,
+                ),
+            )
+            intent_code = action_workflow_service.intent_for(req.client_action)
+            session_service.add_message(
+                active_session_id,
+                role="assistant",
+                content=action_result.reply_message,
+                intent=intent_code,
+            )
+            intent_info = INTENT_CATALOG.get(intent_code, {})
+            logger.info(
+                "[Chat:UIAction] Session=%s Action=%s Status=%s ZeroLLM=True",
+                active_session_id,
+                req.client_action,
+                action_result.status,
+            )
+            return ChatResponse(
+                session_id=active_session_id,
+                intent=intent_code,
+                intent_title=intent_info.get("title", "Thao tác nhanh"),
+                confidence=1.0,
+                reply_message=action_result.reply_message,
+                actions=action_result.actions,
+                handled_by="action_workflow",
+                require_contact_info=action_result.status == "requires_information",
+                has_contact_info=session_service.get_session(active_session_id).has_contact_info,
+            )
+
+        message = req.message or ""
         identity_updated = False
         reply_prefix = ""
-        message_for_agent = req.message
+        message_for_agent = message
         user_message_saved = False
 
         # Backend owns all identity state. Client profile data is intentionally
         # ignored on normal chat requests and retained only for API compatibility.
-        identity_flow = customer_identity_service.process_message(active_session_id, req.message)
+        identity_flow = customer_identity_service.process_message(active_session_id, message)
         identity_updated = identity_flow.identity_updated
         user_message_saved = identity_flow.message_saved
         if identity_flow.handled:
@@ -176,13 +220,13 @@ def chat_with_askme(req: ChatRequest):
                 intent_title="Thông tin liên hệ",
                 confidence=1.0,
                 reply_message=identity_flow.reply,
-                require_contact_info=identity_flow.intent == "require_contact",
+                actions=list(identity_flow.actions),
+                require_contact_info=identity_flow.require_contact_info,
                 has_contact_info=current.has_contact_info,
                 identity_updated=identity_flow.identity_updated,
                 handled_by=(
-                    "lazy_gate"
-                    if identity_flow.intent == "require_contact" and not session_service.get_session(active_session_id).contact_capture.get("profile")
-                    else "customer_identity_service"
+                    "action_workflow"
+                    if current.pending_action else "customer_identity_service"
                 ),
             )
         if identity_flow.resume_request:
@@ -191,7 +235,7 @@ def chat_with_askme(req: ChatRequest):
 
         # 4. Ghi tin nhắn user nếu chưa được contact capture lưu trước đó.
         if not user_message_saved:
-            session_service.add_message(active_session_id, role="user", content=req.message)
+            session_service.add_message(active_session_id, role="user", content=message)
 
         # 5. Không đưa PII thô vào LLM.
         safe_message = redact_pii_for_llm(message_for_agent)
@@ -214,18 +258,6 @@ def chat_with_askme(req: ChatRequest):
 
         handled_by = graph_output.get("handled_by", "supervisor")
         actions = list(graph_output.get("actions") or [])
-        if is_support_contact_request(message_for_agent):
-            actions = [
-                action
-                for action in actions
-                if (
-                    action.get("type")
-                    if isinstance(action, dict)
-                    else getattr(action, "type", None)
-                ) != "call_support"
-            ]
-            actions.append(build_call_support_action())
-            logger.info("[SupportContact:ActionAttached] Session=%s", active_session_id)
         logger.info(
             "[Supervisor:Outbound] Hoàn tất | Handled By: [%s] | Reply Length: %d chars\n"
             "============================================================",
@@ -246,7 +278,7 @@ def chat_with_askme(req: ChatRequest):
             products=graph_output.get("products"),
             actions=actions,
             handled_by=handled_by,
-            require_contact_info=False,
+            require_contact_info=bool(graph_output.get("require_contact_info", False)),
             has_contact_info=session_service.get_session(active_session_id).has_contact_info,
             identity_updated=identity_updated,
         )
