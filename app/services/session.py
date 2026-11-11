@@ -62,6 +62,8 @@ class SessionService:
                     product_contexts = json.loads(contexts_raw) if contexts_raw else []
                     profile_raw = hash_data.get("user_profile")
                     user_profile = json.loads(profile_raw) if profile_raw else None
+                    capture_raw = hash_data.get("contact_capture")
+                    contact_capture = json.loads(capture_raw) if capture_raw else {}
                     is_guest = hash_data.get("is_guest", "0") in ("1", "true", "True")
                     has_contact = hash_data.get("has_contact_info", "0") in ("1", "true", "True")
 
@@ -73,6 +75,7 @@ class SessionService:
                         focused_product=focused_product,
                         product_contexts=product_contexts,
                         user_profile=user_profile,
+                        contact_capture=contact_capture,
                         is_guest=is_guest,
                         has_contact_info=has_contact,
                         created_at=hash_data.get("created_at", datetime.now().isoformat()),
@@ -100,7 +103,7 @@ class SessionService:
         # Chưa có session -> Tạo mới
         return SessionState(session_id=session_id)
 
-    def save_session(self, session: SessionState, ttl_seconds: Optional[int] = None) -> None:
+    def save_session(self, session: SessionState, ttl_seconds: Optional[int] = None) -> bool:
         """Lưu SessionState dưới dạng cấu trúc HASH có định dạng đẹp mắt trong Redis Insight."""
         key = self._get_redis_key(session_id=session.session_id)
         session.updated_at = datetime.now().isoformat()
@@ -117,6 +120,7 @@ class SessionService:
             "focused_product": json.dumps(session.focused_product, ensure_ascii=False) if session.focused_product else "",
             "product_contexts": json.dumps(session.product_contexts, ensure_ascii=False),
             "user_profile": json.dumps(session.user_profile, ensure_ascii=False) if session.user_profile else "",
+            "contact_capture": json.dumps(session.contact_capture, ensure_ascii=False),
             "is_guest": "1" if session.is_guest else "0",
             "has_contact_info": "1" if session.has_contact_info else "0",
             "created_at": str(session.created_at),
@@ -128,11 +132,14 @@ class SessionService:
             try:
                 self._redis_client.hset(key, mapping=mapping)
                 self._redis_client.expire(key, ttl)
+                return True
             except Exception as e:
                 logger.warning(f"Lỗi ghi Redis Hash session ({e}), ghi tạm vào memory store")
                 self._memory_store[key] = session.model_dump()
+                return False
         else:
             self._memory_store[key] = session.model_dump()
+            return True
 
     def add_message(
         self,
@@ -207,6 +214,41 @@ class SessionService:
         has_contact = bool(profile and profile.get("phone") and profile.get("name"))
         session.has_contact_info = has_contact
         self.save_session(session)
+        if has_contact and self._redis_client:
+            try:
+                phone_key = self._get_phone_index_key(str(profile.get("phone")))
+                self._redis_client.setex(phone_key, settings.REDIS_TTL, session_id)
+            except Exception as e:
+                logger.warning("Lỗi cập nhật phone index cho session %s: %s", session_id, e)
+        return session
+
+    def set_contact_capture(
+        self,
+        session_id: str,
+        *,
+        profile: Optional[Dict[str, Any]] = None,
+        pending: bool,
+        pending_request: Optional[str] = None,
+    ) -> SessionState:
+        """Persist partial contact data without creating an identified session."""
+        session = self.get_session(session_id)
+        current = dict(session.contact_capture or {})
+        current["pending"] = bool(pending)
+        if profile is not None:
+            current["profile"] = {
+                key: value for key, value in profile.items()
+                if key in {"name", "phone", "email"} and value
+            }
+        if pending_request is not None:
+            current["pending_request"] = pending_request
+        session.contact_capture = current if pending or current.get("profile") else {}
+        self.save_session(session)
+        return session
+
+    def clear_contact_capture(self, session_id: str) -> SessionState:
+        session = self.get_session(session_id)
+        session.contact_capture = {}
+        self.save_session(session)
         return session
 
     def get_session_by_phone(self, phone: str) -> Optional[SessionState]:
@@ -228,10 +270,17 @@ class SessionService:
         session = self.get_session(session_id)
         return session.messages
 
-    def migrate_session(self, old_session_id: str, new_session_id: str) -> SessionState:
+    def migrate_session(
+        self,
+        old_session_id: str,
+        new_session_id: str,
+        *,
+        replace_destination: bool = False,
+    ) -> SessionState:
         """
         Di chuyển toàn bộ tin nhắn và trạng thái từ session cũ sang session mới.
-        Dùng khi khách vãng lai (phiên tạm) cung cấp Tên & SĐT để nâng cấp lên session định danh.
+        `replace_destination=True` keeps only the current guest conversation;
+        history restoration remains an explicit, separate flow.
         """
         if not old_session_id or not new_session_id or old_session_id == new_session_id:
             return self.get_session(new_session_id or old_session_id)
@@ -239,40 +288,60 @@ class SessionService:
         old_session = self.get_session(old_session_id)
         new_session = self.get_session(new_session_id)
 
-        # Nếu session cũ có tin nhắn mà session mới chưa có
-        if old_session.messages and not new_session.messages:
-            new_session.messages = list(old_session.messages)
-        elif old_session.messages and new_session.messages:
-            # Nếu cả 2 đều có tin nhắn, ghép nối tin nhắn cũ vào trước nếu chưa tồn tại
-            existing_contents = {(m.role, m.content, m.timestamp) for m in new_session.messages}
-            prepended = [m for m in old_session.messages if (m.role, m.content, m.timestamp) not in existing_contents]
-            new_session.messages = prepended + new_session.messages
+        if replace_destination:
+            new_session = old_session.model_copy(deep=True)
+            new_session.session_id = new_session_id
+        else:
+            # Nếu session cũ có tin nhắn mà session mới chưa có
+            if old_session.messages and not new_session.messages:
+                new_session.messages = list(old_session.messages)
+            elif old_session.messages and new_session.messages:
+                # Nếu cả 2 đều có tin nhắn, ghép nối tin nhắn cũ vào trước nếu chưa tồn tại
+                existing_contents = {(m.role, m.content, m.timestamp) for m in new_session.messages}
+                prepended = [m for m in old_session.messages if (m.role, m.content, m.timestamp) not in existing_contents]
+                new_session.messages = prepended + new_session.messages
 
-        if old_session.focused_product and not new_session.focused_product:
-            new_session.focused_product = old_session.focused_product
-        if old_session.current_intent and not new_session.current_intent:
-            new_session.current_intent = old_session.current_intent
+            if old_session.focused_product and not new_session.focused_product:
+                new_session.focused_product = old_session.focused_product
+            if old_session.current_intent and not new_session.current_intent:
+                new_session.current_intent = old_session.current_intent
+            if old_session.contact_capture:
+                merged_capture = dict(new_session.contact_capture or {})
+                old_capture = dict(old_session.contact_capture)
+                old_profile = dict(old_capture.get("profile") or {})
+                old_profile.update(merged_capture.get("profile") or {})
+                old_capture.update(merged_capture)
+                if old_profile:
+                    old_capture["profile"] = old_profile
+                new_session.contact_capture = old_capture
 
-        # Product groups are part of the conversation history. Preserve every
-        # group when a guest session is upgraded, while avoiding duplicates if
-        # the destination session already contains the same group.
-        if old_session.product_contexts:
-            merged_contexts = list(old_session.product_contexts)
-            for context in new_session.product_contexts:
-                if context not in merged_contexts:
-                    merged_contexts.append(context)
-            new_session.product_contexts = merged_contexts
+            # Product groups are part of the conversation history. Preserve every
+            # group when a guest session is upgraded, while avoiding duplicates if
+            # the destination session already contains the same group.
+            if old_session.product_contexts:
+                merged_contexts = list(old_session.product_contexts)
+                for context in new_session.product_contexts:
+                    if context not in merged_contexts:
+                        merged_contexts.append(context)
+                new_session.product_contexts = merged_contexts
 
-        self.save_session(new_session)
+        persisted_to_primary = self.save_session(new_session)
 
         # Xóa session cũ trong Redis & Memory store
         old_key = self._get_redis_key(old_session_id)
-        if self._redis_client:
+        if self._redis_client and persisted_to_primary:
             try:
                 self._redis_client.delete(old_key)
             except Exception:
                 pass
-        self._memory_store.pop(old_key, None)
+        if not self._redis_client or persisted_to_primary:
+            self._memory_store.pop(old_key, None)
+        elif not persisted_to_primary:
+            logger.warning(
+                "[Session:MigrateDeferredCleanup] Session nguồn %s được giữ lại vì Redis chưa lưu được session đích %s",
+                old_session_id,
+                new_session_id,
+            )
 
         logger.info("[Session:Migrate] Đã di chuyển thành công session từ %s sang %s", old_session_id, new_session_id)
         return new_session

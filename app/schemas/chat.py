@@ -40,6 +40,8 @@ class ChatResponse(BaseModel):
     actions: List[ChatAction] = Field(default_factory=list, description="Các thao tác UI có cấu trúc")
     handled_by: Optional[str] = Field(default=None, description="Tên Agent hoặc Sub-agent chịu trách nhiệm xử lý yêu cầu")
     require_contact_info: bool = Field(default=False, description="True nếu hành động yêu cầu khách phải cung cấp Tên/SĐT (Lazy Gate)")
+    has_contact_info: bool = Field(default=False, description="True khi session đã được định danh đầy đủ")
+    identity_updated: bool = Field(default=False, description="True khi request này vừa nâng cấp session khách")
 
 
 class SessionState(BaseModel):
@@ -53,6 +55,10 @@ class SessionState(BaseModel):
         description="Toàn bộ nhóm sản phẩm đã hiển thị trong phiên 24 giờ",
     )
     user_profile: Optional[Dict[str, Any]] = None
+    contact_capture: Dict[str, Any] = Field(
+        default_factory=dict,
+        description="Thông tin liên hệ từng phần và yêu cầu đang chờ trong luồng hội thoại",
+    )
     is_guest: bool = False
     has_contact_info: bool = False
     created_at: str = Field(default_factory=lambda: datetime.now().isoformat())
@@ -109,7 +115,7 @@ class ChatInitResponse(BaseModel):
     has_contact_info: bool
     user_name: Optional[str] = None
     masked_phone: Optional[str] = None
-    chat_history: List[ChatMessage] = []
+    chat_history: List[ChatMessage] = Field(default_factory=list)
     restored_from_history: bool = False
 
 
@@ -118,7 +124,7 @@ class ChatHistoryResponse(BaseModel):
     is_active: bool
     has_contact_info: bool
     user_profile: Optional[Dict[str, Any]] = None
-    chat_history: List[ChatMessage] = []
+    chat_history: List[ChatMessage] = Field(default_factory=list)
 
 
 class ChatResetRequest(BaseModel):
