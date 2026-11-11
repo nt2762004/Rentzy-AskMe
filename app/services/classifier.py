@@ -12,6 +12,7 @@ from app.core.config import settings
 from app.core.contact_policy import (
     is_direct_support_request,
     is_public_support_contact_request,
+    is_public_zalo_request,
 )
 from app.core.intents import INTENT_CATALOG, IntentEnum
 from app.services.llm import LLMServiceUnavailableError, llm_service
@@ -32,6 +33,7 @@ class IntentClassificationResult(BaseModel):
     action_name: Optional[Literal[
         "show_visual_search_guidance",
         "get_support_hotline",
+        "get_zalo_support",
         "get_showroom_address",
         "request_consultation",
     ]] = None
@@ -68,6 +70,8 @@ def _is_safe_showroom_address_request(message: str) -> bool:
 
 def _safe_heuristic_action(message: str) -> Optional[str]:
     """Resolve only read-only/capture actions after the LLM pool is unavailable."""
+    if is_public_zalo_request(message):
+        return "get_zalo_support"
     if is_direct_support_request(message):
         return "request_consultation"
     if is_public_support_contact_request(message):
@@ -141,6 +145,7 @@ Quy tắc phân loại TOÀN CỤC:
 4. ACTION BACKEND ĐƯỢC PHÉP:
    - Nếu khách muốn tìm sản phẩm bằng ảnh, hỏi cách gửi ảnh, tra cứu từ ảnh hoặc muốn tải ảnh lên nhưng CHƯA gửi ảnh: `intent = "product"`, `intent_detail = "visual_search_guidance"`, `action_name = "show_visual_search_guidance"`.
    - Nếu khách chỉ hỏi hotline/số điện thoại chính thức của Rentzy: `intent = "support"`, `action_name = "get_support_hotline"`.
+   - Nếu khách chủ động yêu cầu Zalo, link Zalo hoặc muốn chat/nhắn qua Zalo: `intent = "support"`, `action_name = "get_zalo_support"`.
    - Nếu khách CHỈ hỏi địa chỉ showroom, showroom ở đâu hoặc cách chỉ đường đến Rentzy: `intent = "overview"`, `action_name = "get_showroom_address"`.
    - Nếu câu hỏi địa chỉ còn kèm giới thiệu, giờ mở cửa, thử đồ hoặc chính sách khác thì đây là câu hỏi phức hợp: giữ `action_name = null` để Overview Agent trả lời đầy đủ mọi ý.
    - Nếu khách muốn nhân viên/chuyên viên liên hệ, gọi lại hoặc tư vấn trực tiếp: `intent = "support"`, `action_name = "request_consultation"`.
@@ -159,7 +164,7 @@ BẮT BUỘC TRẢ VỀ DẠNG JSON SCHEMA CHÍNH XÁC:
   "need_clarification": false,
   "suggested_options": null,
   "intent_detail": "visual_search_guidance hoặc null",
-  "action_name": "show_visual_search_guidance, get_support_hotline, get_showroom_address, request_consultation hoặc null",
+  "action_name": "show_visual_search_guidance, get_support_hotline, get_zalo_support, get_showroom_address, request_consultation hoặc null",
   "action_arguments": {{}},
   "reasoning": "Lý do phân loại"
 }}
@@ -191,6 +196,7 @@ BẮT BUỘC TRẢ VỀ DẠNG JSON SCHEMA CHÍNH XÁC:
             allowed_actions = {
                 "show_visual_search_guidance",
                 "get_support_hotline",
+                "get_zalo_support",
                 "get_showroom_address",
                 "request_consultation",
             }
@@ -208,7 +214,7 @@ BẮT BUỘC TRẢ VỀ DẠNG JSON SCHEMA CHÍNH XÁC:
                 action_name = "show_visual_search_guidance"
             if action_name == "show_visual_search_guidance":
                 intent_code = IntentEnum.PRODUCT.value
-            elif action_name in {"get_support_hotline", "request_consultation"}:
+            elif action_name in {"get_support_hotline", "get_zalo_support", "request_consultation"}:
                 intent_code = IntentEnum.SUPPORT.value
             elif action_name == "get_showroom_address":
                 intent_code = IntentEnum.OVERVIEW.value

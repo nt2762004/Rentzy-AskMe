@@ -2001,7 +2001,7 @@
     }
 
     if (Array.isArray(data.actions) && data.actions.length > 0) {
-      const allowedActions = data.actions.filter((action) => action && ["upload_image", "call_support", "open_map"].includes(action.type));
+      const allowedActions = data.actions.filter((action) => action && ["upload_image", "call_support", "open_map", "open_zalo"].includes(action.type));
       if (allowedActions.length > 0) {
         inner += `
           <div class="rw-quick-replies rw-message-actions">
@@ -2031,6 +2031,19 @@
                   </a>
                 `;
               }
+              if (action.type === "open_zalo") {
+                const zaloUrl = String(action.url || "");
+                const isAllowedZaloUrl = /^https:\/\/zalo\.me\/[A-Za-z0-9_-]+$/.test(zaloUrl);
+                if (!isAllowedZaloUrl) return "";
+                return `
+                  <div class="rw-sales-banner">
+                    <div class="rw-sales-text">💬 Liên hệ Rentzy qua Zalo</div>
+                    <a href="${esc(zaloUrl)}" target="_blank" rel="noopener noreferrer" class="rw-sales-btn">
+                      ${esc(action.label || "Chat Zalo")}
+                    </a>
+                  </div>
+                `;
+              }
               return `
                 <button
                   type="button"
@@ -2045,22 +2058,6 @@
           </div>
         `;
       }
-    }
-
-    if (data.suggest_sales) {
-      inner += `
-        <div class="rw-sales-banner">
-          <div class="rw-sales-text">💬 Cần hỗ trợ giữ đồ ngay?</div>
-          <a
-            href="https://zalo.me/3199663178050331455"
-            target="_blank"
-            rel="noopener noreferrer"
-            class="rw-sales-btn"
-          >
-            Chat Zalo
-          </a>
-        </div>
-      `;
     }
 
     inner += `
@@ -2125,8 +2122,7 @@
     } catch (_) {
       appendBotResponse({
         reply_message:
-          "Dạ hiện tại kết nối máy chủ đang bận. Nàng vui lòng thử lại sau hoặc nhắn trực tiếp Zalo nhé!",
-        suggest_sales: true
+          "Dạ hiện tại kết nối máy chủ đang bận. Nàng vui lòng thử lại sau nhé ạ."
       });
     } finally {
       isSending = false;
@@ -2205,11 +2201,10 @@
           String(err).includes("504")
         );
         const errMsg = isTimeout
-          ? "Dạ hệ thống tìm kiếm hình ảnh phản hồi hơi lâu do đường truyền mạng quốc tế. Nàng vui lòng thử gửi lại ảnh hoặc nhắn trực tiếp Zalo để CSKH hỗ trợ Nàng ngay nhé!"
-          : "Dạ hiện tại kết nối tìm kiếm hình ảnh đang bận. Nàng vui lòng thử lại sau hoặc nhắn trực tiếp Zalo để CSKH hỗ trợ Nàng nhé!";
+          ? "Dạ hệ thống tìm kiếm hình ảnh phản hồi hơi lâu do đường truyền mạng quốc tế. Nàng vui lòng thử gửi lại ảnh sau nhé ạ."
+          : "Dạ hiện tại kết nối tìm kiếm hình ảnh đang bận. Nàng vui lòng thử lại sau nhé ạ.";
         appendBotResponse({
-          reply_message: errMsg,
-          suggest_sales: true
+          reply_message: errMsg
         });
       }
     } finally {

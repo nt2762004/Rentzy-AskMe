@@ -40,7 +40,7 @@ class ChatRequest(BaseModel):
 
 
 class ChatAction(BaseModel):
-    type: Literal["upload_image", "call_support", "open_map"] = Field(..., description="Loại thao tác UI được phép thực hiện")
+    type: Literal["upload_image", "call_support", "open_map", "open_zalo"] = Field(..., description="Loại thao tác UI được phép thực hiện")
     label: str = Field(default="📷 Gửi ảnh", description="Nhãn hiển thị trên nút thao tác")
     phone: Optional[str] = Field(default=None, description="Số hotline chính thức do backend cung cấp")
     display_phone: Optional[str] = Field(default=None, description="Số hotline đã định dạng để hiển thị")

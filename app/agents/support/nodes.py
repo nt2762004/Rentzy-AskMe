@@ -128,7 +128,7 @@ def generate_support_response_node(state: SupportAgentState) -> Dict[str, Any]:
 
     return {
         "reply_message": reply,
-        "suggest_sales": True,
+        "suggest_sales": False,
         "suggested_options": None,
         # The official support number is an explicit backend action. The UI
         # must never infer hotline controls from arbitrary phone-like text.

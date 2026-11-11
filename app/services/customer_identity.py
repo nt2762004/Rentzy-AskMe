@@ -7,7 +7,11 @@ import logging
 import re
 from typing import Any, Dict, Optional, Tuple
 
-from app.core.contact_policy import is_public_support_contact_request
+from app.core.contact_policy import (
+    is_public_hotline_request,
+    is_public_support_contact_request,
+    is_public_zalo_request,
+)
 from app.core.pii import mask_phone
 from app.services.contact_capture import (
     EMAIL_RE,
@@ -74,6 +78,11 @@ class CustomerIdentityService:
     def process_message(self, session_id: str, message: str) -> IdentityFlowResult:
         session = session_service.get_session(session_id)
         if session.pending_action and session.pending_action.status == "waiting_for_information":
+            # A pending identity form must not swallow a new, explicit request
+            # for a public read-only contact channel. Keep the pending action
+            # intact and let the LLM select the corresponding backend action.
+            if is_public_hotline_request(message) or is_public_zalo_request(message):
+                return IdentityFlowResult(handled=False)
             had_contact = session.has_contact_info
             result = action_workflow_service.resume_with_message(session_id, message)
             if result is not None:

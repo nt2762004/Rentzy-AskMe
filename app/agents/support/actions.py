@@ -7,6 +7,7 @@ from typing import Any, Dict
 from app.agents.support.contact import (
     SUPPORT_PHONE_DISPLAY,
     build_call_support_action,
+    build_open_zalo_action,
 )
 from app.core.actions import ActionResult
 
@@ -25,6 +26,20 @@ def handle_get_support_hotline(
         ),
         actions=[build_call_support_action()],
         action_name="get_support_hotline",
+    )
+
+
+def handle_get_zalo_support(
+    session_id: str,
+    arguments: Dict[str, Any],
+) -> ActionResult:
+    del session_id, arguments
+    return ActionResult(
+        status="success",
+        response_code="SUPPORT_ZALO_READY",
+        reply_message="Nàng có thể nhấn nút bên dưới để nhắn trực tiếp với Rentzy qua Zalo nhé ạ.",
+        actions=[build_open_zalo_action()],
+        action_name="get_zalo_support",
     )
 
 

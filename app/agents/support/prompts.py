@@ -4,11 +4,13 @@ Prompts, constants, and templates for Support Agent.
 
 from typing import Dict, List, Optional, Any
 
-from app.agents.support.contact import SUPPORT_PHONE as HOTLINE_NUMBER
+from app.agents.support.contact import (
+    SUPPORT_PHONE as HOTLINE_NUMBER,
+    SUPPORT_ZALO_URL as ZALO_URL,
+)
 
 SHOWROOM_ADDRESS = "51 đường số 41, phường Khánh Hội, TP. Hồ Chí Minh"
 SUPPORT_HOURS = "09:00 - 21:00 (Tất cả các ngày trong tuần)"
-ZALO_URL = "https://zalo.me/0798969040"
 FANPAGE_URL = "https://facebook.com/rentzy.vn"
 
 # Sub-intent descriptions
@@ -26,24 +28,22 @@ SUPPORT_SUB_INTENT_FOCUS: Dict[str, str] = {
         f"Hãy cung cấp ngay Hotline hỗ trợ trực tiếp của Rentzy:\n"
         f"- Hotline: {HOTLINE_NUMBER}\n"
         f"- Địa chỉ Showroom: {SHOWROOM_ADDRESS}\n"
-        "Hướng dẫn khách có thể gọi trực tiếp hoặc nhấn nút Chat Zalo bên dưới để được giải đáp tức thì."
+        "Hướng dẫn khách có thể gọi trực tiếp để được giải đáp."
     ),
     "human_agent": (
         f"Hãy thông báo sẵn sàng kết nối với chuyên viên tư vấn của Rentzy qua:\n"
         f"- Hotline: {HOTLINE_NUMBER}\n"
         f"- Địa chỉ Showroom: {SHOWROOM_ADDRESS}\n"
-        "Nhắc khách có thể gọi Hotline hoặc nhấn nút Chat Zalo ngay bên dưới để gặp trực tiếp nhân viên tư vấn."
+        "Nhắc khách có thể gọi Hotline để gặp trực tiếp nhân viên tư vấn."
     ),
     "order_support": (
-        "Hãy hướng dẫn khách tra cứu đơn hàng qua các phương thức hỗ trợ:\n"
-        f"1. **Qua Hotline CSKH:** Gọi {HOTLINE_NUMBER} và cung cấp Mã đơn hàng hoặc Số điện thoại đặt đồ.\n"
-        "2. **Qua Chat Zalo:** Nhấn nút Chat Zalo bên dưới để nhân viên kiểm tra lịch trình giao nhận ngay lập tức.\n"
+        "Hãy hướng dẫn khách tra cứu đơn hàng qua Hotline CSKH:\n"
+        f"- Gọi {HOTLINE_NUMBER} và cung cấp Mã đơn hàng hoặc Số điện thoại đặt đồ.\n"
         "Lưu ý: Chuẩn bị sẵn số điện thoại đặt hàng để được hỗ trợ nhanh nhất."
     ),
     "complaint": (
-        "Hãy thể hiện sự đồng cảm, lịch sự và lắng nghe phản ánh của khách qua các kênh ưu tiên:\n"
-        f"1. **Hotline xử lý khẩn cấp:** Gọi ngay {HOTLINE_NUMBER} để gặp nhân viên hỗ trợ trực tiếp.\n"
-        "2. **Kênh Chat Zalo:** Nhấn nút Chat Zalo bên dưới để gửi hình ảnh sự cố và đổi mẫu nhanh chóng.\n"
+        "Hãy thể hiện sự đồng cảm, lịch sự và hướng dẫn khách qua kênh ưu tiên:\n"
+        f"- **Hotline xử lý khẩn cấp:** Gọi ngay {HOTLINE_NUMBER} để gặp nhân viên hỗ trợ trực tiếp.\n"
         "Lưu ý: Rentzy luôn ưu tiên hỗ trợ đổi trang phục mới hoặc xử lý khiếu nại trong thời gian sớm nhất."
     ),
     "general": (
@@ -56,8 +56,7 @@ SUPPORT_SUB_INTENT_FOCUS: Dict[str, str] = {
 SUPPORT_FALLBACK_REPLY = (
     "Dạ Nàng! Để được hỗ trợ trực tiếp và nhanh nhất từ đội ngũ chăm sóc khách hàng Rentzy, Nàng có thể liên hệ qua:\n\n"
     f"- Hotline: {HOTLINE_NUMBER}\n"
-    f"- Địa chỉ Showroom: {SHOWROOM_ADDRESS}\n\n"
-    "Hoặc Nàng có thể nhấn nút Chat Zalo ngay bên dưới để gặp nhân viên hỗ trợ nhé!"
+    f"- Địa chỉ Showroom: {SHOWROOM_ADDRESS}"
 )
 
 
@@ -107,7 +106,7 @@ def build_support_prompt(
         "- BẮT BUỘC chỉ liệt kê 2 kênh liên hệ trên từng dòng riêng khi cung cấp liên hệ:\n"
         f"  - Hotline: {HOTLINE_NUMBER}\n"
         f"  - Địa chỉ Showroom: {SHOWROOM_ADDRESS}\n"
-        "- Tuyệt đối KHÔNG viết đường link hay dòng 'Zalo hỗ trợ' trong văn bản (vì giao diện đã có sẵn nút bấm Chat Zalo ngay bên dưới).\n"
+        "- Không tự đề xuất hoặc nhắc đến Zalo; kênh Zalo chỉ được backend hiển thị khi khách chủ động yêu cầu.\n"
         "- Tuyệt đối không dùng các icon lấp lánh rườm rà (✨, emoji trang trí không cần thiết, icon đèn).\n\n"
         f"{history_section}"
         f"[Thông tin chính thức Rentzy]:\n{context_str}\n\n"

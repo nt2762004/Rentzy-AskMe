@@ -12,6 +12,7 @@ from app.agents.product.prompts import (
 from app.agents.overview.actions import handle_get_showroom_address
 from app.agents.support.actions import (
     handle_get_support_hotline,
+    handle_get_zalo_support,
     handle_request_consultation,
 )
 from app.core.actions import (
@@ -59,6 +60,12 @@ ACTION_REGISTRY = ActionRegistry(
             display_text="Tôi muốn xem hotline CSKH Rentzy",
         ),
         ActionDefinition(
+            name="get_zalo_support",
+            handler=handle_get_zalo_support,
+            allow_heuristic=True,
+            display_text="Tôi muốn liên hệ Rentzy qua Zalo",
+        ),
+        ActionDefinition(
             name="get_showroom_address",
             handler=handle_get_showroom_address,
             allow_heuristic=True,
@@ -80,6 +87,7 @@ ACTION_REGISTRY = ActionRegistry(
 ACTION_INTENTS = {
     "show_visual_search_guidance": "product",
     "get_support_hotline": "support",
+    "get_zalo_support": "support",
     "get_showroom_address": "overview",
     "request_consultation": "support",
 }

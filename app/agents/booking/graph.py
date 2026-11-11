@@ -56,7 +56,7 @@ def run(state: Dict[str, Any]) -> Dict[str, Any]:
         "sources": [],
         "products": None,
         "fallback_count": 0,
-        "suggest_sales": True,
+        "suggest_sales": False,
         "suggested_options": result.get("suggested_options"),
         "need_clarification": False,
         "handled_by": "booking_agent",

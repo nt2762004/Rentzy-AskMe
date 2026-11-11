@@ -22,6 +22,12 @@ _PUBLIC_SUPPORT_CONTACT_RE = re.compile(
     re.IGNORECASE,
 )
 
+_PUBLIC_ZALO_REQUEST_RE = re.compile(
+    r"\b(?:zalo|chat\s*zalo|nhắn\s*(?:tin\s*)?(?:qua\s*)?zalo|"
+    r"liên\s*hệ\s*(?:qua\s*)?zalo|xin\s*(?:link|zalo))\b",
+    re.IGNORECASE,
+)
+
 _TRANSACTION_CALLBACK_RE = re.compile(
     r"\b(?:giữ\s+(?:đồ|mẫu|váy|đầm)|đặt\s+(?:lịch|thuê)|thuê\s+mẫu|muốn\s+thuê)\b",
     re.IGNORECASE,
@@ -36,9 +42,19 @@ def is_direct_support_request(message: str) -> bool:
 def is_public_support_contact_request(message: str) -> bool:
     """Return True when the response should expose official Support Agent channels."""
     return bool(
-        _PUBLIC_SUPPORT_CONTACT_RE.search(message or "")
+        is_public_hotline_request(message)
         or is_direct_support_request(message)
     )
+
+
+def is_public_hotline_request(message: str) -> bool:
+    """Return True only for an explicit request for Rentzy's public hotline."""
+    return bool(_PUBLIC_SUPPORT_CONTACT_RE.search(message or ""))
+
+
+def is_public_zalo_request(message: str) -> bool:
+    """Return True only when the customer explicitly requests the Zalo channel."""
+    return bool(_PUBLIC_ZALO_REQUEST_RE.search(message or ""))
 
 
 def requires_verified_identity(message: str) -> bool:

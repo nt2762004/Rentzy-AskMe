@@ -235,7 +235,9 @@ def action_workflow_node(state: AgentState) -> Dict[str, Any]:
         "actions": result.actions,
         "need_clarification": False,
         "require_contact_info": result.status == "requires_information",
-        "suggest_sales": action_name in {"get_support_hotline", "request_consultation"},
+        # Contact-channel controls are explicit structured actions. Never infer
+        # a Zalo button from a consultation or hotline request.
+        "suggest_sales": False,
         "suggested_options": None,
         "handled_by": "action_workflow",
     }
