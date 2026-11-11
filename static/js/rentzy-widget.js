@@ -730,15 +730,20 @@
 
   const STORAGE_KEY_SESSION = "rentzy_askme_session_id";
   const STORAGE_KEY_PROFILE = "rentzy_user_profile";
+  const DEFAULT_INPUT_PLACEHOLDER = "Nhập câu hỏi hoặc tải ảnh tìm đồ...";
   // Customer identity is backend-owned. Remove legacy raw profile data that
   // older widget versions stored in the browser.
   localStorage.removeItem(STORAGE_KEY_PROFILE);
+
+  function createFreshSessionId() {
+    return "rz_" + Math.random().toString(36).slice(2, 10) + "_" + Date.now();
+  }
 
   function getOrCreateSessionId() {
     let id = localStorage.getItem(STORAGE_KEY_SESSION);
 
     if (!id) {
-      id = "rz_" + Math.random().toString(36).slice(2, 10) + "_" + Date.now();
+      id = createFreshSessionId();
       localStorage.setItem(STORAGE_KEY_SESSION, id);
     }
 
@@ -748,6 +753,7 @@
   let SESSION_ID = getOrCreateSessionId();
 
   let historyLoaded = false;
+  let historyLoadPromise = null;
 
   /* ============================================================
      STATE
@@ -1228,20 +1234,54 @@
   }
 
   function loadChatHistoryIfNeeded() {
-    if (historyLoaded) return;
-    historyLoaded = true;
+    if (historyLoaded) return Promise.resolve(true);
+    if (historyLoadPromise) return historyLoadPromise;
 
-    fetch(`${apiBaseUrl}/api/v1/chat/history/${SESSION_ID}`)
+    const sessionAtStart = SESSION_ID;
+    const input = document.getElementById("rw-input");
+    if (input) {
+      input.disabled = true;
+      input.placeholder = "Đang khôi phục cuộc trò chuyện...";
+    }
+
+    historyLoadPromise = fetch(`${apiBaseUrl}/api/v1/chat/history/${sessionAtStart}`)
       .then((res) => {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return res.json();
       })
       .then((data) => {
+        if (SESSION_ID !== sessionAtStart) return true;
         if (data.chat_history && Array.isArray(data.chat_history) && data.chat_history.length > 0) {
           renderChatHistoryMessages(data.chat_history);
         }
+        historyLoaded = true;
+        return true;
       })
-      .catch(() => {});
+      .catch((error) => {
+        console.warn("[RentzyWidget:HistoryRestoreFailed] Starting a fresh session.", error);
+        if (SESSION_ID === sessionAtStart) {
+          SESSION_ID = createFreshSessionId();
+          localStorage.setItem(STORAGE_KEY_SESSION, SESSION_ID);
+          historyLoaded = true;
+          const messages = document.getElementById("rw-messages");
+          if (messages) messages.innerHTML = buildWelcomeHTML();
+        }
+        return false;
+      })
+      .finally(() => {
+        historyLoadPromise = null;
+        const currentInput = document.getElementById("rw-input");
+        if (currentInput) {
+          currentInput.disabled = false;
+          currentInput.placeholder = DEFAULT_INPUT_PLACEHOLDER;
+        }
+      });
+
+    return historyLoadPromise;
+  }
+
+  function ensureSessionReady() {
+    return loadChatHistoryIfNeeded();
   }
 
   async function fetchChatHistorySnapshot() {
@@ -1650,47 +1690,55 @@
      RESET CHAT HISTORY
      ============================================================ */
 
-  function resetChat() {
+  async function resetChat() {
     if (isSending) return;
 
-    clearSelectedImage();
-    isMoreExpanded = false;
-    quickMenuVisible = true;
-    updateQuickMenuUI();
-    updateStarterMenuUI();
+    isSending = true;
+    const resetBtn = document.getElementById("rw-btn-reset");
+    if (resetBtn) resetBtn.disabled = true;
 
-    // 0. Gửi yêu cầu xóa sạch lịch sử session hiện tại trên backend Redis
-    const oldSessionId = SESSION_ID;
-    if (oldSessionId) {
-      fetch(`${apiBaseUrl}/api/v1/chat/reset`, {
+    try {
+      await ensureSessionReady();
+      const oldSessionId = SESSION_ID;
+      const response = await fetch(`${apiBaseUrl}/api/v1/chat/reset`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           Accept: "application/json"
         },
         body: JSON.stringify({ session_id: oldSessionId })
-      }).catch(() => {});
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+
+      clearSelectedImage();
+      isMoreExpanded = false;
+      quickMenuVisible = true;
+      updateQuickMenuUI();
+      updateStarterMenuUI();
+
+      SESSION_ID = createFreshSessionId();
+      localStorage.setItem(STORAGE_KEY_SESSION, SESSION_ID);
+      historyLoaded = true;
+      historyLoadPromise = null;
+
+      const messages = document.getElementById("rw-messages");
+      if (messages) messages.innerHTML = buildWelcomeHTML();
+
+      const input = document.getElementById("rw-input");
+      if (input) {
+        input.value = "";
+        input.style.height = "36px";
+        input.focus();
+      }
+    } catch (error) {
+      console.warn("[RentzyWidget:ResetFailed]", error);
+      appendBotResponse({
+        reply_message: "Rentzy chưa thể làm mới cuộc trò chuyện lúc này. Lịch sử hiện tại vẫn được giữ nguyên, Nàng vui lòng thử lại nhé!"
+      });
+    } finally {
+      isSending = false;
+      if (resetBtn) resetBtn.disabled = false;
     }
-
-    // 1. Làm mới Session ID để bắt đầu phiên hoàn toàn mới
-    const newSessionId = "rz_" + Math.random().toString(36).slice(2, 10) + "_" + Date.now();
-    localStorage.setItem(STORAGE_KEY_SESSION, newSessionId);
-    SESSION_ID = newSessionId;
-    historyLoaded = false;
-
-    // 3. Làm mới giao diện hội thoại
-    const messages = document.getElementById("rw-messages");
-    if (messages) {
-      messages.innerHTML = buildWelcomeHTML();
-    }
-
-    const input = document.getElementById("rw-input");
-    if (input) {
-      input.value = "";
-      input.style.height = "36px";
-    }
-
-    if (input) input.focus();
   }
 
   /* ============================================================
@@ -1996,7 +2044,7 @@
      SEND MESSAGE (TEXT) TO API
      ============================================================ */
 
-  function sendMessage(text) {
+  async function sendMessage(text) {
     if (!text || isSending) return;
 
     isSending = true;
@@ -2004,44 +2052,39 @@
     const sendBtn = document.getElementById("rw-send");
     if (sendBtn) sendBtn.disabled = true;
 
-    appendUserMessage(text);
-    showTyping();
+    try {
+      await ensureSessionReady();
+      appendUserMessage(text);
+      showTyping();
 
-    fetch(`${apiBaseUrl}/api/v1/chat`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json"
-      },
-      body: JSON.stringify({
-        session_id: SESSION_ID,
-        message: text
-      })
-    })
-      .then((response) => {
-        if (!response.ok) {
-          throw new Error(`HTTP ${response.status}`);
-        }
-        return response.json();
-      })
-      .then((data) => {
-        if (data && data.session_id && data.session_id !== SESSION_ID) {
-          SESSION_ID = data.session_id;
-          localStorage.setItem(STORAGE_KEY_SESSION, SESSION_ID);
-        }
-        appendBotResponse(data);
-      })
-      .catch(() => {
-        appendBotResponse({
-          reply_message:
-            "Dạ hiện tại kết nối máy chủ đang bận. Nàng vui lòng thử lại sau hoặc nhắn trực tiếp Zalo nhé!",
-          suggest_sales: true
-        });
-      })
-      .finally(() => {
-        isSending = false;
-        if (sendBtn) sendBtn.disabled = false;
+      const response = await fetch(`${apiBaseUrl}/api/v1/chat`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json"
+        },
+        body: JSON.stringify({
+          session_id: SESSION_ID,
+          message: text
+        })
       });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const data = await response.json();
+      if (data && data.session_id && data.session_id !== SESSION_ID) {
+        SESSION_ID = data.session_id;
+        localStorage.setItem(STORAGE_KEY_SESSION, SESSION_ID);
+      }
+      appendBotResponse(data);
+    } catch (_) {
+      appendBotResponse({
+        reply_message:
+          "Dạ hiện tại kết nối máy chủ đang bận. Nàng vui lòng thử lại sau hoặc nhắn trực tiếp Zalo nhé!",
+        suggest_sales: true
+      });
+    } finally {
+      isSending = false;
+      if (sendBtn) sendBtn.disabled = false;
+    }
   }
 
   /* ============================================================
@@ -2055,6 +2098,8 @@
 
     const sendBtn = document.getElementById("rw-send");
     if (sendBtn) sendBtn.disabled = true;
+
+    await ensureSessionReady();
 
     // Trong phiên hiện tại: Hiển thị ngay ảnh thumbnail xem trước cho người dùng
     const previewSrc = dataUrl || (file ? URL.createObjectURL(file) : null);
@@ -2134,6 +2179,7 @@
 
   function initialize() {
     createWidgetDOM();
+    loadChatHistoryIfNeeded();
   }
 
   if (document.readyState === "loading") {

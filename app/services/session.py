@@ -411,14 +411,27 @@ class SessionService:
         return new_session
 
     def clear_session(self, session_id: str) -> None:
-        """Xóa sạch hoàn toàn session trong Redis và Memory store (Reset cuộc trò chuyện)."""
+        """Delete the session and its owned phone index as one reset operation."""
         key = self._get_redis_key(session_id)
+        session = self.get_session(session_id)
+        phone = str((session.user_profile or {}).get("phone") or "")
         if self._redis_client:
             try:
-                self._redis_client.delete(key)
-                logger.info("[Session:Clear] Đã xóa hoàn toàn session %s khỏi Redis", session_id)
+                pipeline = self._redis_client.pipeline(transaction=True)
+                pipeline.delete(key)
+                if phone:
+                    phone_key = self._get_phone_index_key(phone)
+                    if self._redis_client.get(phone_key) == session_id:
+                        pipeline.delete(phone_key)
+                pipeline.execute()
+                logger.info(
+                    "[Session:Clear] Session=%s PhoneIndexRemoved=%s",
+                    session_id,
+                    bool(phone),
+                )
             except Exception as e:
-                logger.warning(f"Lỗi khi xóa session {session_id} trong Redis: {e}")
+                logger.error("[Session:ClearFailed] Session=%s Error=%s", session_id, e)
+                raise RuntimeError("Không thể xóa session khỏi Redis.") from e
         self._memory_store.pop(key, None)
 
 session_service = SessionService()
