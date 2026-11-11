@@ -286,11 +286,7 @@ def chat_with_askme(req: ChatRequest):
 
         if not session.has_contact_info and is_identity_gated_action:
             logger.info("[LazyGate:Intercept] Yêu cầu thông tin trực tiếp trong hội thoại.")
-            gate_reply = (
-                "Dạ để Rentzy tiếp tục hỗ trợ yêu cầu này, Nàng vui lòng gửi "
-                "**họ tên và số điện thoại** ngay trong khung chat nhé ạ. "
-                "Ví dụ: `Minh Thư - 0912345678`. Email là tùy chọn. 🌸"
-            )
+            gate_reply = build_contact_prompt(contact_result)
             session_service.add_message(active_session_id, role="user", content=req.message)
             user_message_saved = True
             session_service.set_contact_capture(

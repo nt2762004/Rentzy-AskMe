@@ -10,6 +10,22 @@ import unicodedata
 from typing import Any, Dict, Optional
 
 
+def normalize_vietnam_phone(phone: Optional[str]) -> Optional[str]:
+    """Normalize a supported Vietnamese phone number to the local 10-digit form."""
+    if phone is None:
+        return None
+
+    raw = str(phone).strip()
+    if not raw:
+        return None
+
+    digits = re.sub(r"\D", "", raw)
+    if digits.startswith("84") and len(digits) == 11:
+        digits = "0" + digits[2:]
+
+    return digits if re.fullmatch(r"0\d{9}", digits) else None
+
+
 def mask_phone(phone: Optional[str]) -> str:
     """
     Ẩn các chữ số ở giữa của số điện thoại.
@@ -75,12 +91,12 @@ def mask_pii_in_text(text: str) -> str:
     if not text:
         return ""
 
-    # 1. Quét và mask số điện thoại VN (dạng 03x, 05x, 07x, 08x, 09x có 10 số, có thể có dấu chấm hoặc khoảng trắng)
+    # 1. Quét và mask số điện thoại VN có 10 số hoặc dạng quốc tế +84.
     def _replace_phone(match: re.Match) -> str:
         matched_str = match.group(0)
         return mask_phone(matched_str)
 
-    phone_pattern = r"(?:\+84|0)(?:[3|5|7|8|9])(?:[\s.-]?\d){8}\b"
+    phone_pattern = r"(?<!\d)(?:\+84|0)(?:[\s.()_-]*\d){9}(?!\d)"
     censored_text = re.sub(phone_pattern, _replace_phone, text)
 
     # 2. Quét và mask email

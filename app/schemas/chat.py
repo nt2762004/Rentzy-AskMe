@@ -3,6 +3,8 @@ from pydantic import BaseModel, Field, field_validator
 from typing import Literal, Optional, List, Dict, Any
 from datetime import datetime
 
+from app.core.pii import normalize_vietnam_phone
+
 class ChatMessage(BaseModel):
     role: str = Field(..., description="Vai trò: 'user', 'assistant', 'system'")
     content: str = Field(..., description="Nội dung tin nhắn")
@@ -89,12 +91,12 @@ class ChatInitRequest(BaseModel):
     def validate_phone(cls, v: Optional[str]) -> Optional[str]:
         if v is None:
             return None
-        cleaned = re.sub(r"[\s.\-_()]", "", v)
-        if not cleaned:
+        if not v.strip():
             return None
-        if not re.match(r"^0[0-9]{9}$", cleaned):
+        normalized = normalize_vietnam_phone(v)
+        if not normalized:
             raise ValueError("Số điện thoại không hợp lệ (cần đúng 10 số và bắt đầu bằng số 0).")
-        return cleaned
+        return normalized
 
     @field_validator("email")
     @classmethod

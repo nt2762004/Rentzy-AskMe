@@ -196,10 +196,7 @@ class MetaService:
                     pending=True,
                     pending_request=message_text,
                 )
-                reply = (
-                    "Dạ để Rentzy tiếp tục hỗ trợ yêu cầu này, Nàng vui lòng gửi "
-                    "họ tên và số điện thoại ngay trong cuộc trò chuyện nhé ạ."
-                )
+                reply = build_contact_prompt(contact_result)
                 session_service.add_message(session_id, role="assistant", content=reply, intent="require_contact")
                 asyncio.run(self.send_text_message(sender_id, reply))
                 return

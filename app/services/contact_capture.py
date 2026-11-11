@@ -6,6 +6,8 @@ from dataclasses import dataclass
 import re
 from typing import Any, Dict, Optional, Tuple
 
+from app.core.pii import normalize_vietnam_phone
+
 
 PHONE_CANDIDATE_RE = re.compile(
     r"(?<!\d)(?:\+?84|0)(?:[\s.()_-]*\d){9,10}(?!\d)"
@@ -40,12 +42,8 @@ IDENTITY_ACTION_RE = re.compile(
 
 
 def normalize_phone(value: Optional[str]) -> Optional[str]:
-    digits = re.sub(r"\D", "", str(value or ""))
-    if digits.startswith("84") and len(digits) == 11:
-        digits = "0" + digits[2:]
-    if not re.fullmatch(r"0[35789]\d{8}", digits):
-        return None
-    return digits
+    """Backward-compatible contact helper using the shared phone contract."""
+    return normalize_vietnam_phone(value)
 
 
 def requires_identity(message: str) -> bool:
@@ -161,16 +159,27 @@ def capture_contact(
 def build_contact_prompt(result: ContactCaptureResult) -> str:
     if result.invalid_phone and "phone" in result.missing_fields:
         return (
-            "Số điện thoại Nàng vừa gửi chưa đúng định dạng. "
-            "Nàng vui lòng gửi số di động Việt Nam gồm 10 số nhé ạ."
+            "Số điện thoại Nàng vừa gửi chưa đúng định dạng.\n\n"
+            "• Vui lòng nhập đủ 10 số\n"
+            "• Bắt đầu bằng số 0\n\n"
+            "Nàng gửi lại số điện thoại giúp Rentzy nhé ạ."
         )
     if result.missing_fields == ("name", "phone"):
         return (
-            "Nàng vui lòng gửi **họ tên và số điện thoại** ngay trong khung chat "
-            "để Rentzy tiếp tục hỗ trợ nhé ạ. Email có thể bổ sung nếu Nàng muốn."
+            "Để Rentzy tiếp tục hỗ trợ, Nàng gửi giúp:\n\n"
+            "• Họ và tên\n"
+            "• Số điện thoại (đủ 10 số, bắt đầu bằng 0)\n"
+            "• Email (không bắt buộc)\n\n"
+            "Nàng có thể gửi họ tên và số điện thoại trong cùng một tin nhắn nhé ạ."
         )
     if "name" in result.missing_fields:
-        return "Rentzy đã nhận được số điện thoại. Nàng cho Rentzy xin **họ tên** nữa nhé ạ."
+        return (
+            "Rentzy đã nhận được số điện thoại.\n\n"
+            "Nàng gửi thêm họ và tên để Rentzy tiếp tục hỗ trợ nhé ạ."
+        )
     if "phone" in result.missing_fields:
-        return "Rentzy đã nhận được tên. Nàng gửi thêm **số điện thoại liên hệ** giúp Rentzy nhé ạ."
+        return (
+            "Rentzy đã nhận được họ tên.\n\n"
+            "Nàng gửi thêm số điện thoại gồm 10 số, bắt đầu bằng số 0 nhé ạ."
+        )
     return ""
