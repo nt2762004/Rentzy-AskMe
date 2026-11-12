@@ -81,7 +81,15 @@ class ProductVisionAnalyzer:
             fingerprint_match = None
 
         if fingerprint_match:
-            fingerprint_exact = bool(fingerprint_match.exact_bytes)
+            fingerprint_exact_bytes = bool(fingerprint_match.exact_bytes)
+            fingerprint_strong_match = bool(
+                not fingerprint_exact_bytes
+                and fingerprint_match.distance
+                <= int(settings.CATALOG_FINGERPRINT_EXACT_DISTANCE)
+                and fingerprint_match.matched_regions
+                >= int(settings.CATALOG_FINGERPRINT_EXACT_MIN_REGIONS)
+            )
+            fingerprint_exact = fingerprint_exact_bytes or fingerprint_strong_match
             primary = self._catalog_product(
                 fingerprint_match.product,
                 confidence=1.0,
@@ -114,7 +122,9 @@ class ProductVisionAnalyzer:
                 confidence=1.0,
                 decision_reason=(
                     "catalog_fingerprint_exact"
-                    if fingerprint_exact
+                    if fingerprint_exact_bytes
+                    else "catalog_fingerprint_strong_regional"
+                    if fingerprint_strong_match
                     else "catalog_fingerprint_regional"
                 ),
                 elapsed_ms=(time.perf_counter() - started) * 1000.0,
@@ -136,9 +146,20 @@ class ProductVisionAnalyzer:
             if top_score >= float(settings.CATALOG_RETRIEVAL_MIN_SCORE):
                 selected = dict(candidates[0].product)
                 confidence = top_score
-                exact = False
-                reason = "Ứng viên có điểm embedding cao nhất trong toàn bộ catalog Rentzy."
-                decision_reason = "catalog_embedding_top1"
+                exact = bool(
+                    top_score >= float(settings.CATALOG_RETRIEVAL_EXACT_SCORE)
+                    and margin >= float(settings.CATALOG_RETRIEVAL_EXACT_MARGIN)
+                )
+                reason = (
+                    "Embedding catalog có điểm rất cao và tách biệt rõ với ứng viên kế tiếp."
+                    if exact
+                    else "Ứng viên có điểm embedding cao nhất trong toàn bộ catalog Rentzy."
+                )
+                decision_reason = (
+                    "catalog_embedding_clear_exact"
+                    if exact
+                    else "catalog_embedding_top1"
+                )
                 ambiguous = len(candidates) > 1 and margin <= float(
                     settings.CATALOG_RETRIEVAL_AMBIGUOUS_MARGIN
                 )
@@ -174,27 +195,35 @@ class ProductVisionAnalyzer:
                         selected.get("product_id"),
                     )
 
-                product = self._catalog_product(
-                    selected,
-                    confidence=confidence,
-                    exact=exact,
-                    match_type="exact" if exact else "catalog_visual_match",
-                    reason=reason,
-                )
+                if exact or confidence >= float(settings.CATALOG_RETRIEVAL_MIN_SCORE):
+                    product = self._catalog_product(
+                        selected,
+                        confidence=confidence,
+                        exact=exact,
+                        match_type="exact" if exact else "catalog_visual_match",
+                        reason=reason,
+                    )
+                    logger.info(
+                        "  ├── [CatalogRetrieval:Accepted] Product=%s Brand=%s Score=%.4f Margin=%.4f Exact=%s Reason=%s",
+                        product.get("product_id"),
+                        product.get("brand"),
+                        confidence,
+                        margin,
+                        exact,
+                        decision_reason,
+                    )
+                    return self._build_catalog_result(
+                        product=product,
+                        products=[product],
+                        confidence=confidence,
+                        decision_reason=decision_reason,
+                        elapsed_ms=(time.perf_counter() - started) * 1000.0,
+                    )
+
                 logger.info(
-                    "  ├── [CatalogRetrieval:Accepted] Product=%s Brand=%s Score=%.4f Margin=%.4f Exact=%s",
-                    product.get("product_id"),
-                    product.get("brand"),
+                    "  ├── [CatalogRetrieval:RerankBelowThreshold] Score=%.4f Threshold=%.4f",
                     confidence,
-                    margin,
-                    exact,
-                )
-                return self._build_catalog_result(
-                    product=product,
-                    products=[product],
-                    confidence=confidence,
-                    decision_reason=decision_reason,
-                    elapsed_ms=(time.perf_counter() - started) * 1000.0,
+                    float(settings.CATALOG_RETRIEVAL_MIN_SCORE),
                 )
 
             logger.info(
