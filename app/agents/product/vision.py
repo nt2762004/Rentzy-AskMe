@@ -378,12 +378,6 @@ class ProductVisionAnalyzer:
         )
         model_name = analysis.get("model_name") or "Trang phục dạ hội / dự tiệc"
         brand_line = f"• **Thương hiệu:** {brand}"
-        if analysis.get("brand_is_unverified") and "chưa" not in brand.lower():
-            brand_line += " (Gợi ý từ Google Lens, chưa xác minh)"
-        elif analysis.get("catalog_candidate"):
-            brand_line += " (Ứng viên gần nhất từ catalog Rentzy)"
-        elif analysis.get("is_in_rentzy"):
-            brand_line += " (Đối tác chính hãng Rentzy)"
 
         if analysis.get("model_is_unverified"):
             model_line = f"• **Tên mẫu gợi ý từ Google Lens:** {model_name} (chưa xác minh với catalog Rentzy)"
