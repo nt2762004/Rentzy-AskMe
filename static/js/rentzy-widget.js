@@ -792,8 +792,8 @@
     },
     {
       emoji: "📞",
-      title: "Hotline CSKH",
-      query: "Tôi cần liên hệ chuyên viên tư vấn hoặc hotline Rentzy"
+      title: "Liên hệ tư vấn",
+      query: "Tôi cần liên hệ tư vấn"
     }
   ];
 
