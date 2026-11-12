@@ -5,6 +5,7 @@ from datetime import datetime
 
 from app.core.pii import normalize_vietnam_phone
 from app.core.actions import PendingAction
+from app.schemas.product import VisualResultType
 
 class ChatMessage(BaseModel):
     role: str = Field(..., description="Vai trò: 'user', 'assistant', 'system'")
@@ -54,11 +55,19 @@ class ChatResponse(BaseModel):
     intent_title: str = Field(..., description="Tên tiếng Việt hiển thị của Intent")
     confidence: float = Field(..., description="Độ tin cậy nhận diện Intent (0.00 -> 1.00)")
     reply_message: str = Field(..., description="Câu trả lời phản hồi cho khách hàng")
+    visual_result_type: Optional[VisualResultType] = Field(
+        default=None,
+        description="Trạng thái kết quả tìm kiếm ảnh do backend xác định",
+    )
     need_clarification: bool = Field(default=False, description="True nếu chatbot cần hỏi lại để làm rõ ý định")
     suggest_sales: bool = Field(default=False, description="True nếu đề xuất chuyển sang nhân viên Sales")
     suggested_options: Optional[List[str]] = Field(default=None, description="Danh sách gợi ý chọn lựa khi cần làm rõ nhu cầu")
     sources: Optional[List[Dict[str, Any]]] = Field(default=None, description="Trích dẫn các bài viết nguồn từ Story 1 nếu có")
     products: Optional[List[Dict[str, Any]]] = Field(default=None, description="Danh sách sản phẩm gợi ý nếu có")
+    recommendation_products: Optional[List[Dict[str, Any]]] = Field(
+        default=None,
+        description="Danh sách sản phẩm tham khảo, không phải kết quả nhận diện",
+    )
     actions: List[ChatAction] = Field(default_factory=list, description="Các thao tác UI có cấu trúc")
     handled_by: Optional[str] = Field(default=None, description="Tên Agent hoặc Sub-agent chịu trách nhiệm xử lý yêu cầu")
     require_contact_info: bool = Field(default=False, description="True nếu hành động yêu cầu khách phải cung cấp Tên/SĐT (Lazy Gate)")

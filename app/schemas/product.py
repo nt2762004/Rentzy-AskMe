@@ -1,5 +1,12 @@
-from pydantic import BaseModel, Field
-from typing import Optional, List, Dict, Any
+from pydantic import BaseModel, Field, model_validator
+from typing import Literal, Optional, List
+
+
+VisualResultType = Literal[
+    "exact_match",
+    "similar_match",
+    "no_confident_match",
+]
 
 
 class ProductCard(BaseModel):
@@ -17,7 +24,21 @@ class ProductCard(BaseModel):
     similarity_score: float = Field(..., description="Độ tương đồng thị giác Cosine (0.00 -> 1.00)")
     rerank_reason: Optional[str] = Field(default=None, description="Lý do đánh giá tương đồng của Stylist AI")
     brand_name: Optional[str] = Field(default=None, description="Tên thương hiệu đã được Rentzy xác minh")
-    match_type: Optional[str] = Field(default=None, description="exact, same_brand_similar hoặc cross_brand_similar")
+    match_type: Optional[Literal[
+        "exact",
+        "same_design_variant",
+        "catalog_visual_match",
+    ]] = Field(
+        default=None,
+        description="Mức khớp do backend xác định: exact, same_design_variant hoặc catalog_visual_match",
+    )
+
+
+class RecommendationProductCard(ProductCard):
+    recommendation_reason: str = Field(
+        default="Thiết kế tham khảo từ catalog Rentzy",
+        description="Lý do backend đưa sản phẩm vào nhóm tham khảo",
+    )
 
 
 class VisualSearchResponse(BaseModel):
@@ -25,8 +46,24 @@ class VisualSearchResponse(BaseModel):
     intent: str = Field(default="product_search", description="Mã Intent")
     intent_title: str = Field(default="Tìm kiếm Trang phục bằng Hình ảnh", description="Tên Intent")
     reply_message: str = Field(..., description="Lời thoại tư vấn của AI")
+    visual_result_type: Optional[VisualResultType] = Field(
+        default=None,
+        description="Trạng thái kết quả catalog; null khi dịch vụ thị giác không khả dụng",
+    )
     total_found: int = Field(default=0, description="Tổng số sản phẩm tìm thấy")
     products: List[ProductCard] = Field(default_factory=list, description="Danh sách thẻ sản phẩm gợi ý")
+    recommendation_products: List[RecommendationProductCard] = Field(
+        default_factory=list,
+        description="Sản phẩm tham khảo, tách biệt với kết quả nhận diện",
+    )
     suggested_options: Optional[List[str]] = Field(default=None, description="Gợi ý thao tác nhanh tiếp theo")
     image_url: Optional[str] = Field(default=None, description="Đường dẫn ảnh người dùng đã gửi và lưu trữ")
     handled_by: str = Field(default="catalog_visual_agent", description="Agent xử lý")
+
+    @model_validator(mode="after")
+    def validate_result_groups(self):
+        if self.visual_result_type == "no_confident_match" and self.products:
+            raise ValueError(
+                "no_confident_match cannot contain identified product cards"
+            )
+        return self

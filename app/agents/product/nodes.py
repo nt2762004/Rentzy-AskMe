@@ -7,7 +7,7 @@ import re
 import warnings
 warnings.filterwarnings("ignore")
 
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 from google import genai
 from google.genai import types
 
@@ -34,6 +34,34 @@ from app.agents.product.constraints import parse_user_constraints
 from app.agents.product.vision import product_vision_analyzer
 
 logger = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# Helper: Xây truy vấn gợi ý từ thuộc tính ảnh, không suy đoán danh tính mẫu
+# ---------------------------------------------------------------------------
+def _build_visual_recommendation_query(analysis: Dict[str, Any]) -> str:
+    placeholders = {
+        "",
+        "trang phục",
+        "trang phục dạ hội / dự tiệc",
+        "thiết kế may đo / brand chưa công bố",
+    }
+    values = [
+        analysis.get("category"),
+        analysis.get("main_color"),
+        analysis.get("material"),
+        analysis.get("silhouette"),
+        analysis.get("model_name"),
+    ]
+    terms: List[str] = []
+    normalized_terms = set()
+    for value in values:
+        clean = str(value or "").strip()
+        normalized = clean.lower()
+        if clean and normalized not in placeholders and normalized not in normalized_terms:
+            terms.append(clean)
+            normalized_terms.add(normalized)
+    return " ".join(terms) if terms else "đầm váy thời trang"
 
 
 # ---------------------------------------------------------------------------
@@ -434,18 +462,26 @@ def generate_product_response_node(state: ProductAgentState) -> Dict[str, Any]:
         )
 
         products: List[Dict[str, Any]] = []
+        recommendation_products: List[Dict[str, Any]] = []
+        visual_result_type: Optional[str] = None
         try:
             vision_result = product_vision_analyzer.analyze_image(
                 image_bytes=clean_bytes,
                 user_message=user_msg,
             )
             reply = vision_result.get("reply_message") or PRODUCT_FALLBACK_REPLY
+            visual_result_type = vision_result.get("visual_result_type")
             analysis = vision_result.get("analysis", {})
             rentzy_product = vision_result.get("rentzy_product") or analysis.get("rentzy_product")
             rentzy_products = (
                 vision_result.get("rentzy_products")
                 or analysis.get("rentzy_products")
                 or ([rentzy_product] if rentzy_product else [])
+            )
+            raw_recommendations = (
+                vision_result.get("recommendation_products")
+                or analysis.get("recommendation_products")
+                or []
             )
             seen_product_ids = set()
             for rentzy_product in rentzy_products[:4]:
@@ -475,9 +511,79 @@ def generate_product_response_node(state: ProductAgentState) -> Dict[str, Any]:
                     "rerank_reason": rentzy_product.get("rerank_reason"),
                     "match_type": (
                         rentzy_product.get("match_type")
-                        or ("exact" if rentzy_product.get("is_exact_design_match") else "same_brand_similar")
+                        or ("exact" if rentzy_product.get("is_exact_design_match") else "catalog_visual_match")
                     ),
                 })
+            if visual_result_type is None and products:
+                visual_result_type = (
+                    "exact_match"
+                    if products[0].get("match_type") == "exact"
+                    else "similar_match"
+                )
+            if visual_result_type == "no_confident_match":
+                products = []
+                recommendation_source = "visual_candidates"
+                if not raw_recommendations:
+                    recommendation_source = "live_catalog"
+                    constraints = parse_user_constraints(user_msg)
+                    fallback_query = _build_visual_recommendation_query(analysis)
+                    try:
+                        raw_recommendations = find_rentzy_products(
+                            fallback_query,
+                            min_price=constraints.get("min_price"),
+                            max_price=constraints.get("max_price"),
+                            size=constraints.get("size"),
+                            color=constraints.get("color"),
+                            category=constraints.get("category"),
+                            limit=4,
+                        )
+                    except Exception as recommendation_exc:
+                        logger.warning(
+                            "  ├── [CatalogRetrieval:RecommendationsUnavailable] %s",
+                            recommendation_exc,
+                        )
+                        raw_recommendations = []
+
+                seen_recommendation_ids = set()
+                for recommendation in raw_recommendations[:4]:
+                    product_id = str(recommendation.get("product_id") or "")
+                    if not product_id or product_id in seen_recommendation_ids:
+                        continue
+                    seen_recommendation_ids.add(product_id)
+                    raw_score = float(
+                        recommendation.get("similarity_score")
+                        or recommendation.get("confidence_score")
+                        or 0.0
+                    )
+                    normalized_score = raw_score / 100.0 if raw_score > 1.0 else raw_score
+                    recommendation_products.append({
+                        "product_id": product_id,
+                        "name": recommendation.get("name") or "Thiết kế tại Rentzy",
+                        "brand_name": recommendation.get("brand") or recommendation.get("brand_name"),
+                        "category": recommendation.get("category") or "Trang phục",
+                        "color": recommendation.get("color") or analysis.get("main_color"),
+                        "rental_price": int(recommendation.get("rental_price") or 0),
+                        "brand_price": recommendation.get("original_price") or recommendation.get("sale_price"),
+                        "available_sizes": recommendation.get("available_sizes") or [],
+                        "primary_image_url": recommendation.get("primary_image_url"),
+                        "product_detail_url": recommendation.get("detail_url") or recommendation.get("product_detail_url"),
+                        "status": "active",
+                        "description": recommendation.get("description") or "",
+                        "similarity_score": max(0.0, min(1.0, normalized_score)),
+                        "rerank_reason": None,
+                        "match_type": None,
+                        "recommendation_reason": recommendation.get("recommendation_reason") or "Thiết kế tham khảo từ catalog Rentzy",
+                    })
+                if recommendation_products and "Gợi ý tham khảo" not in reply:
+                    reply += (
+                        "\n• **Gợi ý tham khảo:** Nàng có thể xem thêm một số thiết kế "
+                        "trong catalog Rentzy bên dưới."
+                    )
+                logger.info(
+                    "  ├── [CatalogRetrieval:Recommendations] Source=%s Count=%d",
+                    recommendation_source,
+                    len(recommendation_products),
+                )
             focused_prod = dict(products[0]) if products else {
                 "name": analysis.get("model_name") or "Trang phục dạ hội",
                 "brand": analysis.get("brand_or_designer") or "Thiết kế may đo",
@@ -502,6 +608,8 @@ def generate_product_response_node(state: ProductAgentState) -> Dict[str, Any]:
             "handled_by": "product_agent",
             "focused_product": focused_prod,
             "actions": [],
+            "visual_result_type": visual_result_type,
+            "recommendation_products": recommendation_products,
         }
 
     need_clarification = state.get("need_clarification", False)

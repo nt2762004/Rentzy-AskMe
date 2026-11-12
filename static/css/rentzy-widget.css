@@ -1873,6 +1873,48 @@
    PRODUCT CARDS CAROUSEL
    ============================================================ */
 
+.rw-visual-result {
+  margin-bottom: 10px;
+  padding: 8px 10px;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  border-radius: 9px;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.35;
+}
+
+.rw-visual-result-exact_match {
+  color: #237a4b;
+  background: #edf9f2;
+  border-color: #bfe6cf;
+}
+
+.rw-visual-result-similar_match {
+  color: #8a5a16;
+  background: #fff8e8;
+  border-color: #f1dca9;
+}
+
+.rw-visual-result-no_confident_match {
+  color: #75515b;
+  background: #fff3f5;
+  border-color: #efccd4;
+}
+
+.rw-recommendation-cards {
+  border-top: 1px dashed rgba(138, 90, 22, 0.25);
+  padding-top: 12px;
+}
+
+.rw-recommendation-card {
+  border-color: #ead9b6;
+}
+
+.rw-recommendation-badge {
+  color: #7a521c;
+  background: #fff5d9;
+}
+
 .rw-product-cards-carousel {
   display: flex;
   gap: 10px;

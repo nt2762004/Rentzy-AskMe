@@ -48,6 +48,22 @@ class ProductVisionAnalyzer:
             normalized["rerank_reason"] = reason
         return normalized
 
+    @staticmethod
+    def _catalog_recommendation(
+        product: Dict[str, Any],
+        *,
+        score: float,
+    ) -> Dict[str, Any]:
+        """Normalize a catalog candidate without presenting it as an identified match."""
+        normalized = dict(product)
+        normalized["brand"] = normalized.get("brand") or normalized.get("brand_name")
+        normalized["brand_name"] = normalized.get("brand_name") or normalized.get("brand")
+        normalized["similarity_score"] = max(0.0, min(1.0, float(score)))
+        normalized["recommendation_reason"] = "Thiết kế tham khảo gần nhất từ catalog Rentzy"
+        normalized["match_type"] = None
+        normalized["is_exact_design_match"] = False
+        return normalized
+
     def analyze_image(
         self,
         image_bytes: bytes,
@@ -111,7 +127,7 @@ class ProductVisionAnalyzer:
             )
         except Exception as exc:
             logger.warning("  ├── [CatalogRetrieval:SearchUnavailable] %s", exc)
-            candidates = []
+            return self._build_fallback_response(str(exc))
 
         if candidates:
             top_score = float(candidates[0].score)
@@ -187,6 +203,21 @@ class ProductVisionAnalyzer:
                 float(settings.CATALOG_RETRIEVAL_MIN_SCORE),
             )
 
+        recommendation_products: List[Dict[str, Any]] = []
+        seen_recommendation_ids = set()
+        for candidate in candidates[:4]:
+            candidate_product = dict(candidate.product)
+            product_id = str(candidate_product.get("product_id") or "")
+            if not product_id or product_id in seen_recommendation_ids:
+                continue
+            seen_recommendation_ids.add(product_id)
+            recommendation_products.append(
+                self._catalog_recommendation(
+                    candidate_product,
+                    score=float(candidate.score),
+                )
+            )
+
         lens_data: Dict[str, Any] = {}
         if settings.GOOGLE_LENS_FALLBACK_ONLY:
             try:
@@ -205,6 +236,7 @@ class ProductVisionAnalyzer:
             lens_model = None
         analysis = {
             "is_fashion_image": True,
+            "visual_result_type": "no_confident_match",
             "brand_or_designer": lens_brand or "Thiết kế may đo / Brand chưa công bố",
             "model_name": lens_model or "Trang phục dạ hội / dự tiệc",
             "is_in_rentzy": False,
@@ -212,13 +244,20 @@ class ProductVisionAnalyzer:
             "model_is_unverified": bool(lens_model),
             "brand_verified": False,
             "brand_evidence_source": "google_lens_external_fallback" if lens_brand else "unverified",
+            "recommendation_products": recommendation_products,
         }
+        logger.info(
+            "  └── [CatalogRetrieval:ResultType] Type=no_confident_match Products=0 Recommendations=%d",
+            len(recommendation_products),
+        )
         return {
             "is_fashion_image": True,
+            "visual_result_type": "no_confident_match",
             "analysis": analysis,
             "articles": lens_data.get("articles") or [],
             "rentzy_product": None,
             "rentzy_products": [],
+            "recommendation_products": recommendation_products,
             "brand_confidence": float(lens_data.get("brand_confidence") or 0.0),
             "brand_decision_reason": "external_fallback_no_catalog_match",
             "reply_message": self.format_analysis_reply(analysis),
@@ -234,8 +273,14 @@ class ProductVisionAnalyzer:
         decision_reason: str,
         elapsed_ms: float,
     ) -> Dict[str, Any]:
+        visual_result_type = (
+            "exact_match"
+            if product.get("is_exact_design_match")
+            else "similar_match"
+        )
         analysis = {
             "is_fashion_image": True,
+            "visual_result_type": visual_result_type,
             "brand_or_designer": product.get("brand") or product.get("brand_name"),
             "model_name": product.get("name") or "Sản phẩm Rentzy",
             "category": product.get("category") or "Trang phục",
@@ -265,8 +310,14 @@ class ProductVisionAnalyzer:
             confidence,
             elapsed_ms,
         )
+        logger.info(
+            "  └── [CatalogRetrieval:ResultType] Type=%s Products=%d",
+            visual_result_type,
+            len(products),
+        )
         return {
             "is_fashion_image": True,
+            "visual_result_type": visual_result_type,
             "analysis": analysis,
             "articles": articles,
             "rentzy_product": product,
@@ -310,43 +361,74 @@ class ProductVisionAnalyzer:
         else:
             model_line = f"• **Mẫu thiết kế / BST:** {model_name}"
 
+        visual_result_type = analysis.get("visual_result_type") or (
+            "exact_match"
+            if (analysis.get("rentzy_product") or {}).get("is_exact_design_match")
+            else "similar_match"
+            if analysis.get("rentzy_product")
+            else "no_confident_match"
+        )
+        result_heading = {
+            "exact_match": "Đã tìm thấy đúng sản phẩm Rentzy",
+            "similar_match": "Sản phẩm tương tự tại Rentzy",
+            "no_confident_match": "Chưa tìm thấy kết quả đủ tin cậy",
+        }[visual_result_type]
+
         lines = [
-            "Dạ Rentzy đã nhận diện trang phục trong ảnh của Nàng:\n",
+            f"**{result_heading}**\n",
             brand_line,
             model_line,
         ]
         product = analysis.get("rentzy_product")
         products = analysis.get("rentzy_products") or ([product] if product else [])
-        if product and product.get("rental_price"):
-            if product.get("is_exact_design_match"):
+        recommendation_products = analysis.get("recommendation_products") or []
+        if product:
+            rental_price = product.get("rental_price")
+            price_suffix = (
+                f" (Giá thuê niêm yết từ {int(rental_price):,}đ)"
+                if rental_price
+                else ""
+            )
+            if visual_result_type == "exact_match":
                 if len(products) > 1:
                     prices = [int(item["rental_price"]) for item in products if item.get("rental_price")]
+                    outfit_price = (
+                        f" (Giá thuê niêm yết từng món từ {min(prices):,}đ)"
+                        if prices
+                        else ""
+                    )
                     lines.append(
-                        f"• **Tủ đồ Rentzy:** Có sẵn {len(products)} sản phẩm thuộc đúng outfit trong ảnh "
-                        f"(Giá thuê từng món từ {min(prices):,}đ)"
+                        f"• **Tủ đồ Rentzy:** Tìm thấy {len(products)} sản phẩm thuộc đúng outfit trong ảnh"
+                        f"{outfit_price}"
                     )
                 else:
                     lines.append(
-                        f"• **Tủ đồ Rentzy:** Có sẵn đúng mẫu này (Giá thuê từ {int(product['rental_price']):,}đ)"
+                        f"• **Tủ đồ Rentzy:** Đúng mẫu trong catalog{price_suffix}"
                     )
             elif product.get("match_type") == "same_design_variant":
                 lines.append(
-                    f"• **Tủ đồ Rentzy:** Có mẫu cùng thiết kế / phiên bản trong catalog "
-                    f"(Giá thuê từ {int(product['rental_price']):,}đ)"
+                    f"• **Tủ đồ Rentzy:** Mẫu cùng thiết kế / phiên bản trong catalog{price_suffix}"
                 )
             else:
                 lines.append(
-                    f"• **Tủ đồ Rentzy:** Mẫu khớp nhất trong catalog (Giá thuê từ {int(product['rental_price']):,}đ)"
+                    f"• **Tủ đồ Rentzy:** Sản phẩm tương tự phù hợp nhất trong catalog{price_suffix}"
                 )
         else:
             lines.append("• **Tủ đồ Rentzy:** Chưa tìm thấy mẫu đủ tin cậy trong catalog Rentzy ạ.")
+            if recommendation_products:
+                lines.append(
+                    "• **Gợi ý tham khảo:** Nàng có thể xem thêm một số thiết kế gần nhất trong catalog bên dưới."
+                )
         return "\n".join(lines)
 
     @staticmethod
     def _build_fallback_response(error_msg: str) -> Dict[str, Any]:
+        logger.warning("  └── [CatalogRetrieval:ResultUnavailable] Reason=%s", error_msg)
         return {
             "is_fashion_image": True,
+            "visual_result_type": None,
             "analysis": {},
+            "recommendation_products": [],
             "reply_message": (
                 "Dạ Rentzy đã nhận được hình ảnh nhưng hệ thống phân tích thị giác đang bận. "
                 "Nàng vui lòng thử lại sau giây lát nhé!"

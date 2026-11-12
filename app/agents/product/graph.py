@@ -65,6 +65,8 @@ def run(state: Dict[str, Any]) -> Dict[str, Any]:
         "referenced_products": state.get("referenced_products") or [],
         "ambiguous_products": state.get("ambiguous_products") or [],
         "actions": [],
+        "visual_result_type": state.get("visual_result_type"),
+        "recommendation_products": state.get("recommendation_products") or [],
     }
 
     result = product_graph.invoke(sub_state)
@@ -82,4 +84,6 @@ def run(state: Dict[str, Any]) -> Dict[str, Any]:
         "handled_by": "product_agent",
         "focused_product": result.get("focused_product"),
         "actions": result.get("actions") or [],
+        "visual_result_type": result.get("visual_result_type"),
+        "recommendation_products": result.get("recommendation_products") or [],
     }

@@ -64,6 +64,8 @@ class AgentState(TypedDict):
     action_name: Optional[str]
     action_arguments: Optional[Dict[str, Any]]
     require_contact_info: Optional[bool]
+    visual_result_type: Optional[str]
+    recommendation_products: Optional[List[Dict[str, Any]]]
 
 
 # ---------------------------------------------------------------------------
@@ -269,11 +271,16 @@ def product_agent_node(state: AgentState) -> Dict[str, Any]:
     logger.info("[Supervisor:Delegate] Chuyen giao sang [ProductAgent]")
     output = product.run(state)
     output["handled_by"] = "product_agent"
-    if output.get("products") and not state.get("ambiguous_products"):
+    contextual_products = output.get("products") or output.get("recommendation_products")
+    if contextual_products and not state.get("ambiguous_products"):
         session_service.add_product_context(
             state["session_id"],
-            output["products"],
-            source="text_product_search",
+            contextual_products,
+            source=(
+                "visual_recommendation"
+                if output.get("recommendation_products") and not output.get("products")
+                else "text_product_search"
+            ),
         )
     elif output.get("focused_product"):
         session_service.set_focused_product(state["session_id"], output["focused_product"])

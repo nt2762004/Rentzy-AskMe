@@ -163,6 +163,10 @@ async def visual_product_search(
         suggested_options = agent_output.get("suggested_options")
         max_results = max(1, min(int(limit or 4), 8))
         products = (agent_output.get("products") or [])[:max_results]
+        recommendation_products = (
+            agent_output.get("recommendation_products") or []
+        )[:max_results]
+        visual_result_type = agent_output.get("visual_result_type")
 
         # 7. Ghi tin nhắn assistant vào Session Store
         session_service.add_message(
@@ -174,11 +178,16 @@ async def visual_product_search(
 
         # 8. Lưu toàn bộ nhóm sản phẩm để các câu hỏi tiếp theo có thể tham chiếu
         # theo mã, tên, thương hiệu hoặc thứ tự hiển thị.
-        if products:
+        contextual_products = products or recommendation_products
+        if contextual_products:
             session_service.add_product_context(
                 session_id,
-                products,
-                source="visual_search",
+                contextual_products,
+                source=(
+                    "visual_recommendation"
+                    if recommendation_products and not products
+                    else "visual_search"
+                ),
             )
         elif agent_output.get("focused_product"):
             session_service.set_focused_product(session_id, agent_output["focused_product"])
@@ -195,8 +204,10 @@ async def visual_product_search(
             intent="product_search",
             intent_title="Tư vấn Trang phục bằng Hình ảnh",
             reply_message=reply_message,
+            visual_result_type=visual_result_type,
             total_found=len(products),
             products=products,
+            recommendation_products=recommendation_products,
             suggested_options=suggested_options,
             image_url=image_url,
             handled_by="catalog_agent",

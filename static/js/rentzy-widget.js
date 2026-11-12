@@ -1925,10 +1925,39 @@
     const element = document.createElement("div");
     element.className = "rw-msg rw-msg-bot";
 
-    const text = renderMarkdown(data.reply_message || "");
+    const visualResultLabels = {
+      exact_match: "Đã tìm thấy đúng sản phẩm Rentzy",
+      similar_match: "Sản phẩm tương tự tại Rentzy",
+      no_confident_match: "Chưa tìm thấy kết quả đủ tin cậy",
+    };
+    const visualResultType = Object.prototype.hasOwnProperty.call(
+      visualResultLabels,
+      data.visual_result_type
+    ) ? data.visual_result_type : null;
+    const visualResultLabel = visualResultType
+      ? visualResultLabels[visualResultType]
+      : "";
+    let replyMessage = data.reply_message || "";
+    const markdownHeading = visualResultLabel ? `**${visualResultLabel}**` : "";
+    if (markdownHeading && replyMessage.trimStart().startsWith(markdownHeading)) {
+      const headingOffset = replyMessage.indexOf(markdownHeading);
+      replyMessage = replyMessage
+        .slice(0, headingOffset)
+        .concat(replyMessage.slice(headingOffset + markdownHeading.length))
+        .trimStart();
+    }
+    const text = renderMarkdown(replyMessage);
+    const visualResultHtml = visualResultType
+      ? `<div class="rw-visual-result rw-visual-result-${esc(visualResultType)}">${esc(visualResultLabel)}</div>`
+      : "";
 
     let productsHtml = "";
-    if (data.products && Array.isArray(data.products) && data.products.length > 0) {
+    if (
+      visualResultType !== "no_confident_match" &&
+      data.products &&
+      Array.isArray(data.products) &&
+      data.products.length > 0
+    ) {
       productsHtml = `
         <div class="rw-product-cards-carousel">
           ${data.products
@@ -1966,12 +1995,57 @@
       `;
     }
 
+    let recommendationProductsHtml = "";
+    if (
+      data.recommendation_products &&
+      Array.isArray(data.recommendation_products) &&
+      data.recommendation_products.length > 0
+    ) {
+      recommendationProductsHtml = `
+        <div class="rw-product-cards-carousel rw-recommendation-cards" aria-label="Sản phẩm tham khảo tại Rentzy">
+          ${data.recommendation_products
+          .map((p) => {
+            const priceFormatted = p.rental_price
+              ? `${Number(p.rental_price).toLocaleString("vi-VN")}đ`
+              : "Xem giá";
+            const sizes = p.available_sizes && p.available_sizes.length > 0
+              ? p.available_sizes.join(", ")
+              : "Freesize";
+            const detailUrl = p.product_detail_url || "https://rentzy.vn";
+            const imgUrl = p.primary_image_url || "";
+            return `
+                <div class="rw-product-card rw-recommendation-card">
+                  <div class="rw-product-img-wrap">
+                    <img src="${esc(imgUrl)}" alt="${esc(p.name)}" class="rw-product-img" loading="lazy" />
+                    <span class="rw-product-match-badge rw-recommendation-badge">Gợi ý tham khảo</span>
+                  </div>
+                  <div class="rw-product-details">
+                    <h4 class="rw-product-title" title="${esc(p.name)}">${esc(p.name)}</h4>
+                    <div class="rw-product-meta">
+                      <span class="rw-product-price">${priceFormatted}<small>${p.rental_price ? "/3N" : ""}</small></span>
+                      <span class="rw-product-size">Size: ${esc(sizes)}</span>
+                    </div>
+                    <div class="rw-product-reason">${esc(p.recommendation_reason || "Thiết kế khác tại Rentzy")}</div>
+                    <a href="${esc(detailUrl)}" target="_blank" rel="noopener noreferrer" class="rw-product-link-btn">
+                      Xem chi tiết ↗
+                    </a>
+                  </div>
+                </div>
+              `;
+          })
+          .join("")}
+        </div>
+      `;
+    }
+
     let inner = `
       <div class="rw-bot-icon" aria-hidden="true">R</div>
       <div class="rw-msg-content">
         <div class="rw-msg-bubble">
+          ${visualResultHtml}
           <div class="rw-message-text">${text}</div>
           ${productsHtml}
+          ${recommendationProductsHtml}
     `;
 
     if (

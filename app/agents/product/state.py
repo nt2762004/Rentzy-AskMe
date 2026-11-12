@@ -27,3 +27,5 @@ class ProductAgentState(TypedDict):
     referenced_products: List[Dict[str, Any]]
     ambiguous_products: List[Dict[str, Any]]
     actions: List[Dict[str, str]]
+    visual_result_type: Optional[str]
+    recommendation_products: List[Dict[str, Any]]
