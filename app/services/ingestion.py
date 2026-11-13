@@ -2,17 +2,27 @@ from sqlalchemy.orm import Session
 from qdrant_client import QdrantClient
 from qdrant_client.http import models
 from app.models.document import Document, DocumentChunk
+from app.models.qdrant_cleanup_job import QdrantCleanupJob
 from app.schemas.knowledge import DocumentCreate, DocumentUpdate
 from app.services.chunker import text_chunker
 from app.services.embedder import embedding_service
 from app.db.qdrant import get_qdrant_client
 from app.core.config import settings
+from app.services.vector_cleanup import vector_cleanup_service
 from typing import List, Dict, Any, Optional
+from dataclasses import dataclass
 import uuid
 import logging
 import time
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class DeleteOutcome:
+    deleted_count: int
+    cleanup_status: str
+
 
 class IngestionService:
     def __init__(self, qdrant_client: Optional[QdrantClient] = None):
@@ -201,44 +211,97 @@ class IngestionService:
         return db_doc
 
     def update_document_status(self, db: Session, doc_id: str, new_status: str) -> Optional[Document]:
-        """
-        Cập nhật trạng thái (active / inactive) trong PostgreSQL 
-        và đồng bộ Payload `status` cho tất cả vector points thuộc document trong Qdrant.
-        """
+        """Update PostgreSQL and Qdrant with compensation on database failure."""
         db_doc = db.query(Document).filter(Document.id == doc_id).first()
         if not db_doc:
             return None
-
-        db_doc.status = new_status
-        db.commit()
-        db.refresh(db_doc)
-
-        # Tìm danh sách qdrant_point_id của document
-        chunks = db.query(DocumentChunk).filter(DocumentChunk.document_id == doc_id).all()
-        point_ids = [c.qdrant_point_id for c in chunks]
-
+        old_status = db_doc.status
+        point_ids = [
+            chunk.qdrant_point_id
+            for chunk in db.query(DocumentChunk).filter(DocumentChunk.document_id == doc_id).all()
+            if chunk.qdrant_point_id
+        ]
         if point_ids:
             self.client.set_payload(
                 collection_name=settings.QDRANT_COLLECTION_NAME,
                 payload={"status": new_status},
-                points=point_ids
+                points=point_ids,
             )
-
-        return db_doc
-
-    def delete_document(self, db: Session, doc_id: str) -> bool:
+        try:
+            db_doc.status = new_status
+            db.commit()
+            db.refresh(db_doc)
+            return db_doc
+        except Exception:
+            db.rollback()
+            if point_ids:
+                try:
+                    self.client.set_payload(
+                        collection_name=settings.QDRANT_COLLECTION_NAME,
+                        payload={"status": old_status},
+                        points=point_ids,
+                    )
+                except Exception as compensation_error:
+                    logger.critical(
+                        "[KnowledgeStatus:CompensationFailed] Document=%s Error=%s",
+                        doc_id,
+                        compensation_error,
+                    )
+            raise
+    def delete_document(self, db: Session, doc_id: str) -> Optional[DeleteOutcome]:
         """
         Xóa tài liệu khỏi PostgreSQL và xóa sạch các vector points liên quan khỏi Qdrant.
         """
         db_doc = db.query(Document).filter(Document.id == doc_id).first()
         if not db_doc:
-            return False
+            return None
+        previous_status = db_doc.status
 
         chunks = db.query(DocumentChunk).filter(DocumentChunk.document_id == doc_id).all()
-        point_ids = [c.qdrant_point_id for c in chunks]
+        point_ids = list(dict.fromkeys(c.qdrant_point_id for c in chunks if c.qdrant_point_id))
+
+        cleanup_job = None
+        if point_ids:
+            # Make stale vectors invisible before changing the source of truth.
+            self.client.set_payload(
+                collection_name=settings.QDRANT_COLLECTION_NAME,
+                payload={"status": "inactive"},
+                points=point_ids,
+            )
+            cleanup_job = QdrantCleanupJob(
+                collection_name=settings.QDRANT_COLLECTION_NAME,
+                point_ids=point_ids,
+            )
+            db.add(cleanup_job)
 
         db.delete(db_doc)
-        db.commit()
+        try:
+            db.commit()
+        except Exception:
+            db.rollback()
+            if point_ids:
+                try:
+                    self.client.set_payload(
+                        collection_name=settings.QDRANT_COLLECTION_NAME,
+                        payload={"status": previous_status},
+                        points=point_ids,
+                    )
+                except Exception as compensation_error:
+                    logger.critical(
+                        "[KnowledgeDelete:CompensationFailed] Document=%s Error=%s",
+                        doc_id,
+                        compensation_error,
+                    )
+            raise
+
+        cleanup_status = "completed"
+        if cleanup_job is not None:
+            cleanup_status = (
+                "completed"
+                if vector_cleanup_service.process_job(db, cleanup_job, self.client)
+                else "pending"
+            )
+            point_ids = []
 
         if point_ids:
             self.client.delete(
@@ -246,22 +309,69 @@ class IngestionService:
                 points_selector=models.PointIdsList(points=point_ids)
             )
 
-        return True
+        return DeleteOutcome(deleted_count=1, cleanup_status=cleanup_status)
 
-    def delete_documents_batch(self, db: Session, doc_ids: List[str]) -> int:
+    def delete_documents_batch(self, db: Session, doc_ids: List[str]) -> DeleteOutcome:
         """
         Xóa hàng loạt tài liệu khỏi PostgreSQL và dọn sạch toàn bộ vector points liên quan trên Qdrant.
         """
         if not doc_ids:
-            return 0
+            return DeleteOutcome(deleted_count=0, cleanup_status="completed")
 
         # 1. Thu thập toàn bộ qdrant_point_id của các tài liệu
+        documents = db.query(Document).filter(Document.id.in_(doc_ids)).all()
+        document_status = {document.id: document.status for document in documents}
         chunks = db.query(DocumentChunk).filter(DocumentChunk.document_id.in_(doc_ids)).all()
-        point_ids = [c.qdrant_point_id for c in chunks if c.qdrant_point_id]
+        point_ids = list(dict.fromkeys(c.qdrant_point_id for c in chunks if c.qdrant_point_id))
+        restore_groups: Dict[str, List[str]] = {}
+        for chunk in chunks:
+            if chunk.qdrant_point_id:
+                restore_groups.setdefault(
+                    document_status.get(chunk.document_id, "active"), []
+                ).append(chunk.qdrant_point_id)
+
+        cleanup_job = None
+        if point_ids:
+            self.client.set_payload(
+                collection_name=settings.QDRANT_COLLECTION_NAME,
+                payload={"status": "inactive"},
+                points=point_ids,
+            )
+            cleanup_job = QdrantCleanupJob(
+                collection_name=settings.QDRANT_COLLECTION_NAME,
+                point_ids=point_ids,
+            )
+            db.add(cleanup_job)
 
         # 2. Xóa tài liệu khỏi PostgreSQL (cascade tự xóa DocumentChunk)
         deleted_count = db.query(Document).filter(Document.id.in_(doc_ids)).delete(synchronize_session=False)
-        db.commit()
+        try:
+            db.commit()
+        except Exception:
+            db.rollback()
+            for previous_status, restore_ids in restore_groups.items():
+                try:
+                    self.client.set_payload(
+                        collection_name=settings.QDRANT_COLLECTION_NAME,
+                        payload={"status": previous_status},
+                        points=list(dict.fromkeys(restore_ids)),
+                    )
+                except Exception as compensation_error:
+                    logger.critical(
+                        "[KnowledgeBatchDelete:CompensationFailed] Status=%s Error=%s",
+                        previous_status,
+                        compensation_error,
+                    )
+            raise
+
+        cleanup_status = "completed"
+        if cleanup_job is not None:
+            cleanup_status = (
+                "completed"
+                if vector_cleanup_service.process_job(db, cleanup_job, self.client)
+                else "pending"
+            )
+            point_ids = []
 
         # 3. Xóa vector points trên Qdrant Cloud theo batch
         if point_ids:
@@ -273,7 +383,10 @@ class IngestionService:
             except Exception:
                 pass
 
-        return deleted_count
+        return DeleteOutcome(
+            deleted_count=deleted_count,
+            cleanup_status=cleanup_status,
+        )
 
     def update_document_content(self, db: Session, doc_id: str, doc_update: DocumentUpdate) -> Optional[Document]:
         """

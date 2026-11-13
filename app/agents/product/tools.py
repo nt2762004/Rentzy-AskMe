@@ -3,6 +3,7 @@ Tools for Product Agent — Tìm kiếm sản phẩm trong kho trang phục Rent
 """
 
 import logging
+from contextvars import ContextVar
 from typing import Any, Dict, List, Optional
 
 from app.services.rentzy_brands import normalize_brand_key
@@ -11,7 +12,10 @@ from app.services.rentzy_catalog import rentzy_catalog_service
 logger = logging.getLogger(__name__)
 
 # Bộ đệm lưu trữ danh sách sản phẩm gần nhất mà tool tìm thấy
-_last_tool_products: List[Dict[str, Any]] = []
+_last_tool_products: ContextVar[tuple[Dict[str, Any], ...]] = ContextVar(
+    "last_tool_products",
+    default=(),
+)
 
 
 def find_rentzy_products(
@@ -56,14 +60,12 @@ def find_rentzy_products(
 
 def get_last_tool_products() -> List[Dict[str, Any]]:
     """Lấy danh sách sản phẩm gần nhất mà tool vừa tìm thấy."""
-    global _last_tool_products
-    return list(_last_tool_products)
+    return [dict(item) for item in _last_tool_products.get()]
 
 
 def clear_last_tool_products():
     """Xóa bộ đệm sản phẩm của tool."""
-    global _last_tool_products
-    _last_tool_products = []
+    _last_tool_products.set(())
 
 
 def search_rentzy_catalog(
@@ -88,7 +90,6 @@ def search_rentzy_catalog(
         category: Phân loại trang phục: "dress" (đầm/váy), "evening_dress" (đầm dạ hội), "skirt" (chân váy), "top" (áo), "pants" (quần). Bỏ trống nếu không rõ.
         limit: Số lượng sản phẩm tối đa cần lấy (mặc định 4).
     """
-    global _last_tool_products
     logger.info(
         "  └── [ProductAgent:Tool] Kích hoạt search_rentzy_catalog(query='%s', min_price=%s, max_price=%s, size=%s, color=%s, category=%s, limit=%d)",
         query,
@@ -111,7 +112,7 @@ def search_rentzy_catalog(
             limit=limit,
         )
 
-        _last_tool_products = products
+        _last_tool_products.set(tuple(dict(item) for item in products))
 
         if not products:
             return "Hiện tại trong tủ đồ Rentzy chưa có mẫu trang phục nào khớp với tiêu chí tìm kiếm này."

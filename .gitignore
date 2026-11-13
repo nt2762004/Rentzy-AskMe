@@ -1,6 +1,7 @@
 # Environment Variables (BẢO MẬT: TUYỆT ĐỐI KHÔNG PUSH)
 .env
 .env.local
+.env.production
 *.env
 
 # Python Virtual Environments
@@ -18,11 +19,12 @@ __pycache__/
 *.so
 
 # Testing & Coverage
+tests/
+tools/
 .pytest_cache/
 .coverage
 htmlcov/
 .tox/
-tests/
 
 # IDE & OS Files
 .vscode/

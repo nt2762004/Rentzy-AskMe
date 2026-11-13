@@ -729,28 +729,37 @@
      ============================================================ */
 
   const STORAGE_KEY_SESSION = "rentzy_askme_session_id";
+  const STORAGE_KEY_SESSION_TOKEN = "rentzy_askme_session_token";
   const STORAGE_KEY_PROFILE = "rentzy_user_profile";
   const DEFAULT_INPUT_PLACEHOLDER = "Nhập câu hỏi hoặc tải ảnh tìm đồ...";
   // Customer identity is backend-owned. Remove legacy raw profile data that
   // older widget versions stored in the browser.
   localStorage.removeItem(STORAGE_KEY_PROFILE);
 
-  function createFreshSessionId() {
-    return "rz_" + Math.random().toString(36).slice(2, 10) + "_" + Date.now();
+  let SESSION_ID = localStorage.getItem(STORAGE_KEY_SESSION);
+  let SESSION_TOKEN = localStorage.getItem(STORAGE_KEY_SESSION_TOKEN);
+  if (!SESSION_ID || !SESSION_TOKEN) {
+    SESSION_ID = null;
+    SESSION_TOKEN = null;
+    localStorage.removeItem(STORAGE_KEY_SESSION);
+    localStorage.removeItem(STORAGE_KEY_SESSION_TOKEN);
   }
 
-  function getOrCreateSessionId() {
-    let id = localStorage.getItem(STORAGE_KEY_SESSION);
-
-    if (!id) {
-      id = createFreshSessionId();
-      localStorage.setItem(STORAGE_KEY_SESSION, id);
-    }
-
-    return id;
+  function storeSessionCredentials(data) {
+    SESSION_ID = data.session_id;
+    SESSION_TOKEN = data.session_token;
+    localStorage.setItem(STORAGE_KEY_SESSION, SESSION_ID);
+    localStorage.setItem(STORAGE_KEY_SESSION_TOKEN, SESSION_TOKEN);
   }
 
-  let SESSION_ID = getOrCreateSessionId();
+  async function createSecureSession() {
+    const response = await fetch(`${apiBaseUrl}/api/v1/chat/session`, { method: "POST" });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const data = await response.json();
+    if (!data.session_id || !data.session_token) throw new Error("Invalid session response");
+    storeSessionCredentials(data);
+    return true;
+  }
 
   let historyLoaded = false;
   let historyLoadPromise = null;
@@ -1237,6 +1246,9 @@
     if (historyLoaded) return Promise.resolve(true);
     if (historyLoadPromise) return historyLoadPromise;
 
+    if (!SESSION_ID || !SESSION_TOKEN) {
+      return createSecureSession().then(() => loadChatHistoryIfNeeded());
+    }
     const sessionAtStart = SESSION_ID;
     const input = document.getElementById("rw-input");
     if (input) {
@@ -1244,7 +1256,10 @@
       input.placeholder = "Đang khôi phục cuộc trò chuyện...";
     }
 
-    historyLoadPromise = fetch(`${apiBaseUrl}/api/v1/chat/history/${sessionAtStart}`)
+    historyLoadPromise = fetch(`${apiBaseUrl}/api/v1/chat/history/${sessionAtStart}`, {
+      headers: { "X-Rentzy-Session-Token": SESSION_TOKEN },
+      cache: "no-store"
+    })
       .then((res) => {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return res.json();
@@ -1257,16 +1272,19 @@
         historyLoaded = true;
         return true;
       })
-      .catch((error) => {
+      .catch(async (error) => {
         console.warn("[RentzyWidget:HistoryRestoreFailed] Starting a fresh session.", error);
         if (SESSION_ID === sessionAtStart) {
-          SESSION_ID = createFreshSessionId();
-          localStorage.setItem(STORAGE_KEY_SESSION, SESSION_ID);
+          SESSION_ID = null;
+          SESSION_TOKEN = null;
+          localStorage.removeItem(STORAGE_KEY_SESSION);
+          localStorage.removeItem(STORAGE_KEY_SESSION_TOKEN);
+          await createSecureSession();
           historyLoaded = true;
           const messages = document.getElementById("rw-messages");
           if (messages) messages.innerHTML = buildWelcomeHTML();
         }
-        return false;
+        return true;
       })
       .finally(() => {
         historyLoadPromise = null;
@@ -1293,6 +1311,7 @@
     try {
       const response = await fetch(`${apiBaseUrl}/api/v1/chat/history/${SESSION_ID}`, {
         cache: "no-store",
+        headers: { "X-Rentzy-Session-Token": SESSION_TOKEN },
         signal: controller.signal
       });
       if (!response.ok) return null;
@@ -1530,7 +1549,8 @@
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Accept: "application/json"
+          Accept: "application/json",
+          "X-Rentzy-Session-Token": SESSION_TOKEN
         },
         body: JSON.stringify({
           session_id: SESSION_ID,
@@ -1738,7 +1758,8 @@
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Accept: "application/json"
+          Accept: "application/json",
+          "X-Rentzy-Session-Token": SESSION_TOKEN
         },
         body: JSON.stringify({ session_id: oldSessionId })
       });
@@ -1750,8 +1771,8 @@
       updateQuickMenuUI();
       updateStarterMenuUI();
 
-      SESSION_ID = createFreshSessionId();
-      localStorage.setItem(STORAGE_KEY_SESSION, SESSION_ID);
+      const resetData = await response.json();
+      storeSessionCredentials(resetData);
       historyLoaded = true;
       historyLoadPromise = null;
 
@@ -2179,7 +2200,8 @@
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Accept: "application/json"
+          Accept: "application/json",
+          "X-Rentzy-Session-Token": SESSION_TOKEN
         },
         body: JSON.stringify({
           session_id: SESSION_ID,
@@ -2247,6 +2269,7 @@
     try {
       const response = await fetch(`${apiBaseUrl}/api/v1/products/visual-search`, {
         method: "POST",
+        headers: { "X-Rentzy-Session-Token": SESSION_TOKEN },
         body: formData,
         signal: controller.signal
       });

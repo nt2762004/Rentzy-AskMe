@@ -1,10 +1,13 @@
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from typing import Optional
 
 class Settings(BaseSettings):
+    ENVIRONMENT: str = "development"
     PROJECT_NAME: str = "Rentzy Knowledge Base API"
-    DEBUG: bool = True
+    DEBUG: bool = False
     API_V1_STR: str = "/api/v1"
+    CORS_ALLOWED_ORIGINS: str = "http://localhost:8000,http://127.0.0.1:8000"
 
     # PostgreSQL Config
     POSTGRES_USER: str = "postgres"
@@ -28,7 +31,10 @@ class Settings(BaseSettings):
     REDIS_PASSWORD: Optional[str] = None
     REDIS_DB: int = 0
     REDIS_TTL: int = 86400
-    REDIS_URL: Optional[str] = None
+    ADMIN_TOKEN_TTL_SECONDS: int = 7 * 86400
+    # Rollout switch: issue capability tokens immediately, enforce them only
+    # after the updated widget has been verified in production.
+    SESSION_AUTH_ENFORCED: bool = False
 
     # Gemini & Embedding Config
     GEMINI_API_KEY: Optional[str] = None
@@ -104,14 +110,66 @@ class Settings(BaseSettings):
     LENS_MIN_INDEPENDENT_SOURCES: int = 2
     LENS_CACHE_VERSION: str = "rentzy-first-v1"
 
-    # Meta (Facebook Messenger & Instagram) Config
-    META_VERIFY_TOKEN: str = "rentzy_meta_2026"
+    # Meta is an optional scaffold. Its secrets are required only when enabled.
+    META_CHANNEL_ENABLED: bool = False
+    META_VERIFY_TOKEN: Optional[str] = None
+    META_APP_SECRET: Optional[str] = None
     META_PAGE_ACCESS_TOKEN: Optional[str] = None
     META_API_VERSION: str = "v19.0"
 
     # Admin Dashboard Security
-    ADMIN_PASSWORD: str = "rentzy@admin2026"
-    ADMIN_SESSION_SECRET: str = "rentzy_super_secret_admin_key_2026_xyz"
+    ADMIN_PASSWORD: Optional[str] = None
+
+    @property
+    def cors_allowed_origins(self) -> list[str]:
+        return [
+            origin.strip().rstrip("/")
+            for origin in self.CORS_ALLOWED_ORIGINS.split(",")
+            if origin.strip()
+        ]
+
+    @property
+    def is_production(self) -> bool:
+        return self.ENVIRONMENT.strip().lower() == "production"
+
+    @field_validator("DEBUG", mode="before")
+    @classmethod
+    def normalize_debug(cls, value):
+        if isinstance(value, str) and value.strip().lower() in {"release", "production", "prod"}:
+            return False
+        return value
+
+    @model_validator(mode="after")
+    def validate_runtime_contract(self):
+        if self.META_CHANNEL_ENABLED:
+            missing_meta = [
+                name
+                for name in (
+                    "META_VERIFY_TOKEN",
+                    "META_APP_SECRET",
+                    "META_PAGE_ACCESS_TOKEN",
+                )
+                if not str(getattr(self, name) or "").strip()
+            ]
+            if missing_meta:
+                raise ValueError(
+                    "Meta channel is enabled but required settings are missing: "
+                    + ", ".join(missing_meta)
+                )
+
+        if self.is_production:
+            password = str(self.ADMIN_PASSWORD or "").strip()
+            if len(password) < 16 or password.lower() in {
+                "change_me",
+                "rentzy@admin2026",
+                "password",
+            }:
+                raise ValueError("ADMIN_PASSWORD must be a strong production secret")
+            if self.DEBUG:
+                raise ValueError("DEBUG must be false in production")
+            if not self.cors_allowed_origins or "*" in self.cors_allowed_origins:
+                raise ValueError("CORS_ALLOWED_ORIGINS must be an explicit production allowlist")
+        return self
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 

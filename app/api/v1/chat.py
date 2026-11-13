@@ -1,4 +1,4 @@
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, Header, HTTPException, status
 from app.schemas.chat import (
     ChatRequest,
     ChatResponse,
@@ -7,22 +7,22 @@ from app.schemas.chat import (
     ChatHistoryResponse,
     ChatResetRequest,
     ChatResetResponse,
+    ChatSessionResponse,
 )
 from app.services.session import session_service
 from app.services.customer_identity import customer_identity_service
 from app.graph.dialogue_graph import dialogue_graph
 from app.core.intents import INTENT_CATALOG
 from app.core.actions import ActionRequest
+from app.core.auth import issue_session_token, require_session_access, revoke_session_token
+from app.core.config import settings
 from app.services.action_workflow import action_workflow_service
 from app.core.pii import (
     mask_phone,
     mask_email,
     redact_pii_for_llm,
-    get_safe_user_context,
-    generate_named_session_id,
 )
 import uuid
-import re
 import logging
 
 logger = logging.getLogger(__name__)
@@ -30,78 +30,53 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/chat", tags=["AskMe Conversation AI"])
 
 
+def _create_session(*, profile=None, is_guest=True) -> ChatInitResponse:
+    session_id = f"chat_{uuid.uuid4().hex}"
+    session = session_service.set_user_profile(session_id, profile=profile, is_guest=is_guest)
+    return ChatInitResponse(
+        session_id=session_id,
+        session_token=issue_session_token(session_id),
+        expires_in=settings.REDIS_TTL,
+        is_guest=session.is_guest,
+        has_contact_info=session.has_contact_info,
+        user_name=(profile or {}).get("name"),
+        masked_phone=mask_phone((profile or {}).get("phone")),
+        chat_history=[],
+        restored_from_history=False,
+    )
+
+
+@router.post("/session", response_model=ChatSessionResponse, summary="Create a secure chat session")
+def create_chat_session():
+    created = _create_session()
+    return ChatSessionResponse(
+        session_id=created.session_id,
+        session_token=created.session_token,
+        expires_in=created.expires_in,
+    )
+
+
 @router.post("/init", summary="Khởi tạo hoặc khôi phục phiên chat với thông tin khách hàng", response_model=ChatInitResponse)
 def init_chat_session(req: ChatInitRequest):
-    """
-    Endpoint tương thích cho client cũ hoặc luồng khôi phục chủ động:
-    - Nếu khách cung cấp SĐT: Tự động tra cứu khôi phục lịch sử chat trong 24h nếu có.
-    - Client mới thu thập thông tin trực tiếp trong hội thoại và không tự gọi endpoint này.
-    - Lưu trữ an toàn trong Redis nội bộ với TTL 24h.
-    """
-    try:
-        restored = False
-        user_profile = None
-
-        if not req.is_guest and req.name and req.phone:
-            # 1. Tạo session_id theo Họ Tên & Số điện thoại (Phương án B: {slug_họ_tên}_{sđt})
-            named_session_id = generate_named_session_id(req.name, req.phone)
-
-            # Kiểm tra xem session định danh này đã có tin nhắn trong Redis chưa
-            existing_named = session_service.get_session(named_session_id)
-            if existing_named and len(existing_named.messages) > 0:
-                session_id = named_session_id
-                restored = True
-                logger.info("[Session:Restore] Khôi phục thành công phiên cũ: %s", session_id)
-            elif (
-                req.session_id
-                and req.session_id != named_session_id
-                and (req.session_id.startswith("rz_") or req.session_id.startswith("guest_"))
-            ):
-                # Chỉ migrate nếu phiên trước đó là phiên tạm vãng lai (rz_... hoặc guest_...)
-                session_service.migrate_session(req.session_id, named_session_id)
-                session_id = named_session_id
-            else:
-                session_id = named_session_id
-
-            user_profile = {
-                "name": req.name.strip(),
-                "phone": req.phone.strip(),
-                "email": req.email.strip() if req.email else None
-            }
-        else:
-            # Khách vãng lai (Guest Mode)
-            session_id = req.session_id or f"guest_{uuid.uuid4().hex[:8]}_{int(uuid.uuid1().time)}"
-
-        session = session_service.set_user_profile(
-            session_id=session_id,
-            profile=user_profile,
-            is_guest=req.is_guest
-        )
-
-        return ChatInitResponse(
-            session_id=session.session_id,
-            is_guest=session.is_guest,
-            has_contact_info=session.has_contact_info,
-            user_name=user_profile.get("name") if user_profile else None,
-            masked_phone=mask_phone(user_profile.get("phone")) if user_profile else None,
-            chat_history=session.messages,
-            restored_from_history=restored
-        )
-
-    except Exception as e:
-        logger.error(f"Lỗi khởi tạo phiên chat: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Lỗi khởi tạo phiên chat: {str(e)}"
-        )
-
+    profile = None
+    if not req.is_guest and req.name and req.phone:
+        profile = {
+            "name": req.name.strip(),
+            "phone": req.phone.strip(),
+            "email": req.email.strip() if req.email else None,
+        }
+    return _create_session(profile=profile, is_guest=req.is_guest or profile is None)
 
 @router.get("/history/{session_id}", summary="Tải lại lịch sử hội thoại trong 24h", response_model=ChatHistoryResponse)
-def get_chat_history(session_id: str):
+def get_chat_history(
+    session_id: str,
+    x_rentzy_session_token: str | None = Header(default=None, alias="X-Rentzy-Session-Token"),
+):
     """
     Tải lại toàn bộ tin nhắn của phiên làm việc từ Redis (nếu chưa quá 24h):
     - Dùng khi khách F5 hoặc quay lại trang web.
     """
+    require_session_access(session_id, x_rentzy_session_token)
     try:
         session = session_service.get_session(session_id)
         is_active = len(session.messages) > 0 or session.has_contact_info or session.is_guest
@@ -130,15 +105,23 @@ def get_chat_history(session_id: str):
 
 
 @router.post("/reset", summary="Làm mới (xóa trắng) phiên hội thoại trong Redis", response_model=ChatResetResponse)
-def reset_chat_session(req: ChatResetRequest):
+def reset_chat_session(
+    req: ChatResetRequest,
+    x_rentzy_session_token: str | None = Header(default=None, alias="X-Rentzy-Session-Token"),
+):
     """
     Xóa sạch hoàn toàn lịch sử tin nhắn của session trong Redis để bắt đầu cuộc trò chuyện mới tinh.
     """
+    require_session_access(req.session_id, x_rentzy_session_token)
     try:
         session_service.clear_session(req.session_id)
+        revoke_session_token(x_rentzy_session_token)
+        created = _create_session()
         return ChatResetResponse(
             success=True,
-            session_id=req.session_id,
+            session_id=created.session_id,
+            session_token=created.session_token,
+            expires_in=created.expires_in,
             message=f"Đã làm mới phiên chat {req.session_id} thành công."
         )
     except Exception as e:
@@ -150,7 +133,10 @@ def reset_chat_session(req: ChatResetRequest):
 
 
 @router.post("", summary="Gửi tin nhắn hội thoại với AskMe AI (LangGraph + Gemini Flash Lite)", response_model=ChatResponse)
-def chat_with_askme(req: ChatRequest):
+def chat_with_askme(
+    req: ChatRequest,
+    x_rentzy_session_token: str | None = Header(default=None, alias="X-Rentzy-Session-Token"),
+):
     """
     API tiếp nhận câu hỏi hội thoại tự nhiên của khách hàng:
     - Lưu và duy trì lịch sử phiên chat theo `session_id` qua Redis.
@@ -158,6 +144,7 @@ def chat_with_askme(req: ChatRequest):
     - Tin nhắn tự do qua LLM; client_action rõ nghĩa đi thẳng vào backend Action Workflow.
     - Backend quản lý pending action và xác thực dữ liệu khách hàng trước khi thực thi.
     """
+    require_session_access(req.session_id, x_rentzy_session_token)
     try:
         active_session_id = req.session_id
         if req.client_action:

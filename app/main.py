@@ -43,13 +43,14 @@ from app.core.runtime_memory import log_process_memory
 from app.api.v1.health import router as health_router
 from app.api.v1.knowledge import router as knowledge_router
 from app.api.v1.chat import router as chat_router
-from app.api.v1.meta_webhook import router as meta_router
 from app.api.v1.products import router as products_router
 from app.api.v1.visual_evaluation import router as visual_evaluation_router
 from app.api.v1.auth import router as auth_router
 import asyncio
 from app.db.postgres import init_postgres_db
 from app.db.qdrant import init_qdrant_collection
+from app.core.readiness import readiness_state
+from app.core.token_store import security_token_store
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -59,14 +60,31 @@ async def lifespan(app: FastAPI):
         log_process_memory(logger, "startup_begin")
         try:
             init_postgres_db()
+            readiness_state.set("postgres", True)
             log_process_memory(logger, "postgres_ready")
         except Exception as e:
+            readiness_state.set("postgres", False)
             logger.warning(f"[Lifespan Warning] Khởi tạo DB: {e}")
         try:
             init_qdrant_collection()
+            readiness_state.set("qdrant", True)
             log_process_memory(logger, "qdrant_ready")
         except Exception as e:
+            readiness_state.set("qdrant", False)
             logger.warning(f"[Lifespan Warning] Khởi tạo Qdrant: {e}")
+        readiness_state.set("redis", security_token_store.ready())
+        if readiness_state.snapshot().get("postgres") and readiness_state.snapshot().get("qdrant"):
+            try:
+                from app.db.postgres import SessionLocal
+                from app.services.vector_cleanup import vector_cleanup_service
+
+                cleanup_db = SessionLocal()
+                try:
+                    vector_cleanup_service.drain(cleanup_db)
+                finally:
+                    cleanup_db.close()
+            except Exception as exc:
+                logger.warning("[Startup:VectorCleanupPending] %s", exc)
         try:
             from app.services.catalog_fingerprint import catalog_fingerprint_service
             if settings.ENABLE_CATALOG_FINGERPRINT:
@@ -103,7 +121,9 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title=settings.PROJECT_NAME,
-    openapi_url=f"{settings.API_V1_STR}/openapi.json",
+    openapi_url=None if settings.is_production else f"{settings.API_V1_STR}/openapi.json",
+    docs_url=None if settings.is_production else "/docs",
+    redoc_url=None if settings.is_production else "/redoc",
     debug=settings.DEBUG,
     lifespan=lifespan
 )
@@ -111,10 +131,10 @@ app = FastAPI(
 # CORS configuration
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=settings.cors_allowed_origins,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"],
+    allow_headers=["Accept", "Authorization", "Content-Type", "X-Rentzy-Session-Token"],
 )
 
 # Include routers
@@ -122,7 +142,9 @@ app.include_router(health_router, prefix=settings.API_V1_STR)
 app.include_router(auth_router, prefix=settings.API_V1_STR)
 app.include_router(knowledge_router, prefix=settings.API_V1_STR)
 app.include_router(chat_router, prefix=settings.API_V1_STR)
-app.include_router(meta_router, prefix=settings.API_V1_STR)
+if settings.META_CHANNEL_ENABLED:
+    from app.api.v1.meta_webhook import router as meta_router
+    app.include_router(meta_router, prefix=settings.API_V1_STR)
 app.include_router(products_router, prefix=settings.API_V1_STR)
 app.include_router(visual_evaluation_router, prefix=settings.API_V1_STR)
 

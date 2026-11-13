@@ -16,7 +16,11 @@ from app.services.embedding_errors import EmbeddingQuotaExhausted
 from app.services.search import search_service
 from app.core.auth import verify_admin_access
 
-router = APIRouter(prefix="/knowledge", tags=["Knowledge Base"])
+router = APIRouter(
+    prefix="/knowledge",
+    tags=["Knowledge Base"],
+    dependencies=[Depends(verify_admin_access)],
+)
 
 
 @router.post("/upload-docx", summary="Tải lên và nạp tự động file Word (.docx) vào Knowledge Base")
@@ -419,10 +423,14 @@ def update_document(
 @router.delete("/documents/{doc_id}", summary="Xóa tài liệu khỏi hệ thống")
 def delete_document(doc_id: str, db: Session = Depends(get_db)):
     """Xóa hoàn toàn tài liệu khỏi Postgres và Qdrant Cloud."""
-    success = ingestion_service.delete_document(db, doc_id)
-    if not success:
+    outcome = ingestion_service.delete_document(db, doc_id)
+    if not outcome:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy tài liệu để xóa")
-    return {"message": "Đã xóa tài liệu và các vector liên quan thành công!", "document_id": doc_id}
+    return {
+        "message": "Đã xóa tài liệu; việc dọn vector đã được ghi nhận.",
+        "document_id": doc_id,
+        "cleanup_status": outcome.cleanup_status,
+    }
 
 
 @router.post("/documents/batch-delete", response_model=BatchDeleteResponse, summary="Xóa hàng loạt tài liệu khỏi hệ thống")
@@ -441,11 +449,12 @@ def delete_documents_batch_endpoint(
             detail="Danh sách ID tài liệu cần xóa không được để trống."
         )
 
-    deleted_count = ingestion_service.delete_documents_batch(db, req.document_ids)
+    outcome = ingestion_service.delete_documents_batch(db, req.document_ids)
     return BatchDeleteResponse(
-        message=f"Đã xóa thành công {deleted_count} tài liệu và dọn sạch các vector liên quan!",
-        deleted_count=deleted_count,
+        message=f"Đã xóa thành công {outcome.deleted_count} tài liệu; việc dọn vector đã được ghi nhận.",
+        deleted_count=outcome.deleted_count,
         deleted_ids=req.document_ids,
+        cleanup_status=outcome.cleanup_status,
     )
 
 

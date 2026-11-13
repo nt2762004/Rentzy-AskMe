@@ -107,3 +107,4 @@ class BatchDeleteResponse(BaseModel):
     message: str
     deleted_count: int
     deleted_ids: List[str]
+    cleanup_status: Literal["completed", "pending"]

@@ -66,23 +66,14 @@ class EmbeddingRateLimiter:
             return self._redis
         self._redis_checked = True
         try:
-            if settings.REDIS_URL:
-                client = Redis.from_url(
-                    settings.REDIS_URL,
-                    decode_responses=True,
-                    socket_timeout=3,
-                )
-            elif settings.REDIS_HOST:
-                client = Redis(
-                    host=settings.REDIS_HOST,
-                    port=settings.REDIS_PORT,
-                    password=settings.REDIS_PASSWORD or None,
-                    db=settings.REDIS_DB,
-                    decode_responses=True,
-                    socket_timeout=3,
-                )
-            else:
-                return None
+            client = Redis(
+                host=settings.REDIS_HOST,
+                port=settings.REDIS_PORT,
+                password=settings.REDIS_PASSWORD or None,
+                db=settings.REDIS_DB,
+                decode_responses=True,
+                socket_timeout=3,
+            )
             client.ping()
             self._redis = client
         except Exception as exc:

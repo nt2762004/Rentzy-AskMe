@@ -2,7 +2,7 @@ from qdrant_client import QdrantClient
 from qdrant_client.http import models
 from app.services.embedder import embedding_service
 from app.db.qdrant import get_qdrant_client
-from app.schemas.knowledge import SearchRequest, SearchResponse, SearchResultItem, ChunkMetadata
+from app.schemas.knowledge import SearchFilter, SearchRequest, SearchResponse, SearchResultItem, ChunkMetadata
 from app.core.config import settings
 from typing import List, Optional
 
@@ -26,7 +26,7 @@ class KnowledgeSearchService:
 
         # 2. Dựng bộ lọc Multi-Metadata Qdrant Filter
         must_conditions = []
-        filter_opts = search_req.filter
+        filter_opts = search_req.filter or SearchFilter()
 
         if filter_opts:
             if filter_opts.status:

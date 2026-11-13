@@ -1,74 +1,68 @@
-import hmac
-import hashlib
-import time
 import secrets
 from typing import Optional
-from fastapi import Header, HTTPException, status, Depends
-from app.core.config import settings
 
-TOKEN_TTL_SECONDS = 7 * 86400  # 7 ngày
+from fastapi import Header, HTTPException, status
+
+from app.core.config import settings
+from app.core.token_store import security_token_store
+
 
 def verify_admin_password(password: str) -> bool:
-    """So khớp mật khẩu quản trị sử dụng compare_digest chống timing attacks."""
-    if not password or not settings.ADMIN_PASSWORD:
-        return False
-    return secrets.compare_digest(password.strip(), settings.ADMIN_PASSWORD.strip())
+    """Compare the configured admin password without timing leakage."""
+    configured = str(settings.ADMIN_PASSWORD or "").strip()
+    return bool(password and configured and secrets.compare_digest(password.strip(), configured))
 
 
 def generate_admin_token() -> str:
-    """Tạo session token bảo mật được ký bằng HMAC-SHA256."""
-    timestamp = int(time.time())
-    secret = (settings.ADMIN_SESSION_SECRET or "rentzy_secret_key").encode("utf-8")
-    payload = f"rentzy_admin:{timestamp}".encode("utf-8")
-    signature = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
-    return f"{timestamp}.{signature}"
+    """Issue a random, revocable admin token; only its hash is persisted."""
+    return security_token_store.issue("admin", "admin", settings.ADMIN_TOKEN_TTL_SECONDS)
 
 
 def validate_admin_token(token: Optional[str]) -> bool:
-    """Xác minh tính hợp lệ và thời hạn của session token."""
-    if not token or "." not in token:
-        return False
-    
-    parts = token.split(".", 1)
-    if len(parts) != 2:
-        return False
-        
-    ts_str, signature = parts
-    try:
-        ts = int(ts_str)
-    except ValueError:
-        return False
-        
-    now = int(time.time())
-    # Kiểm tra thời hạn (không quá 7 ngày và không ở tương lai quá 60s)
-    if now - ts > TOKEN_TTL_SECONDS or ts > now + 60:
-        return False
-        
-    secret = (settings.ADMIN_SESSION_SECRET or "rentzy_secret_key").encode("utf-8")
-    payload = f"rentzy_admin:{ts}".encode("utf-8")
-    expected_sig = hmac.new(secret, payload, hashlib.sha256).hexdigest()[:32]
-    
-    return secrets.compare_digest(signature, expected_sig)
+    return security_token_store.validate("admin", token, "admin")
+
+
+def revoke_admin_token(token: Optional[str]) -> None:
+    security_token_store.revoke("admin", token)
+
+
+def bearer_token(authorization: Optional[str]) -> Optional[str]:
+    if not authorization:
+        return None
+    if authorization.startswith("Bearer "):
+        return authorization[7:].strip()
+    return authorization.strip()
 
 
 def verify_admin_access(authorization: Optional[str] = Header(default=None)) -> bool:
-    """FastAPI Dependency để bảo vệ các endpoints nhạy cảm của Admin."""
-    if not authorization:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Yêu cầu đăng nhập quản trị viên (Thiếu Authorization Header)",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-        
-    token = authorization
-    if token.startswith("Bearer "):
-        token = token[7:].strip()
-        
+    """FastAPI dependency protecting every admin endpoint."""
+    token = bearer_token(authorization)
     if not validate_admin_token(token):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Phiên làm việc quản trị viên không hợp lệ hoặc đã hết hạn",
+            detail="Admin authentication is required or has expired",
             headers={"WWW-Authenticate": "Bearer"},
         )
-        
     return True
+
+
+def issue_session_token(session_id: str) -> str:
+    return security_token_store.issue("chat", session_id, settings.REDIS_TTL)
+
+
+def validate_session_token(session_id: str, token: Optional[str]) -> bool:
+    return security_token_store.validate("chat", token, session_id)
+
+
+def revoke_session_token(token: Optional[str]) -> None:
+    security_token_store.revoke("chat", token)
+
+
+def require_session_access(session_id: str, token: Optional[str]) -> None:
+    if not settings.SESSION_AUTH_ENFORCED:
+        return
+    if not validate_session_token(session_id, token):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Missing, invalid, or expired session capability",
+        )

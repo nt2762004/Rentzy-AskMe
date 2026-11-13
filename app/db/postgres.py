@@ -4,6 +4,7 @@ from app.core.config import settings
 from app.models.document import Base
 # Register catalog fingerprint metadata before Base.metadata.create_all().
 from app.models.product_visual_fingerprint import ProductVisualFingerprint  # noqa: F401
+from app.models.qdrant_cleanup_job import QdrantCleanupJob  # noqa: F401
 from app.models.rentzy_brand import BrandSyncState, RentzyBrand, RentzyBrandAlias  # noqa: F401
 from app.models.visual_search_evaluation import (  # noqa: F401
     VisualEmbeddingCache,
@@ -52,8 +53,9 @@ try:
         echo=False
     )
     # Test connection
-    with engine.connect() as conn:
-        pass
+    if not settings.is_production:
+        with engine.connect():
+            pass
     logger.info("Kết nối thành công PostgreSQL!")
 except Exception as e:
     logger.warning(f"Không thể kết nối PostgreSQL ({e}). Tự động fallback sang SQLite local!")
@@ -83,10 +85,11 @@ def init_postgres_db() -> None:
     Base.metadata.create_all(bind=engine)
 
 # Auto-ensure tables exist on module load
-try:
-    init_postgres_db()
-except Exception as e:
-    logger.warning(f"Auto init db warning: {e}")
+if not settings.is_production:
+    try:
+        init_postgres_db()
+    except Exception as e:
+        logger.warning(f"Auto init db warning: {e}")
 
 
 

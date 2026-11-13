@@ -18,19 +18,14 @@ class SessionService:
 
     def _init_redis(self):
         try:
-            if settings.REDIS_HOST:
-                client = Redis(
-                    host=settings.REDIS_HOST,
-                    port=settings.REDIS_PORT,
-                    password=settings.REDIS_PASSWORD or None,
-                    db=settings.REDIS_DB,
-                    decode_responses=True,
-                    socket_timeout=5
-                )
-            elif settings.REDIS_URL:
-                client = Redis.from_url(settings.REDIS_URL, decode_responses=True, socket_timeout=5)
-            else:
-                client = Redis(host="localhost", port=6379, db=0, decode_responses=True, socket_timeout=2)
+            client = Redis(
+                host=settings.REDIS_HOST,
+                port=settings.REDIS_PORT,
+                password=settings.REDIS_PASSWORD or None,
+                db=settings.REDIS_DB,
+                decode_responses=True,
+                socket_timeout=5
+            )
             client.ping()
             self._redis_client = client
             logger.info("Kết nối Redis Session Store thành công!")

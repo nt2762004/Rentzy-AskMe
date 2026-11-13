@@ -177,7 +177,7 @@ async function handleAdminLogin() {
 
 async function handleAdminLogout() {
   try {
-    await fetch("/api/v1/auth/admin-logout", { method: "POST" });
+    await authFetch("/api/v1/auth/admin-logout", { method: "POST" });
   } catch (_) {}
   removeAdminToken();
   stopCatalogSyncPolling();

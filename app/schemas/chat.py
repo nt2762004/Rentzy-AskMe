@@ -151,6 +151,8 @@ class ChatInitRequest(BaseModel):
 
 class ChatInitResponse(BaseModel):
     session_id: str
+    session_token: str
+    expires_in: int
     is_guest: bool
     has_contact_info: bool
     user_name: Optional[str] = None
@@ -171,8 +173,16 @@ class ChatResetRequest(BaseModel):
     session_id: str
 
 
+class ChatSessionResponse(BaseModel):
+    session_id: str
+    session_token: str
+    expires_in: int
+
+
 class ChatResetResponse(BaseModel):
     success: bool = True
     session_id: str
+    session_token: str
+    expires_in: int
     message: str = "Đã làm mới phiên hội thoại thành công."
 

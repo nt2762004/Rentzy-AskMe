@@ -9,9 +9,9 @@ import uuid
 import logging
 from pathlib import Path
 from typing import Optional, List, Dict, Any
-from fastapi import APIRouter, BackgroundTasks, Depends, UploadFile, File, Form, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, UploadFile, File, Form, HTTPException, status
 
-from app.core.auth import verify_admin_access
+from app.core.auth import require_session_access, verify_admin_access
 from app.services.embedder import validate_and_process_image
 from app.services.catalog_sync import catalog_sync_service
 from app.services.catalog_visual_retrieval import catalog_visual_retrieval_service
@@ -79,6 +79,7 @@ def catalog_visual_sync_status(_admin: bool = Depends(verify_admin_access)):
     response_model=VisualSearchResponse,
 )
 async def visual_product_search(
+    x_rentzy_session_token: str | None = Header(default=None, alias="X-Rentzy-Session-Token"),
     image: UploadFile = File(..., description="File hình ảnh trang phục (PNG, JPG, WEBP, tối đa 5MB)"),
     session_id: str = Form(..., description="Mã phiên hội thoại (UUID)"),
     message: Optional[str] = Form(None, description="Yêu cầu / câu hỏi đi kèm"),
@@ -93,6 +94,7 @@ async def visual_product_search(
     5. Lưu vector ảnh vào session để phục vụ câu hỏi nối tiếp (follow-up).
     6. Trả về danh sách thẻ sản phẩm cùng câu trả lời tư vấn tự nhiên.
     """
+    require_session_access(session_id, x_rentzy_session_token)
     t_start = time.perf_counter()
     try:
         # 1. Đọc và kiểm tra kích thước file
