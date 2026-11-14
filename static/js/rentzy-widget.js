@@ -23,6 +23,8 @@
 
   window.RentzyWidgetInitialized = true;
 
+  const ASSISTANT_DISPLAY_NAME = "RenzieAI";
+
   /* ============================================================
      API ORIGIN
      ============================================================ */
@@ -70,7 +72,7 @@
      CSS INJECTION (LINK + INLINE CRITICAL FALLBACK)
      ============================================================ */
 
-  const cssHref = `${assetBaseUrl}/static/css/rentzy-widget.css?v=7.3`;
+  const cssHref = `${assetBaseUrl}/static/css/rentzy-widget.css?v=7.17`;
 
   if (!document.querySelector(`link[data-rentzy-widget-css="true"]`) && !document.querySelector(`link[href*="rentzy-widget.css"]`)) {
     const link = document.createElement("link");
@@ -86,6 +88,7 @@
     styleEl.textContent = `
       #rentzy-widget-root {
         --rw-fab-size: 58px !important;
+        --rw-launcher-cycle-duration: 5s;
         --rw-window-w: 490px !important;
         --rw-window-h: 670px !important;
         position: fixed !important;
@@ -101,55 +104,138 @@
         width: 58px !important;
         height: 58px !important;
         border-radius: 50% !important;
-        background: linear-gradient(135deg, #e05263 0%, #b82e42 100%) !important;
+        background: linear-gradient(135deg, #ef9f84 0%, #ee7c55 100%) !important;
         color: #ffffff !important;
         border: none !important;
-        box-shadow: 0 8px 24px rgba(224, 82, 99, 0.4) !important;
+        box-shadow: 0 8px 24px rgba(189, 89, 56, 0.24) !important;
         cursor: pointer !important;
         pointer-events: auto !important;
         display: flex !important;
         align-items: center !important;
         justify-content: center !important;
         z-index: 99999 !important;
-        animation: rw-btn-breathe 4s ease-in-out infinite !important;
       }
-      .rw-launcher-btn svg {
-        width: 26px !important;
-        height: 26px !important;
-        fill: #ffffff !important;
+      .rw-launcher-btn .rw-mascot-icon {
+        width: 43px !important;
+        height: 43px !important;
+        overflow: visible !important;
+        flex: none !important;
       }
-      .rw-launcher-badge {
-        position: absolute !important;
-        top: -2px !important;
-        right: -2px !important;
-        background: #c5a059 !important;
-        color: #ffffff !important;
-        font-size: 10px !important;
-        font-weight: 700 !important;
-        padding: 2px 6px !important;
-        border-radius: 10px !important;
-        border: 2px solid #ffffff !important;
-        line-height: 1 !important;
-        box-shadow: 0 2px 6px rgba(0, 0, 0, 0.15) !important;
+      .rw-launcher-btn .rw-mascot-eyes {
+        transform-box: fill-box !important;
+        transform-origin: center !important;
+        animation: rw-mascot-blink var(--rw-launcher-cycle-duration) ease-in-out infinite !important;
+      }
+      .rw-launcher-btn .rw-mascot-hanger {
+        animation: rw-mascot-hanger-cycle var(--rw-launcher-cycle-duration) ease-in-out infinite !important;
+      }
+      .rw-launcher-btn .rw-mascot-dress {
+        opacity: 0;
+        transform-origin: 24px 20px !important;
+        animation: rw-mascot-dress-cycle var(--rw-launcher-cycle-duration) ease-in-out infinite !important;
       }
       .rw-launcher-btn::before {
         content: "" !important;
         position: absolute !important;
-        inset: -5px !important;
+        inset: -6px !important;
         border-radius: 50% !important;
-        background: radial-gradient(circle, rgba(224, 82, 99, 0.45) 0%, rgba(197, 160, 89, 0.35) 60%, transparent 100%) !important;
+        border: 2px solid rgba(238, 124, 85, 0.88) !important;
+        box-shadow: 0 0 0 3px rgba(239, 159, 132, 0.26), 0 0 18px 5px rgba(239, 159, 132, 0.36) !important;
         z-index: -1 !important;
-        animation: rw-pulse-ring 2.8s cubic-bezier(0.25, 1, 0.5, 1) infinite !important;
         pointer-events: none !important;
+        opacity: 0;
+        animation: rw-launcher-halo var(--rw-launcher-cycle-duration) ease-out infinite !important;
       }
-      @keyframes rw-pulse-ring {
-        0% { transform: scale(0.92); opacity: 0.85; }
-        60%, 100% { transform: scale(1.42); opacity: 0; }
+      @keyframes rw-launcher-halo {
+        0%, 18%, 100% { opacity: 0; transform: scale(1); }
+        24% { opacity: 1; transform: scale(1.08); }
+        39% { opacity: 0; transform: scale(1.28); }
+        40%, 99% { opacity: 0; transform: scale(1); }
       }
-      @keyframes rw-btn-breathe {
-        0%, 100% { transform: scale(1); }
-        50%      { transform: scale(1.07); }
+      .rw-launcher-btn:focus-visible {
+        outline: 3px solid #934224 !important;
+        outline-offset: 3px !important;
       }
+      #rentzy-widget-root.rw-is-open .rw-launcher-btn .rw-mascot-eyes,
+      #rentzy-widget-root.rw-is-open .rw-launcher-btn .rw-mascot-hanger,
+      #rentzy-widget-root.rw-is-open .rw-launcher-btn .rw-mascot-dress,
+      #rentzy-widget-root.rw-is-open .rw-launcher-btn::before {
+        animation-play-state: paused !important;
+      }
+      @keyframes rw-mascot-blink {
+        0%, 5%, 8%, 80%, 83%, 100% { transform: scaleY(1); }
+        6.5%, 81.5% { transform: scaleY(0.12); }
+      }
+      @keyframes rw-mascot-hanger-cycle {
+        0%, 10%, 72%, 100% { opacity: 1; }
+        22%, 62% { opacity: 0; }
+      }
+      @keyframes rw-mascot-dress-cycle {
+        0%, 10%, 73%, 100% { opacity: 0; transform: translateY(8px) scale(0.86); }
+        23% { opacity: 1; transform: translateY(0) scale(1); }
+        29% { opacity: 1; transform: rotate(-4deg); }
+        35% { opacity: 1; transform: rotate(2deg); }
+        41%, 62% { opacity: 1; transform: rotate(0deg); }
+      }
+      .rw-avatar--animated .rw-mascot-icon {
+        transform-origin: 50% 70%;
+        animation: rw-header-mascot-tilt var(--rw-launcher-cycle-duration) ease-in-out infinite;
+        animation-play-state: paused;
+      }
+      .rw-avatar--animated .rw-mascot-eyes {
+        transform-box: fill-box;
+        transform-origin: center;
+        animation: rw-mascot-blink var(--rw-launcher-cycle-duration) ease-in-out infinite;
+        animation-play-state: paused;
+      }
+      #rentzy-widget-root.rw-is-open .rw-avatar--animated .rw-mascot-icon,
+      #rentzy-widget-root.rw-is-open .rw-avatar--animated .rw-mascot-eyes {
+        animation-play-state: running;
+      }
+      @keyframes rw-header-mascot-tilt {
+        0%, 14%, 46%, 100% { transform: rotate(0) translateY(0); }
+        21% { transform: rotate(-5deg) translateY(-1px); }
+        31% { transform: rotate(4deg) translateY(-1px); }
+        40% { transform: rotate(-2deg) translateY(0); }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .rw-launcher-btn,
+        .rw-launcher-btn::before,
+        .rw-launcher-btn .rw-mascot-eyes,
+        .rw-launcher-btn .rw-mascot-hanger,
+        .rw-launcher-btn .rw-mascot-dress,
+        .rw-avatar--animated .rw-mascot-icon,
+        .rw-avatar--animated .rw-mascot-eyes,
+        #rentzy-widget-root .rw-launcher-tooltip,
+        #rentzy-widget-root .rw-tooltip-emoji,
+        #rentzy-widget-root .rw-tooltip-shimmer::before {
+          animation: none !important;
+          transition: none !important;
+        }
+        .rw-launcher-btn .rw-mascot-hanger { opacity: 1 !important; }
+        .rw-launcher-btn .rw-mascot-dress { opacity: 0 !important; transform: none !important; }
+        .rw-launcher-btn::before { opacity: 0.32 !important; transform: none !important; }
+      }
+      .rw-avatar,
+      .rw-bot-icon {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex: none;
+        border: 1px solid #ee7c55;
+        border-radius: 50%;
+        background: linear-gradient(135deg, #ef9f84 0%, #ee7c55 100%);
+      }
+      .rw-avatar { width: 31px; height: 31px; }
+      .rw-bot-icon { width: 26px; height: 26px; }
+      .rw-avatar .rw-mascot-icon,
+      .rw-bot-icon .rw-mascot-icon {
+        display: block;
+        width: 100%;
+        height: 100%;
+        flex: none;
+      }
+      .rw-mascot-icon--static .rw-mascot-dress { display: none !important; }
       .rw-chat-window {
         position: fixed !important;
 
@@ -229,11 +315,11 @@
         gap: 8px !important;
         padding: 8px 12px 8px 14px !important;
         max-width: 320px !important;
-        background: linear-gradient(135deg, #1f1d1a 0%, #2f2a24 100%) !important;
-        color: #fff !important;
-        border: 1px solid rgba(197, 160, 89, 0.5) !important;
+        background: #ffffff !important;
+        color: #2d2a29 !important;
+        border: 1px solid #ef9f84 !important;
         border-radius: 20px !important;
-        box-shadow: 0 10px 28px rgba(26, 24, 23, 0.25), 0 2px 8px rgba(197, 160, 89, 0.18) !important;
+        box-shadow: 0 10px 28px rgba(26, 24, 23, 0.14), 0 2px 8px rgba(239, 159, 132, 0.18) !important;
         font-size: 12px !important;
         font-weight: 600 !important;
         white-space: nowrap !important;
@@ -251,9 +337,9 @@
         right: 22px !important;
         width: 10px !important;
         height: 10px !important;
-        background: #27231f !important;
-        border-right: 1px solid rgba(197, 160, 89, 0.5) !important;
-        border-bottom: 1px solid rgba(197, 160, 89, 0.5) !important;
+        background: #ffffff !important;
+        border-right: 1px solid #ef9f84 !important;
+        border-bottom: 1px solid #ef9f84 !important;
         transform: rotate(45deg) !important;
       }
       .rw-launcher-tooltip.rw-show {
@@ -264,28 +350,29 @@
       @keyframes rw-tooltip-invite {
         0%, 100% {
           transform: translateY(0) scale(1);
-          box-shadow: 0 8px 24px rgba(26, 24, 23, 0.28), 0 0 12px rgba(197, 160, 89, 0.25);
-          border-color: rgba(197, 160, 89, 0.5);
+          box-shadow: 0 8px 24px rgba(26, 24, 23, 0.14), 0 0 12px rgba(239, 159, 132, 0.18);
+          border-color: #ef9f84;
         }
         25% {
           transform: translateY(-9px) scale(1.05);
-          box-shadow: 0 16px 36px rgba(26, 24, 23, 0.38), 0 0 22px rgba(224, 82, 99, 0.5);
-          border-color: #e05263;
+          box-shadow: 0 16px 36px rgba(26, 24, 23, 0.2), 0 0 22px rgba(239, 159, 132, 0.3);
+          border-color: #ee7c55;
         }
         50% {
           transform: translateY(-3px) scale(1.02);
-          box-shadow: 0 10px 26px rgba(26, 24, 23, 0.3), 0 0 14px rgba(197, 160, 89, 0.35);
-          border-color: #dfba73;
+          box-shadow: 0 10px 26px rgba(26, 24, 23, 0.16), 0 0 14px rgba(239, 159, 132, 0.22);
+          border-color: #ef9f84;
         }
         70% {
           transform: translateY(-7px) scale(1.04);
-          box-shadow: 0 14px 32px rgba(26, 24, 23, 0.34), 0 0 18px rgba(224, 82, 99, 0.42);
-          border-color: #e05263;
+          box-shadow: 0 14px 32px rgba(26, 24, 23, 0.18), 0 0 18px rgba(239, 159, 132, 0.28);
+          border-color: #ee7c55;
         }
       }
       .rw-launcher-tooltip:hover {
         animation-play-state: paused !important;
-        border-color: #c5a059 !important;
+        border-color: #ee7c55 !important;
+        background: #fff4ef !important;
       }
       .rw-tooltip-shimmer {
         position: absolute !important;
@@ -301,7 +388,7 @@
         left: -120% !important;
         width: 65% !important;
         height: 100% !important;
-        background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.22), transparent) !important;
+        background: linear-gradient(90deg, transparent, rgba(239, 159, 132, 0.2), transparent) !important;
         transform: skewX(-25deg) !important;
         animation: rw-shimmer-sweep 3.6s infinite ease-in-out !important;
       }
@@ -348,11 +435,11 @@
       .rw-tooltip-text {
         font-size: 12px !important;
         font-weight: 600 !important;
-        color: #f7e6c4 !important;
+        color: #2d2a29 !important;
         letter-spacing: 0.2px !important;
       }
       .rw-launcher-tooltip:hover .rw-tooltip-text {
-        color: #ffffff !important;
+        color: #2d2a29 !important;
       }
       .rw-tooltip-close {
         width: 18px !important;
@@ -363,16 +450,16 @@
         padding: 0 !important;
         border: none !important;
         border-radius: 50% !important;
-        background: rgba(255, 255, 255, 0.1) !important;
-        color: rgba(255, 255, 255, 0.7) !important;
+        background: #f5f5f5 !important;
+        color: #6b6560 !important;
         cursor: pointer !important;
         font-size: 13px !important;
         line-height: 1 !important;
         margin-left: 2px !important;
       }
       .rw-tooltip-close:hover {
-        background: rgba(224, 82, 99, 0.4) !important;
-        color: #fff !important;
+        background: #ef9f84 !important;
+        color: #2d2a29 !important;
       }
       #rentzy-widget-root.rw-is-open .rw-launcher-tooltip {
         opacity: 0 !important;
@@ -392,7 +479,7 @@
         justify-content: space-between !important;
         padding: 7px 9px !important;
         background: #ffffff !important;
-        border: 1px solid rgba(197, 160, 89, 0.35) !important;
+        border: 1px solid rgba(238, 124, 85, 0.35) !important;
         border-radius: 9px !important;
         cursor: pointer !important;
         text-align: left !important;
@@ -403,10 +490,10 @@
         font-family: inherit !important;
       }
       .rw-welcome-chip:hover {
-        background: #fff0f2 !important;
-        border-color: #e05263 !important;
+        background: #fff4ef !important;
+        border-color: #bd5938 !important;
         transform: translateY(-1px) !important;
-        box-shadow: 0 3px 8px rgba(224, 82, 99, 0.12) !important;
+        box-shadow: 0 3px 8px rgba(239, 159, 132, 0.12) !important;
       }
       .rw-wchip-label {
         font-size: 11.5px !important;
@@ -415,7 +502,7 @@
         line-height: 1.25 !important;
       }
       .rw-welcome-chip:hover .rw-wchip-label {
-        color: #b82e42 !important;
+        color: #934224 !important;
       }
       .rw-wchip-badge {
         font-size: 8px !important;
@@ -431,8 +518,8 @@
         line-height: 1.1 !important;
       }
       .rw-welcome-chip:hover .rw-wchip-badge {
-        background: rgba(224, 82, 99, 0.12) !important;
-        color: #b82e42 !important;
+        background: rgba(239, 159, 132, 0.12) !important;
+        color: #934224 !important;
       }
       .rw-quick-replies {
         display: flex !important;
@@ -449,10 +536,10 @@
         justify-content: space-between !important;
         width: 100% !important;
         padding: 7px 11px !important;
-        border: 1px solid rgba(197, 160, 89, 0.35) !important;
+        border: 1px solid rgba(238, 124, 85, 0.35) !important;
         border-radius: 8px !important;
-        background: #faf5eb !important;
-        color: #8c6b2d !important;
+        background: #fff4ef !important;
+        color: #934224 !important;
         font-size: 11.5px !important;
         font-weight: 600 !important;
         line-height: 1.3 !important;
@@ -463,10 +550,10 @@
         transition: all 0.16s ease !important;
       }
       .rw-pill-btn:hover {
-        background: #c5a059 !important;
+        background: #bd5938 !important;
         color: #ffffff !important;
         transform: translateX(2px) !important;
-        box-shadow: 0 2px 6px rgba(197, 160, 89, 0.25) !important;
+        box-shadow: 0 2px 6px rgba(238, 124, 85, 0.25) !important;
       }
       .rw-pill-btn.rw-pill-is-upcoming {
         border-color: rgba(156, 149, 142, 0.35) !important;
@@ -475,7 +562,7 @@
       }
       .rw-pill-btn.rw-pill-is-upcoming:hover {
         background: #ede9e3 !important;
-        border-color: #c5a059 !important;
+        border-color: #ee7c55 !important;
         color: #1a1817 !important;
       }
       .rw-pill-badge {
@@ -500,13 +587,13 @@
         padding: 7px 11px !important;
         margin: 4px 0 2px 0 !important;
         border-radius: 9px !important;
-        background: #fdfbf7 !important;
-        color: #4a3610 !important;
-        border: 1px solid rgba(197, 160, 89, 0.45) !important;
+        background: #fff9f6 !important;
+        color: #2d2a29 !important;
+        border: 1px solid rgba(238, 124, 85, 0.45) !important;
         font-size: 12px !important;
         line-height: 1.4 !important;
         text-decoration: none !important;
-        box-shadow: 0 1.5px 5px rgba(197, 160, 89, 0.1) !important;
+        box-shadow: 0 1.5px 5px rgba(238, 124, 85, 0.1) !important;
         transition: all 0.18s ease !important;
         width: 100% !important;
         box-sizing: border-box !important;
@@ -514,11 +601,11 @@
       .rw-contact-badge:hover,
       .rw-phone-badge:hover,
       .rw-address-badge:hover {
-        background: #fcf6eb !important;
-        border-color: #c5a059 !important;
-        color: #382705 !important;
+        background: #fff4ef !important;
+        border-color: #ee7c55 !important;
+        color: #2d2a29 !important;
         transform: translateY(-1px) !important;
-        box-shadow: 0 3px 9px rgba(197, 160, 89, 0.22) !important;
+        box-shadow: 0 3px 9px rgba(238, 124, 85, 0.22) !important;
       }
       .rw-contact-main,
       .rw-addr-main {
@@ -534,10 +621,10 @@
         margin-top: 2px !important;
       }
       .rw-phone-badge .rw-hl-icon {
-        color: #e05263 !important;
+        color: #bd5938 !important;
       }
       .rw-address-badge .rw-hl-icon {
-        color: #c5a059 !important;
+        color: #ee7c55 !important;
       }
       .rw-contact-text,
       .rw-addr-text {
@@ -557,19 +644,19 @@
       }
       .rw-phone-badge .rw-contact-hint,
       .rw-phone-badge .rw-addr-hint {
-        color: #e05263 !important;
+        color: #bd5938 !important;
       }
       .rw-address-badge .rw-contact-hint,
       .rw-address-badge .rw-addr-hint {
-        color: #b3862b !important;
+        color: #934224 !important;
       }
       .rw-phone-badge:hover .rw-contact-hint,
       .rw-phone-badge:hover .rw-addr-hint {
-        color: #b82e42 !important;
+        color: #934224 !important;
       }
       .rw-address-badge:hover .rw-contact-hint,
       .rw-address-badge:hover .rw-addr-hint {
-        color: #e05263 !important;
+        color: #bd5938 !important;
       }
       .rw-membership-card {
         margin-top: 10px !important;
@@ -585,8 +672,8 @@
         padding: 9px 13px !important;
         border-radius: 9px !important;
         background: linear-gradient(135deg, #1f1d1a 0%, #2f2a24 100%) !important;
-        color: #f7e6c4 !important;
-        border: 1px solid #c5a059 !important;
+        color: #fff4ef !important;
+        border: 1px solid #ee7c55 !important;
         text-decoration: none !important;
         font-size: 12px !important;
         font-weight: 600 !important;
@@ -597,9 +684,9 @@
       .rw-membership-btn:hover {
         background: linear-gradient(135deg, #2b2722 0%, #3d362e 100%) !important;
         color: #ffffff !important;
-        border-color: #dfba73 !important;
+        border-color: #ef9f84 !important;
         transform: translateY(-1.5px) !important;
-        box-shadow: 0 5px 14px rgba(197, 160, 89, 0.28) !important;
+        box-shadow: 0 5px 14px rgba(238, 124, 85, 0.28) !important;
       }
       .rw-mbtn-left {
         display: flex !important;
@@ -623,7 +710,7 @@
         width: 14px !important;
         height: 14px !important;
         flex-shrink: 0 !important;
-        color: #c5a059 !important;
+        color: #ee7c55 !important;
         transition: transform 0.18s ease !important;
       }
       .rw-membership-btn:hover .rw-mbtn-arrow {
@@ -633,22 +720,22 @@
       .rw-section-header {
         margin: 11px 0 5px 0 !important;
         padding: 3px 0 3px 9px !important;
-        border-left: 3px solid #c5a059 !important;
+        border-left: 3px solid #ee7c55 !important;
         line-height: 1.48 !important;
       }
       .rw-package-header {
-        background: linear-gradient(90deg, rgba(197, 160, 89, 0.12) 0%, transparent 100%) !important;
+        background: linear-gradient(90deg, rgba(238, 124, 85, 0.12) 0%, transparent 100%) !important;
         border-radius: 0 6px 6px 0 !important;
         padding: 4px 0 4px 10px !important;
         margin: 12px 0 6px 0 !important;
       }
       .rw-package-header .rw-sec-title {
-        color: #7a1f2c !important;
+        color: #934224 !important;
         font-weight: 800 !important;
         letter-spacing: 0.25px !important;
       }
       .rw-group-header {
-        border-left: 3px solid #7a1f2c !important;
+        border-left: 3px solid #934224 !important;
         margin-top: 14px !important;
       }
       .rw-sec-title {
@@ -662,7 +749,7 @@
         justify-content: center !important;
         width: 17px !important;
         height: 17px !important;
-        background: #c5a059 !important;
+        background: #bd5938 !important;
         color: #ffffff !important;
         border-radius: 50% !important;
         font-size: 10px !important;
@@ -685,7 +772,7 @@
         line-height: 1.5 !important;
       }
       .rw-sub-bullet-dot {
-        color: #e05263 !important;
+        color: #bd5938 !important;
         font-size: 13px !important;
         font-weight: 700 !important;
         flex-shrink: 0 !important;
@@ -704,9 +791,9 @@
       .rw-note-box {
         margin: 7px 0 !important;
         padding: 6px 11px !important;
-        background: #fdfaf5 !important;
-        border: 1px dashed rgba(197, 160, 89, 0.45) !important;
-        border-left: 3px solid #c5a059 !important;
+        background: #fff9f6 !important;
+        border: 1px dashed rgba(238, 124, 85, 0.45) !important;
+        border-left: 3px solid #ee7c55 !important;
         border-radius: 6px !important;
         font-size: 12px !important;
         line-height: 1.52 !important;
@@ -714,7 +801,7 @@
       }
       .rw-note-label {
         font-weight: 700 !important;
-        color: #9a7a3e !important;
+        color: #934224 !important;
         margin-right: 4px !important;
       }
       .rw-note-content {
@@ -1029,6 +1116,33 @@
     `;
   }
 
+  function buildMascotIconHTML(isStatic = false) {
+    return `
+      <svg class="rw-mascot-icon${isStatic ? " rw-mascot-icon--static" : ""}" viewBox="${isStatic ? "4 3 40 40" : "0 0 48 48"}" aria-hidden="true" focusable="false">
+        <g class="rw-mascot-hanger">
+          <path d="M23.8 14 6.6 28.7c-1.7 1.5-.7 4.3 1.6 4.3h31.2c2.3 0 3.3-2.8 1.6-4.3L23.8 14Z" fill="#fff8f0" stroke="#934224" stroke-width="1.5" stroke-linejoin="round"/>
+          <path d="M11 30.2h25.6" stroke="#e9b0a6" stroke-width="1.2" stroke-linecap="round" opacity=".65"/>
+          <g class="rw-mascot-eyes" fill="#552b38">
+            <ellipse cx="19.7" cy="25.4" rx="1.1" ry="1.4"/>
+            <ellipse cx="27.7" cy="25.4" rx="1.1" ry="1.4"/>
+          </g>
+          <path d="M21.2 28c1.4 1.6 3.7 1.6 5.1 0" fill="none" stroke="#934224" stroke-width="1.3" stroke-linecap="round"/>
+          <circle cx="15.9" cy="27.8" r="1.4" fill="#fcbaa4" opacity=".75"/>
+          <circle cx="31.5" cy="27.8" r="1.4" fill="#fcbaa4" opacity=".75"/>
+          <path d="M18 34.5c-.8 3.4-1.8 5.6-3.8 7M29.5 34.5c.8 3.4 1.8 5.6 3.8 7" fill="none" stroke="#fff8f0" stroke-width="2.3" stroke-linecap="round"/>
+          <path d="M37.5 16.8 34 13.5c-2-1.9.5-4.5 2.5-2.7l1 1 1-1c2-1.8 4.5.8 2.5 2.7l-3.5 3.3Z" fill="#fff4ef" stroke="#934224" stroke-width=".9"/>
+        </g>
+        <g class="rw-mascot-dress">
+          <path d="M17.5 17.5 21 19l3 1 3-1 3.5-1.5 4 4.5-4 3-1 4.5 5.7 10.4c-7.2 3.2-15.2 3.2-22.4 0L18.5 29.5l-1-4.5-4-3 4-4.5Z" fill="#fff8f0" stroke="#934224" stroke-width="1.5" stroke-linejoin="round"/>
+          <path d="M19 28.5c3.4 1.7 6.6 1.7 10 0" fill="none" stroke="#ee7c55" stroke-width="1.5" stroke-linecap="round"/>
+          <path d="M21 19c1.2 2 2.1 3 3 3s1.8-1 3-3" fill="none" stroke="#e9b0a6" stroke-width="1.2" stroke-linecap="round"/>
+          <path d="M19 34.5c2.2 1.2 4.4 1.6 6.6 1.7" fill="none" stroke="#e9b0a6" stroke-width="1" stroke-linecap="round"/>
+        </g>
+        <path d="M23.8 14V11c-2.1-.5-3.1-2-2.7-3.8.4-1.7 2-2.7 3.8-2.4 1.8.3 2.8 1.7 2.5 3.2" fill="none" stroke="#934224" stroke-width="2.8" stroke-linecap="round"/>
+      </svg>
+    `;
+  }
+
   /* ============================================================
      INITIAL WELCOME BUBBLE HTML (IMAGE-FIRST HERO)
      ============================================================ */
@@ -1038,7 +1152,7 @@
     return `
       <div class="rw-welcome-area" id="rw-welcome-card" aria-label="Lời chào Rentzy">
         <div class="rw-msg rw-msg-bot">
-          <div class="rw-bot-icon" aria-hidden="true">R</div>
+          <div class="rw-bot-icon" aria-hidden="true">${buildMascotIconHTML(true)}</div>
           <div class="rw-msg-content">
             <div class="rw-msg-bubble">
               <div class="rw-welcome-text">
@@ -1066,21 +1180,18 @@
 
     root.innerHTML = `
       <!-- LAUNCHER TOOLTIP -->
-      <div class="rw-launcher-tooltip" id="rw-tooltip" role="status" title="Nhấn để trò chuyện cùng Trợ lý thời trang AI">
+      <div class="rw-launcher-tooltip" id="rw-tooltip" role="status" title="Nhấn để trò chuyện cùng ${ASSISTANT_DISPLAY_NAME}">
         <div class="rw-tooltip-shimmer" aria-hidden="true"></div>
         <div class="rw-tooltip-body" id="rw-tooltip-body">
           <span class="rw-tooltip-emoji" aria-hidden="true">😍</span>
-          <span class="rw-tooltip-text">Cần hỗ trợ không người đẹp?</span>
+          <span class="rw-tooltip-text">Chọn đồ cùng mình nhé.</span>
         </div>
         <button class="rw-tooltip-close" id="rw-tooltip-close" type="button" aria-label="Đóng thông báo">&times;</button>
       </div>
 
       <!-- LAUNCHER FAB -->
-      <button class="rw-launcher-btn" id="rw-launcher" type="button" aria-label="Mở Trợ lý thời trang AI" aria-expanded="false">
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm0 14H5.2L4 17.2V4h16v12z"/>
-        </svg>
-        <span class="rw-launcher-badge">AI</span>
+      <button class="rw-launcher-btn" id="rw-launcher" type="button" aria-label="Mở ${ASSISTANT_DISPLAY_NAME}" aria-expanded="false">
+        ${buildMascotIconHTML()}
       </button>
 
       <!-- CHAT WINDOW -->
@@ -1089,18 +1200,18 @@
         id="rw-window"
         role="dialog"
         aria-modal="false"
-        aria-label="Trợ lý thời trang AI"
+        aria-label="${ASSISTANT_DISPLAY_NAME}"
         aria-hidden="true"
       >
         <!-- HEADER -->
         <header class="rw-header">
           <div class="rw-header-profile">
             <div class="rw-avatar-wrapper">
-              <div class="rw-avatar" aria-hidden="true">R</div>
+              <div class="rw-avatar rw-avatar--animated" aria-hidden="true">${buildMascotIconHTML(true)}</div>
               <span class="rw-online-dot" title="Đang trực tuyến" aria-label="Đang trực tuyến"></span>
             </div>
             <div class="rw-header-title">
-              <h4>Trợ lý thời trang AI</h4>
+              <h4>${ASSISTANT_DISPLAY_NAME}</h4>
               <p>Trực tuyến</p>
             </div>
           </div>
@@ -1180,7 +1291,7 @@
               placeholder="Nhập câu hỏi hoặc tải ảnh tìm đồ..."
               rows="1"
               autocomplete="off"
-              aria-label="Nhập câu hỏi cho Rentzy"
+              aria-label="Nhập câu hỏi cho ${ASSISTANT_DISPLAY_NAME}"
             ></textarea>
             <button class="rw-send-btn" id="rw-send" type="button" aria-label="Gửi tin nhắn">
               <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -1853,8 +1964,8 @@
     element.id = "rw-typing";
     element.className = "rw-typing-wrap";
     element.innerHTML = `
-      <div class="rw-bot-icon" aria-hidden="true">R</div>
-      <div class="rw-typing" aria-label="Rentzy đang trả lời">
+      <div class="rw-bot-icon" aria-hidden="true">${buildMascotIconHTML(true)}</div>
+      <div class="rw-typing" aria-label="${ASSISTANT_DISPLAY_NAME} đang trả lời">
         <div class="rw-typing-dot"></div>
         <div class="rw-typing-dot"></div>
         <div class="rw-typing-dot"></div>
@@ -1885,7 +1996,7 @@
     element.id = "rw-visual-progress";
     element.className = "rw-typing-wrap rw-visual-progress-wrap";
     element.innerHTML = `
-      <div class="rw-bot-icon" aria-hidden="true">R</div>
+      <div class="rw-bot-icon" aria-hidden="true">${buildMascotIconHTML(true)}</div>
       <div class="rw-visual-progress-bubble">
         <div class="rw-progress-spinner"></div>
         <div class="rw-progress-text-wrap">
@@ -2060,7 +2171,7 @@
     }
 
     let inner = `
-      <div class="rw-bot-icon" aria-hidden="true">R</div>
+      <div class="rw-bot-icon" aria-hidden="true">${buildMascotIconHTML(true)}</div>
       <div class="rw-msg-content">
         <div class="rw-msg-bubble">
           ${visualResultHtml}
