@@ -40,11 +40,16 @@ class Settings(BaseSettings):
     GEMINI_API_KEY: Optional[str] = None
     GENERAL_LLM_MODEL_NAME: str = "gemini-3.1-flash-lite"
     GENERAL_LLM_FALLBACK_MODELS: list[str] = [
+        "gemini-3.5-flash-lite",
         "gemini-3.5-flash",
         "gemini-3.6-flash",
     ]
     VISUAL_LLM_MODEL_NAME: str = "gemini-3.5-flash"
-    VISUAL_LLM_FALLBACK_MODELS: list[str] = ["gemini-3.6-flash"]
+    VISUAL_LLM_FALLBACK_MODELS: list[str] = [
+        "gemini-3.6-flash",
+        "gemini-3.8-flash",
+        "gemini-4-hydrogen",
+    ]
     EMBEDDING_MODEL_NAME: str = "gemini-embedding-2"
     EMBEDDING_DIMENSION: int = 3072
     GEMINI_EMBEDDING_RPM_LIMIT: int = 100

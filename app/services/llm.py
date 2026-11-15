@@ -5,6 +5,7 @@ Tự động chuyển đổi mượt mà khi gặp lỗi 503 UNAVAILABLE, high d
 """
 
 import logging
+import re
 from typing import Any, List, Optional
 from google import genai
 from google.genai import types
@@ -71,6 +72,24 @@ class LLMService:
             or "timeout" in err_str
         )
 
+    @staticmethod
+    def _config_for_model(
+        config: Optional[types.GenerateContentConfig], model_name: str
+    ) -> Optional[types.GenerateContentConfig]:
+        """Adapt generation settings for Gemini versions that ignore sampling controls."""
+        if config is None:
+            return None
+        match = re.match(r"^gemini-(\d+)(?:\.(\d+))?(?:-|$)", model_name.lower())
+        if not match:
+            return config
+        major, minor = int(match.group(1)), int(match.group(2) or 0)
+        if major < 4 and (major != 3 or minor < 8):
+            return config
+        values = config.model_dump(exclude_none=True)
+        for field in ("temperature", "top_p", "top_k"):
+            values.pop(field, None)
+        return types.GenerateContentConfig(**values)
+
     def generate_content(
         self,
         contents: Any,
@@ -100,7 +119,7 @@ class LLMService:
                         self.client.models.generate_content,
                         model=model_name,
                         contents=contents,
-                        config=config,
+                        config=self._config_for_model(config, model_name),
                     )
                     response = future.result(timeout=timeout)
 
@@ -168,7 +187,7 @@ class LLMService:
 
                 chat = self.client.chats.create(
                     model=model_name,
-                    config=chat_config,
+                    config=self._config_for_model(chat_config, model_name),
                 )
                 res = chat.send_message(prompt)
                 if res and res.text:

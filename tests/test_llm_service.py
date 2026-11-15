@@ -11,10 +11,11 @@ from app.core.config import settings
 
 def test_model_pool_order():
     with patch.object(settings, "GENERAL_LLM_MODEL_NAME", "gemini-3.1-flash-lite"), patch.object(
-        settings, "GENERAL_LLM_FALLBACK_MODELS", ["gemini-3.5-flash", "gemini-3.6-flash"]
+        settings, "GENERAL_LLM_FALLBACK_MODELS", ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-3.6-flash"]
     ):
         assert llm_service.get_model_pool() == [
             "gemini-3.1-flash-lite",
+            "gemini-3.5-flash-lite",
             "gemini-3.5-flash",
             "gemini-3.6-flash",
         ]
@@ -28,10 +29,12 @@ def test_visual_pool_never_uses_general_fallbacks():
     ):
         assert llm_service.get_model_pool(
             primary_model="gemini-3.5-flash",
-            fallback_models=["gemini-3.6-flash"],
+            fallback_models=["gemini-3.6-flash", "gemini-3.8-flash", "gemini-4-hydrogen"],
         ) == [
             "gemini-3.5-flash",
             "gemini-3.6-flash",
+            "gemini-3.8-flash",
+            "gemini-4-hydrogen",
         ]
         assert llm_service.get_model_pool(
             primary_model="",
@@ -91,6 +94,74 @@ def test_visual_failover_does_not_downgrade_to_general_model():
         "gemini-3.5-flash",
         "gemini-3.6-flash",
     ]
+
+
+def test_newer_model_config_omits_ignored_sampling_parameters():
+    from google.genai import types
+
+    original = types.GenerateContentConfig(
+        system_instruction="Compare the images",
+        temperature=0.1,
+        top_p=0.8,
+        top_k=20,
+        response_mime_type="application/json",
+    )
+    for model_name in ("gemini-3.8-flash", "gemini-4-hydrogen"):
+        adapted = llm_service._config_for_model(original, model_name)
+        assert adapted.temperature is None
+        assert adapted.top_p is None
+        assert adapted.top_k is None
+        assert adapted.system_instruction == original.system_instruction
+        assert adapted.response_mime_type == "application/json"
+    assert original.temperature == 0.1
+    assert llm_service._config_for_model(original, "gemini-3.6-flash") is original
+
+
+def test_visual_failover_reaches_hydrogen_with_compatible_config():
+    from google.genai import types
+
+    mock_client = MagicMock()
+    mock_client.models.generate_content.side_effect = [
+        RuntimeError("503 UNAVAILABLE"),
+        RuntimeError("503 UNAVAILABLE"),
+        RuntimeError("503 UNAVAILABLE"),
+        MagicMock(text="ok"),
+    ]
+    with patch.object(llm_service, "_client", mock_client):
+        result = llm_service.generate_content(
+            "visual query",
+            config=types.GenerateContentConfig(temperature=0.1, response_mime_type="application/json"),
+            primary_model="gemini-3.5-flash",
+            fallback_models=["gemini-3.6-flash", "gemini-3.8-flash", "gemini-4-hydrogen"],
+        )
+
+    assert result.text == "ok"
+    calls = mock_client.models.generate_content.call_args_list
+    assert [call.kwargs["model"] for call in calls] == [
+        "gemini-3.5-flash",
+        "gemini-3.6-flash",
+        "gemini-3.8-flash",
+        "gemini-4-hydrogen",
+    ]
+    assert calls[0].kwargs["config"].temperature == 0.1
+    assert calls[2].kwargs["config"].temperature is None
+    assert calls[3].kwargs["config"].response_mime_type == "application/json"
+
+
+def test_chat_uses_compatible_config_when_new_model_is_selected():
+    mock_client = MagicMock()
+    mock_chat = MagicMock()
+    mock_chat.send_message.return_value = MagicMock(text="Xin chào")
+    mock_client.chats.create.return_value = mock_chat
+
+    with patch.object(llm_service, "_client", mock_client):
+        reply = llm_service.send_chat_message(
+            "Xin chào", primary_model="gemini-4-hydrogen", fallback_models=[]
+        )
+
+    assert reply == "Xin chào"
+    config = mock_client.chats.create.call_args.kwargs["config"]
+    assert config.temperature is None
 
 
 def test_llm_service_chat_failover_on_429():

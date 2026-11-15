@@ -78,7 +78,11 @@ def test_reranker_success_mock(sample_candidates):
         )
 
         assert generate_content.call_args.kwargs["primary_model"] == "gemini-3.5-flash"
-        assert generate_content.call_args.kwargs["fallback_models"] == ["gemini-3.6-flash"]
+        assert generate_content.call_args.kwargs["fallback_models"] == [
+            "gemini-3.6-flash",
+            "gemini-3.8-flash",
+            "gemini-4-hydrogen",
+        ]
 
         assert len(reranked) == 2
         # P2 được đẩy lên Top 1 dù điểm Cosine ban đầu (0.82) thấp hơn P1 (0.85)
