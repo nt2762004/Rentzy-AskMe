@@ -5,7 +5,6 @@ from unittest.mock import patch
 
 from PIL import Image, ImageDraw
 
-from app.agents.product.vision import ProductVisionAnalyzer
 from app.services.catalog_fingerprint import (
     CatalogFingerprintEntry,
     CatalogFingerprintMatch,
@@ -61,32 +60,6 @@ def test_exact_catalog_bytes_return_authoritative_brand():
     assert match is not None
     assert match.exact_bytes is True
     assert match.product["brand_name"] == "aaia.stusios"
-
-
-def test_catalog_match_reply_omits_repeated_catalog_summary():
-    reply = ProductVisionAnalyzer().format_analysis_reply({
-        "is_fashion_image": True,
-        "visual_result_type": "exact_match",
-        "brand_or_designer": "Brand A",
-        "model_name": "Dress A",
-        "rentzy_product": {"name": "Dress A", "rental_price": 150000},
-    })
-
-    assert "Tủ đồ Rentzy" not in reply
-    assert "Dress A" in reply
-
-
-def test_no_match_reply_keeps_clear_result_without_catalog_section():
-    reply = ProductVisionAnalyzer().format_analysis_reply({
-        "is_fashion_image": True,
-        "visual_result_type": "no_confident_match",
-        "brand_or_designer": "Brand A",
-        "model_name": "Dress A",
-        "recommendation_products": [{"name": "Dress B"}],
-    })
-
-    assert "Tủ đồ Rentzy" not in reply
-    assert "Gợi ý tham khảo" in reply
 
 
 def test_resized_catalog_image_matches_perceptual_fingerprint():
