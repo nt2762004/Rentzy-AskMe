@@ -20,6 +20,13 @@
   --rw-rose-light: #fff4ef;
   --rw-rose-glow: rgba(239, 159, 132, 0.25);
 
+  --rw-button-bg: #f1c7ad;
+  --rw-button-hover: #eebd9d;
+  --rw-button-soft: #fff6f0;
+  --rw-button-soft-hover: #f7ddcc;
+  --rw-button-border: #dfad91;
+  --rw-button-text: #633b2d;
+
   --rw-gold: #ee7c55;
   --rw-gold-dark: #934224;
   --rw-gold-light: #fff4ef;
@@ -624,15 +631,6 @@
   z-index: 4;
 }
 
-.rw-quick-toggle--desktop svg {
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 2;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  transition: transform 200ms var(--rw-ease);
-}
-
 .rw-quick-toggle[aria-expanded="true"] svg {
   transform: rotate(180deg);
 }
@@ -687,18 +685,18 @@
 .rw-quick-action {
   min-height: 38px;
   padding: 8px 11px;
-  border: 1px solid #eeded7;
+  border: 1px solid #ebcdbb;
   border-radius: 999px;
-  background: #fff8f4;
-  color: #7b3c29;
+  background: var(--rw-button-soft);
+  color: var(--rw-button-text);
   font: 600 11.5px/1.3 var(--rw-font);
   cursor: pointer;
   transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease;
 }
 
 .rw-quick-action:hover {
-  border-color: var(--rw-rose);
-  background: var(--rw-rose-light);
+  border-color: var(--rw-button-border);
+  background: var(--rw-button-soft-hover);
 }
 
 .rw-quick-action:focus-visible,
@@ -779,17 +777,17 @@
   min-height: 40px;
   margin-top: 12px;
   padding: 8px 14px;
-  border: 1px solid var(--rw-rose-dark);
+  border: 1px solid var(--rw-button-border);
   border-radius: 10px;
-  background: var(--rw-rose-dark);
-  color: #fff;
+  background: var(--rw-button-bg);
+  color: var(--rw-button-text);
   font: 600 12.5px/1.2 var(--rw-font);
   cursor: pointer;
   transition: background 160ms ease, transform 160ms ease;
 }
 
 .rw-welcome-upload:hover {
-  background: var(--rw-rose);
+  background: var(--rw-button-hover);
   transform: translateY(-1px);
 }
 
@@ -1420,8 +1418,8 @@
 }
 
 .rw-pill-btn:hover {
-  background: var(--rw-rose);
-  color: #fff;
+  background: var(--rw-button-soft-hover);
+  color: var(--rw-button-text);
   transform: translateX(2px);
   box-shadow: 0 2px 6px rgba(238, 124, 85, 0.25);
 }
@@ -1475,8 +1473,8 @@
   padding: 6px;
   border: none;
   border-radius: 5px;
-  background: var(--rw-dark);
-  color: #fff;
+  background: var(--rw-button-bg);
+  color: var(--rw-button-text);
   font-size: 11px;
   font-weight: 600;
   cursor: pointer;
@@ -1484,7 +1482,7 @@
 }
 
 .rw-product-btn:hover {
-  background: var(--rw-rose);
+  background: var(--rw-button-hover);
 }
 
 /* ============================================================
@@ -1514,8 +1512,8 @@
   display: inline-block;
   padding: 5px 10px;
   border-radius: 5px;
-  background: var(--rw-rose);
-  color: #fff;
+  background: var(--rw-button-bg);
+  color: var(--rw-button-text);
   font-size: 11px;
   font-weight: 700;
   text-decoration: none;
@@ -1525,6 +1523,7 @@
 }
 
 .rw-sales-btn:hover {
+  background: var(--rw-button-hover);
   transform: scale(1.03);
 }
 
@@ -1584,15 +1583,15 @@
   justify-content: center;
   border: none;
   border-radius: 50%;
-  background: var(--rw-rose);
-  color: #fff;
+  background: var(--rw-button-bg);
+  color: var(--rw-button-text);
   cursor: pointer;
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.12);
   transition: background 0.15s ease, transform 0.15s var(--rw-ease-bounce);
 }
 
 .rw-send-btn:hover {
-  background: var(--rw-rose-dark);
+  background: var(--rw-button-hover);
   transform: scale(1.05);
 }
 
@@ -1605,7 +1604,7 @@
   width: 15px;
   height: 15px;
   margin-left: 1px;
-  fill: #fff;
+  fill: currentColor;
 }
 
 .rw-send-btn:disabled {
@@ -1938,8 +1937,8 @@
   text-align: center;
   padding: 6px 8px;
   border-radius: 6px;
-  background: var(--rw-dark);
-  color: #fff;
+  background: var(--rw-button-bg);
+  color: var(--rw-button-text);
   font-size: 10.5px;
   font-weight: 600;
   text-decoration: none;
@@ -1948,8 +1947,8 @@
 }
 
 .rw-product-link-btn:hover {
-  background: var(--rw-rose);
-  color: #fff;
+  background: var(--rw-button-hover);
+  color: var(--rw-button-text);
 }
 
 /* ============================================================
@@ -2000,10 +1999,6 @@
 }
 
 @media (max-width: 768px) {
-  .rw-quick-toggle--desktop {
-    display: none;
-  }
-
   .rw-quick-toggle--mobile {
     display: flex;
     align-items: center;

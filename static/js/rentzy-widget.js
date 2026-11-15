@@ -96,7 +96,7 @@
      CSS INJECTION (LINK + INLINE CRITICAL FALLBACK)
      ============================================================ */
 
-  const cssHref = `${assetBaseUrl}/static/css/rentzy-widget.css?v=7.26`;
+  const cssHref = `${assetBaseUrl}/static/css/rentzy-widget.css?v=7.28`;
 
   if (!document.querySelector(`link[data-rentzy-widget-css="true"]`) && !document.querySelector(`link[href*="rentzy-widget.css"]`)) {
     const link = document.createElement("link");
@@ -498,15 +498,6 @@
         flex: 0 0 auto !important;
         z-index: 4 !important;
       }
-      .rw-quick-toggle--desktop svg {
-        width: 16px !important;
-        height: 16px !important;
-        fill: none !important;
-        stroke: currentColor !important;
-        stroke-width: 2 !important;
-        stroke-linecap: round !important;
-        stroke-linejoin: round !important;
-      }
       .rw-quick-toggle[aria-expanded="true"] svg {
         transform: rotate(180deg) !important;
       }
@@ -557,12 +548,16 @@
       .rw-quick-action {
         min-height: 38px !important;
         padding: 8px 11px !important;
-        border: 1px solid #eeded7 !important;
+        border: 1px solid #ebcdbb !important;
         border-radius: 999px !important;
-        background: #fff8f4 !important;
-        color: #7b3c29 !important;
+        background: #fff6f0 !important;
+        color: #633b2d !important;
         font: 600 11.5px/1.3 "Plus Jakarta Sans", Arial, sans-serif !important;
         cursor: pointer !important;
+      }
+      .rw-quick-action:hover {
+        border-color: #dfad91 !important;
+        background: #f7ddcc !important;
       }
       .rw-quick-action:focus-visible,
       .rw-quick-toggle:focus-visible {
@@ -570,7 +565,6 @@
         outline-offset: 2px !important;
       }
       @media (max-width: 768px) {
-        .rw-quick-toggle--desktop { display: none !important; }
         .rw-quick-toggle--mobile {
           display: flex !important;
           align-items: center !important;
@@ -613,8 +607,8 @@
         transition: all 0.16s ease !important;
       }
       .rw-pill-btn:hover {
-        background: #bd5938 !important;
-        color: #ffffff !important;
+        background: #f7ddcc !important;
+        color: #633b2d !important;
         transform: translateX(2px) !important;
         box-shadow: 0 2px 6px rgba(238, 124, 85, 0.25) !important;
       }
@@ -1343,11 +1337,6 @@
               </div>
             </div>
             <div class="rw-header-actions">
-              <button class="rw-quick-toggle rw-quick-toggle--desktop" id="rw-quick-toggle-desktop"
-                type="button" aria-label=${this.quickActionsOpen ? "Đóng thao tác nhanh" : "Mở thao tác nhanh"}
-                aria-expanded=${String(this.quickActionsOpen)} aria-controls="rw-quick-actions-panel">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
-              </button>
               <button id="rw-btn-reset" type="button" title="Bắt đầu cuộc trò chuyện mới"
                 aria-label="Bắt đầu cuộc trò chuyện mới" ?disabled=${this.sending}>
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>
@@ -1591,6 +1580,18 @@
      EVENT LISTENERS SETUP
      ============================================================ */
 
+  let suppressQuickActionsOnInputFocus = false;
+
+  function focusInputWithoutQuickActions(input = document.getElementById("rw-input")) {
+    if (!input) return;
+    suppressQuickActionsOnInputFocus = true;
+    try {
+      input.focus();
+    } finally {
+      suppressQuickActionsOnInputFocus = false;
+    }
+  }
+
   function closeQuickActions(restoreFocus = false) {
     const root = widgetRoot();
     if (!root || !root.quickActionsOpen) return;
@@ -1598,9 +1599,11 @@
     root.quickActionsOpen = false;
     if (restoreFocus) {
       root.updateComplete.then(() => {
-        const toggleId = window.matchMedia("(max-width: 768px)").matches
-          ? "rw-quick-toggle-mobile" : "rw-quick-toggle-desktop";
-        document.getElementById(toggleId)?.focus();
+        if (window.matchMedia("(max-width: 768px)").matches) {
+          document.getElementById("rw-quick-toggle-mobile")?.focus();
+        } else {
+          focusInputWithoutQuickActions();
+        }
       });
     }
   }
@@ -1636,7 +1639,7 @@
     }
 
     if (focusCameFromKeyboard) {
-      widgetRoot()?.updateComplete.then(() => document.getElementById("rw-input")?.focus());
+      widgetRoot()?.updateComplete.then(() => focusInputWithoutQuickActions());
     }
   }
 
@@ -1728,6 +1731,12 @@
     });
 
     if (input) {
+      input.addEventListener("focus", () => {
+        if (!suppressQuickActionsOnInputFocus && isOpen &&
+          window.matchMedia("(min-width: 769px)").matches) {
+          openQuickActions();
+        }
+      });
       input.addEventListener("keydown", (event) => {
         if (event.key === "Enter" && !event.shiftKey) {
           event.preventDefault();
@@ -1853,7 +1862,7 @@
       const root = widgetRoot();
       if (root) root.attachmentPreview = { url: selectedImageDataUrl, name: file.name };
       const input = document.getElementById("rw-input");
-      if (input) input.focus();
+      focusInputWithoutQuickActions(input);
     };
     reader.readAsDataURL(file);
   }
@@ -1939,7 +1948,7 @@
     hideTooltip();
     window.setTimeout(() => {
       const input = document.getElementById("rw-input");
-      if (input) input.focus();
+      focusInputWithoutQuickActions(input);
     }, 180);
   }
 
@@ -1993,7 +2002,7 @@
       if (input) {
         input.value = "";
         input.style.height = "36px";
-        input.focus();
+        focusInputWithoutQuickActions(input);
       }
     } catch (error) {
       console.warn("[RentzyWidget:ResetFailed]", error);
