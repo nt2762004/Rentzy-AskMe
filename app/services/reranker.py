@@ -206,6 +206,8 @@ class VisualProductReranker:
             response = llm_service.generate_content(
                 contents=contents,
                 config=config,
+                primary_model=settings.VISUAL_LLM_MODEL_NAME,
+                fallback_models=settings.VISUAL_LLM_FALLBACK_MODELS,
             )
 
             elapsed_ms = (time.perf_counter() - start_time) * 1000

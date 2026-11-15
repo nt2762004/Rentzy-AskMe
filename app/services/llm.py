@@ -1,9 +1,5 @@
 """
-Unified LLM Service with automatic failover across 4 chosen Gemini models:
-1. gemini-3.1-flash-lite (ưu tiên chính)
-2. gemini-3.5-flash-lite (dự phòng tầng 1)
-3. gemini-3.6-flash (dự phòng tầng 2)
-4. gemini-3.8-flash (dự phòng tầng 3)
+Unified LLM service with configurable model failover.
 
 Tự động chuyển đổi mượt mà khi gặp lỗi 503 UNAVAILABLE, high demand, 429 RATE_LIMIT hoặc quá tải.
 """
@@ -37,18 +33,24 @@ class LLMService:
             self._client = genai.Client(api_key=settings.GEMINI_API_KEY)
         return self._client
 
-    def get_model_pool(self, primary_model: Optional[str] = None) -> List[str]:
-        """Trả về danh sách 4 model theo đúng thứ tự ưu tiên."""
-        primary = primary_model or settings.LLM_MODEL_NAME
-        pool = [primary]
-        fallback_models = getattr(
-            settings,
-            "LLM_FALLBACK_MODELS",
-            ["gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash"],
-        )
-        for m in fallback_models:
-            if m not in pool:
-                pool.append(m)
+    def get_model_pool(
+        self,
+        primary_model: Optional[str] = None,
+        fallback_models: Optional[List[str]] = None,
+    ) -> List[str]:
+        """Return a task's model pool without mixing it with another task's fallbacks."""
+        primary = settings.GENERAL_LLM_MODEL_NAME if primary_model is None else primary_model
+        fallbacks = settings.GENERAL_LLM_FALLBACK_MODELS if fallback_models is None else fallback_models
+        pool: List[str] = []
+        seen: set[str] = set()
+        for model in [primary, *fallbacks]:
+            model = model.strip()
+            key = model.lower()
+            if model and key not in seen:
+                pool.append(model)
+                seen.add(key)
+        if not pool:
+            raise LLMServiceUnavailableError("Không có model LLM khả dụng trong cấu hình.")
         return pool
 
     @staticmethod
@@ -75,13 +77,14 @@ class LLMService:
         config: Optional[types.GenerateContentConfig] = None,
         primary_model: Optional[str] = None,
         timeout: float = 25.0,
+        fallback_models: Optional[List[str]] = None,
     ) -> Any:
         """
         Gọi generate_content với cơ chế tự động chuyển đổi qua lại giữa các model và timeout bảo vệ 25s.
         """
         import concurrent.futures
 
-        models = self.get_model_pool(primary_model)
+        models = self.get_model_pool(primary_model, fallback_models)
         last_error = None
 
         for idx, model_name in enumerate(models):
@@ -140,11 +143,12 @@ class LLMService:
         tools: Optional[List[Any]] = None,
         temperature: float = 0.2,
         primary_model: Optional[str] = None,
+        fallback_models: Optional[List[str]] = None,
     ) -> Optional[str]:
         """
-        Gửi tin nhắn chat kèm Agentic Tool Calling (AFC) có tự động chuyển đổi giữa 4 model.
+        Gửi tin nhắn chat kèm Agentic Tool Calling (AFC) với pool model theo tác vụ.
         """
-        models = self.get_model_pool(primary_model)
+        models = self.get_model_pool(primary_model, fallback_models)
         last_error = None
 
         for idx, model_name in enumerate(models):
@@ -185,7 +189,11 @@ class LLMService:
                 # Nếu là model cuối cùng hoặc lỗi khác, thử cứu vãn bằng generate_content thuần
                 logger.warning("  [LLMService:ChatFailover] Chat thất bại với [%s], fallback sang generate_content...", model_name)
                 try:
-                    res = self.generate_content(contents=prompt, primary_model=model_name)
+                    res = self.generate_content(
+                        contents=prompt,
+                        primary_model=model_name,
+                        fallback_models=[],
+                    )
                     if res and res.text:
                         return res.text.strip()
                 except Exception:
