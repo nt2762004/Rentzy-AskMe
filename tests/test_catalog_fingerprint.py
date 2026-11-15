@@ -5,6 +5,8 @@ from unittest.mock import patch
 
 from PIL import Image, ImageDraw
 
+from app.agents.product.nodes import generate_product_response_node
+from app.agents.product.vision import ProductVisionAnalyzer
 from app.services.catalog_fingerprint import (
     CatalogFingerprintEntry,
     CatalogFingerprintMatch,
@@ -60,6 +62,94 @@ def test_exact_catalog_bytes_return_authoritative_brand():
     assert match is not None
     assert match.exact_bytes is True
     assert match.product["brand_name"] == "aaia.stusios"
+
+
+def test_visual_match_reply_omits_repeated_catalog_summary():
+    reply = ProductVisionAnalyzer().format_analysis_reply({
+        "is_fashion_image": True,
+        "visual_result_type": "exact_match",
+        "brand_or_designer": "Brand A",
+        "model_name": "Dress A",
+        "rentzy_product": {"name": "Dress A", "rental_price": 150000},
+    })
+
+    assert reply == "**Đã tìm thấy đúng mẫu tại Rentzy**"
+
+
+def test_visual_similar_reply_does_not_claim_an_exact_match():
+    reply = ProductVisionAnalyzer().format_analysis_reply({
+        "is_fashion_image": True,
+        "visual_result_type": "similar_match",
+        "rentzy_product": {"name": "Dress A"},
+    })
+
+    assert reply == "**Tìm thấy mẫu tương tự tại Rentzy**"
+
+
+def test_visual_no_match_reply_keeps_clear_result_without_catalog_section():
+    reply = ProductVisionAnalyzer().format_analysis_reply({
+        "is_fashion_image": True,
+        "visual_result_type": "no_confident_match",
+        "brand_or_designer": "Brand A",
+        "model_name": "Dress A",
+        "recommendation_products": [{"name": "Dress B"}],
+    })
+
+    assert "Chưa xác nhận được đúng mẫu" in reply
+    assert "thiết kế tham khảo" in reply
+    assert "Brand A" not in reply
+    assert "Dress A" not in reply
+    assert "Google Lens" not in reply
+
+
+def test_visual_no_match_without_recommendations_asks_for_a_clearer_photo():
+    reply = ProductVisionAnalyzer().format_analysis_reply({
+        "is_fashion_image": True,
+        "visual_result_type": "no_confident_match",
+        "brand_or_designer": "Unverified Brand",
+        "model_name": "Unverified Dress",
+    })
+
+    assert "gửi ảnh rõ hơn" in reply
+    assert "Unverified Brand" not in reply
+    assert "Unverified Dress" not in reply
+
+
+def test_visual_fallback_recommendations_use_the_same_customer_facing_copy():
+    analysis = {
+        "is_fashion_image": True,
+        "visual_result_type": "no_confident_match",
+        "brand_or_designer": "Unverified Brand",
+        "model_name": "Unverified Dress",
+    }
+    vision_result = {
+        "visual_result_type": "no_confident_match",
+        "analysis": analysis,
+        "reply_message": ProductVisionAnalyzer().format_analysis_reply(analysis),
+    }
+    recommendation = {
+        "product_id": "123",
+        "name": "Reference Dress",
+        "primary_image_url": "https://img.rentzy.vn/reference.jpg",
+        "detail_url": "https://rentzy.vn/product/reference.prod.123",
+    }
+    with patch(
+        "app.agents.product.nodes.product_vision_analyzer.analyze_image",
+        return_value=vision_result,
+    ), patch(
+        "app.agents.product.nodes.find_rentzy_products",
+        return_value=[recommendation],
+    ), patch(
+        "app.agents.product.nodes._build_visual_recommendation_query",
+        return_value="dress",
+    ):
+        result = generate_product_response_node({"image_bytes": b"image", "message": ""})
+
+    assert result["visual_result_type"] == "no_confident_match"
+    assert result["products"] == []
+    assert len(result["recommendation_products"]) == 1
+    assert "thiết kế tham khảo" in result["reply_message"]
+    assert "Unverified Brand" not in result["reply_message"]
 
 
 def test_resized_catalog_image_matches_perceptual_fingerprint():

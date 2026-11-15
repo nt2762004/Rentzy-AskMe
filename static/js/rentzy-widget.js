@@ -2114,9 +2114,9 @@
     if (!widgetRoot()) return;
 
     const visualResultLabels = {
-      exact_match: "Đã tìm thấy đúng sản phẩm Rentzy",
-      similar_match: "Sản phẩm tương tự tại Rentzy",
-      no_confident_match: "Chưa tìm thấy kết quả đủ tin cậy",
+      exact_match: "Đã tìm thấy đúng mẫu tại Rentzy",
+      similar_match: "Tìm thấy mẫu tương tự tại Rentzy",
+      no_confident_match: "Chưa xác nhận được đúng mẫu",
     };
     const visualResultType = Object.prototype.hasOwnProperty.call(
       visualResultLabels,
@@ -2151,31 +2151,30 @@
           ${data.products
           .map((p) => {
             const rentalPrice = Number(p.rental_price);
-            const priceFormatted = p.rental_price != null && Number.isFinite(rentalPrice) && rentalPrice >= 0
+            const hasRentalPrice = p.rental_price != null && Number.isFinite(rentalPrice) && rentalPrice > 0;
+            const priceFormatted = hasRentalPrice
               ? rentalPrice.toLocaleString("vi-VN") + "đ"
               : "Xem giá";
             const sizes = Array.isArray(p.available_sizes) && p.available_sizes.length > 0
               ? p.available_sizes.join(", ")
-              : "Freesize";
-            const scorePercent = p.similarity_score ? Math.round(p.similarity_score * 100) : null;
-            const matchScore = p.match_type === "exact"
-              ? (scorePercent !== null ? `${scorePercent}% khớp mẫu` : "Đúng mẫu")
-              : (scorePercent !== null ? `${scorePercent}% tương đồng` : "Mẫu tương tự");
+              : null;
+            const matchLabel = visualResultType === "exact_match"
+              ? "Đúng mẫu"
+              : visualResultType === "similar_match" ? "Mẫu tương tự" : null;
             const detailUrl = safeHttpUrl(p.product_detail_url, "https://rentzy.vn");
             const imgUrl = safeHttpUrl(p.primary_image_url);
             return `
                 <div class="rw-product-card">
                   <div class="rw-product-img-wrap">
                     <img src="${esc(imgUrl)}" alt="${esc(p.name)}" class="rw-product-img" loading="lazy" />
-                    <span class="rw-product-match-badge">${esc(matchScore)}</span>
+                    ${matchLabel ? `<span class="rw-product-match-badge">${esc(matchLabel)}</span>` : ""}
                   </div>
                   <div class="rw-product-details">
                     <h4 class="rw-product-title" title="${esc(p.name)}">${esc(p.name)}</h4>
                     <div class="rw-product-meta">
-                      <span class="rw-product-price">${priceFormatted}<small>/3N</small></span>
-                      <span class="rw-product-size">Size: ${esc(sizes)}</span>
+                      <span class="rw-product-price">${priceFormatted}${hasRentalPrice ? "<small>/3N</small>" : ""}</span>
+                      ${sizes ? `<span class="rw-product-size">Size: ${esc(sizes)}</span>` : ""}
                     </div>
-                    ${p.rerank_reason ? `<div class="rw-product-reason" title="${esc(p.rerank_reason)}">${esc(p.rerank_reason)}</div>` : ""}
                     <a href="${esc(detailUrl)}" target="_blank" rel="noopener noreferrer" class="rw-product-link-btn">
                       Xem chi tiết ↗
                     </a>
@@ -2199,26 +2198,25 @@
           ${data.recommendation_products
           .map((p) => {
             const rentalPrice = Number(p.rental_price);
-            const hasRentalPrice = p.rental_price != null && Number.isFinite(rentalPrice) && rentalPrice >= 0;
+            const hasRentalPrice = p.rental_price != null && Number.isFinite(rentalPrice) && rentalPrice > 0;
             const priceFormatted = hasRentalPrice ? `${rentalPrice.toLocaleString("vi-VN")}đ` : "Xem giá";
             const sizes = Array.isArray(p.available_sizes) && p.available_sizes.length > 0
               ? p.available_sizes.join(", ")
-              : "Freesize";
+              : null;
             const detailUrl = safeHttpUrl(p.product_detail_url, "https://rentzy.vn");
             const imgUrl = safeHttpUrl(p.primary_image_url);
             return `
                 <div class="rw-product-card rw-recommendation-card">
                   <div class="rw-product-img-wrap">
                     <img src="${esc(imgUrl)}" alt="${esc(p.name)}" class="rw-product-img" loading="lazy" />
-                    <span class="rw-product-match-badge rw-recommendation-badge">Gợi ý tham khảo</span>
+                    <span class="rw-product-match-badge rw-recommendation-badge">Thiết kế tham khảo</span>
                   </div>
                   <div class="rw-product-details">
                     <h4 class="rw-product-title" title="${esc(p.name)}">${esc(p.name)}</h4>
                     <div class="rw-product-meta">
                       <span class="rw-product-price">${priceFormatted}<small>${hasRentalPrice ? "/3N" : ""}</small></span>
-                      <span class="rw-product-size">Size: ${esc(sizes)}</span>
+                      ${sizes ? `<span class="rw-product-size">Size: ${esc(sizes)}</span>` : ""}
                     </div>
-                    <div class="rw-product-reason">${esc(p.recommendation_reason || "Thiết kế khác tại Rentzy")}</div>
                     <a href="${esc(detailUrl)}" target="_blank" rel="noopener noreferrer" class="rw-product-link-btn">
                       Xem chi tiết ↗
                     </a>
@@ -2236,7 +2234,7 @@
       <div class="rw-msg-content">
         <div class="rw-msg-bubble">
           ${visualResultHtml}
-          <div class="rw-message-text">${text}</div>
+          ${text ? `<div class="rw-message-text">${text}</div>` : ""}
           ${productsHtml}
           ${recommendationProductsHtml}
     `;
