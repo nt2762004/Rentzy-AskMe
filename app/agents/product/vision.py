@@ -370,6 +370,20 @@ class ProductVisionAnalyzer:
                 "Nàng vui lòng gửi ảnh rõ nét có trang phục để Rentzy tìm mẫu nhé."
             )
 
+        raw_brand = analysis.get("brand_or_designer")
+        brand = (
+            "Thiết kế may đo / Brand chưa công bố"
+            if not raw_brand or is_invalid_brand_name(raw_brand)
+            else raw_brand
+        )
+        model_name = analysis.get("model_name") or "Trang phục dạ hội / dự tiệc"
+        brand_line = f"• **Thương hiệu:** {brand}"
+
+        if analysis.get("model_is_unverified"):
+            model_line = f"• **Tên mẫu gợi ý từ Google Lens:** {model_name} (chưa xác minh với catalog Rentzy)"
+        else:
+            model_line = f"• **Mẫu thiết kế / BST:** {model_name}"
+
         visual_result_type = analysis.get("visual_result_type") or (
             "exact_match"
             if (analysis.get("rentzy_product") or {}).get("is_exact_design_match")
@@ -377,19 +391,26 @@ class ProductVisionAnalyzer:
             if analysis.get("rentzy_product")
             else "no_confident_match"
         )
-        if visual_result_type == "exact_match":
-            return "**Đã tìm thấy đúng mẫu tại Rentzy**"
-        if visual_result_type == "similar_match":
-            return "**Tìm thấy mẫu tương tự tại Rentzy**"
-        if analysis.get("recommendation_products"):
-            return (
-                "**Chưa xác nhận được đúng mẫu**\n"
-                "Bạn có thể xem các thiết kế tham khảo bên dưới hoặc gửi ảnh rõ hơn để mình tìm lại."
-            )
-        return (
-            "**Chưa xác nhận được đúng mẫu**\n"
-            "Bạn có thể gửi ảnh rõ hơn để mình tìm lại."
-        )
+        result_heading = {
+            "exact_match": "Đã tìm thấy đúng sản phẩm Rentzy",
+            "similar_match": "Sản phẩm tương tự tại Rentzy",
+            "no_confident_match": "Chưa tìm thấy kết quả đủ tin cậy",
+        }[visual_result_type]
+
+        lines = [
+            f"**{result_heading}**\n",
+            brand_line,
+            model_line,
+        ]
+        product = analysis.get("rentzy_product")
+        recommendation_products = analysis.get("recommendation_products") or []
+        if not product:
+            lines.append("Mình chưa xác nhận được mẫu này trong catalog Rentzy.")
+            if recommendation_products:
+                lines.append(
+                    "• **Gợi ý tham khảo:** Bạn có thể xem các thiết kế gần nhất bên dưới."
+                )
+        return "\n".join(lines)
 
     @staticmethod
     def _build_fallback_response(error_msg: str) -> Dict[str, Any]:

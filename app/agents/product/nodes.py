@@ -574,12 +574,11 @@ def generate_product_response_node(state: ProductAgentState) -> Dict[str, Any]:
                         "match_type": None,
                         "recommendation_reason": recommendation.get("recommendation_reason") or "Thiết kế tham khảo từ catalog Rentzy",
                     })
-                if recommendation_products:
-                    reply = product_vision_analyzer.format_analysis_reply({
-                        **analysis,
-                        "visual_result_type": "no_confident_match",
-                        "recommendation_products": recommendation_products,
-                    })
+                if recommendation_products and "Gợi ý tham khảo" not in reply:
+                    reply += (
+                        "\n• **Gợi ý tham khảo:** Nàng có thể xem thêm một số thiết kế "
+                        "trong catalog Rentzy bên dưới."
+                    )
                 logger.info(
                     "  ├── [CatalogRetrieval:Recommendations] Source=%s Count=%d",
                     recommendation_source,
