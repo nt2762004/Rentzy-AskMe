@@ -403,41 +403,9 @@ class ProductVisionAnalyzer:
             model_line,
         ]
         product = analysis.get("rentzy_product")
-        products = analysis.get("rentzy_products") or ([product] if product else [])
         recommendation_products = analysis.get("recommendation_products") or []
-        if product:
-            rental_price = product.get("rental_price")
-            price_suffix = (
-                f" (Giá thuê niêm yết từ {int(rental_price):,}đ)"
-                if rental_price
-                else ""
-            )
-            if visual_result_type == "exact_match":
-                if len(products) > 1:
-                    prices = [int(item["rental_price"]) for item in products if item.get("rental_price")]
-                    outfit_price = (
-                        f" (Giá thuê niêm yết từng món từ {min(prices):,}đ)"
-                        if prices
-                        else ""
-                    )
-                    lines.append(
-                        f"• **Tủ đồ Rentzy:** Tìm thấy {len(products)} sản phẩm thuộc đúng outfit trong ảnh"
-                        f"{outfit_price}"
-                    )
-                else:
-                    lines.append(
-                        f"• **Tủ đồ Rentzy:** Đúng mẫu trong catalog{price_suffix}"
-                    )
-            elif product.get("match_type") == "same_design_variant":
-                lines.append(
-                    f"• **Tủ đồ Rentzy:** Mẫu cùng thiết kế / phiên bản trong catalog{price_suffix}"
-                )
-            else:
-                lines.append(
-                    f"• **Tủ đồ Rentzy:** Sản phẩm tương tự phù hợp nhất trong catalog{price_suffix}"
-                )
-        else:
-            lines.append("• **Tủ đồ Rentzy:** Chưa tìm thấy mẫu đủ tin cậy trong catalog Rentzy ạ.")
+        if not product:
+            lines.append("Mình chưa xác nhận được mẫu này trong catalog Rentzy.")
             if recommendation_products:
                 lines.append(
                     "• **Gợi ý tham khảo:** Nàng có thể xem thêm một số thiết kế gần nhất trong catalog bên dưới."

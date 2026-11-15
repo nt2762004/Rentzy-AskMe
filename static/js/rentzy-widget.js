@@ -2175,7 +2175,6 @@
                       <span class="rw-product-price">${priceFormatted}<small>/3N</small></span>
                       <span class="rw-product-size">Size: ${esc(sizes)}</span>
                     </div>
-                    ${p.rerank_reason ? `<div class="rw-product-reason" title="${esc(p.rerank_reason)}">${esc(p.rerank_reason)}</div>` : ""}
                     <a href="${esc(detailUrl)}" target="_blank" rel="noopener noreferrer" class="rw-product-link-btn">
                       Xem chi tiết ↗
                     </a>
