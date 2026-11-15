@@ -57,6 +57,11 @@ class Settings(BaseSettings):
     GEMINI_EMBEDDING_BACKGROUND_RPM: int = 60
     GEMINI_EMBEDDING_RATE_MAX_WAIT_SECONDS: float = 90.0
 
+    # Website consultation export. Credentials are supplied by the runtime only.
+    GOOGLE_DRIVE_FOLDER_ID: Optional[str] = None
+    GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON: Optional[str] = None
+    CONSULTATION_EXPORT_RETENTION_DAYS: int = 90
+
     # Catalog-first visual retrieval (production NumPy matrix)
     CATALOG_RETRIEVAL_ENABLED: bool = True
     CATALOG_RETRIEVAL_DIMENSION: int = 768

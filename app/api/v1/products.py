@@ -3,6 +3,7 @@ Product Visual Search API Endpoint.
 Cung cấp API tìm kiếm trang phục bằng hình ảnh kết hợp lọc giá, size và danh mục.
 """
 
+import asyncio
 import re
 import time
 import uuid
@@ -11,13 +12,15 @@ from pathlib import Path
 from typing import Optional, List, Dict, Any
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, UploadFile, File, Form, HTTPException, status
 
-from app.core.auth import require_session_access, verify_admin_access
+from app.core.auth import require_session_access, verify_admin_access, validate_session_token
 from app.services.embedder import validate_and_process_image
 from app.services.catalog_sync import catalog_sync_service
 from app.services.catalog_visual_retrieval import catalog_visual_retrieval_service
 from app.agents.product.graph import run as run_catalog_agent
 from app.agents.product.constraints import parse_user_constraints
 from app.services.session import session_service
+from app.services.consultation_export import enqueue_update, export_enabled
+from app.core.config import settings
 from app.schemas.product import VisualSearchResponse, ProductCard
 
 logger = logging.getLogger(__name__)
@@ -25,6 +28,28 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/products", tags=["Product Visual Search"])
 
 MAX_IMAGE_SIZE_BYTES = 5 * 1024 * 1024  # 5MB
+
+
+def _is_fashion_image_for_offer(image_bytes: bytes, mime_type: str) -> bool:
+    """Only classify uncertain no-match results; catalog matches are already clothing evidence."""
+    if not settings.GEMINI_API_KEY:
+        return False
+    from google.genai import types
+    from app.services.llm import llm_service
+    try:
+        response = llm_service.generate_content(
+            contents=[
+                "Ảnh này có hiển thị rõ trang phục/quần áo để khách hỏi thuê không? Chỉ trả YES hoặc NO.",
+                types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
+            ],
+            primary_model=settings.VISUAL_LLM_MODEL_NAME,
+            fallback_models=settings.VISUAL_LLM_FALLBACK_MODELS,
+            timeout=15.0,
+        )
+        return (response.text or "").strip().upper() == "YES"
+    except Exception:
+        logger.exception("[ConsultationExport:FashionClassificationUnavailable]")
+        return False
 
 
 @router.post("/catalog-sync", summary="Đồng bộ fingerprint từ catalog Rentzy")
@@ -194,6 +219,30 @@ async def visual_product_search(
         elif agent_output.get("focused_product"):
             session_service.set_focused_product(session_id, agent_output["focused_product"])
 
+        # A resolved catalog result or a valid no-match is a clothing-image result.
+        # Unknown/failed vision results do not trigger contact collection.
+        fashion_result = visual_result_type in ("exact_match", "similar_match")
+        if visual_result_type == "no_confident_match":
+            fashion_result = await asyncio.to_thread(_is_fashion_image_for_offer, clean_bytes, detected_mime)
+        if fashion_result:
+            session_service.record_visual_search(session_id, visual_result_type, products, recommendation_products)
+            try:
+                current = session_service.get_session(session_id)
+                if (current.has_contact_info and current.user_profile
+                        and isinstance(x_rentzy_session_token, str)
+                        and validate_session_token(session_id, x_rentzy_session_token)):
+                    from app.services.consultation_export import enqueue_contact
+                    profile = current.user_profile
+                    enqueue_contact(session_id, phone=profile["phone"], name=profile.get("name"), email=profile.get("email"))
+                else:
+                    enqueue_update(session_id)
+            except Exception:
+                logger.exception("[ConsultationExport:EnqueueVisualFailed] Session=%s", session_id)
+        offer_contact = bool(
+            fashion_result and export_enabled()
+            and session_service.mark_contact_invited(session_id)
+        )
+
         elapsed_total_ms = (time.perf_counter() - t_start) * 1000
         logger.info(
             "  └── [CatalogVisualAgent:Done] Hoàn tất qua CatalogAgent sau %.1fms\n"
@@ -213,6 +262,7 @@ async def visual_product_search(
             suggested_options=suggested_options,
             image_url=image_url,
             handled_by="catalog_agent",
+            offer_contact=offer_contact,
         )
 
     except HTTPException:

@@ -75,7 +75,7 @@ ACTION_REGISTRY = ActionRegistry(
         ActionDefinition(
             name="request_consultation",
             handler=handle_request_consultation,
-            required_fields=("full_name", "phone"),
+            required_fields=("phone",),
             requires_verified_identity=True,
             allow_heuristic=True,
             display_text="Tôi muốn liên hệ chuyên viên tư vấn",
@@ -145,7 +145,7 @@ class ActionWorkflowService:
 
         missing = [field for field in definition.required_fields if not arguments.get(field)]
         if definition.requires_verified_identity and not session.has_contact_info:
-            for field in ("full_name", "phone"):
+            for field in ("phone",):
                 if field not in missing:
                     missing.append(field)
 
@@ -247,7 +247,7 @@ class ActionWorkflowService:
             )
 
         profile = {
-            "name": str(arguments["full_name"]).strip(),
+            "name": str(arguments.get("full_name") or "").strip() or None,
             "phone": str(arguments["phone"]).strip(),
             "email": arguments.get("email"),
         }

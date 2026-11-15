@@ -85,6 +85,9 @@ class SessionState(BaseModel):
         default_factory=list,
         description="Toàn bộ nhóm sản phẩm đã hiển thị trong phiên 24 giờ",
     )
+    visual_searches: List[Dict[str, Any]] = Field(default_factory=list)
+    asked_products: List[Dict[str, Any]] = Field(default_factory=list)
+    contact_invited: bool = False
     user_profile: Optional[Dict[str, Any]] = None
     contact_capture: Dict[str, Any] = Field(
         default_factory=dict,
@@ -167,6 +170,7 @@ class ChatHistoryResponse(BaseModel):
     has_contact_info: bool
     user_profile: Optional[Dict[str, Any]] = None
     chat_history: List[ChatMessage] = Field(default_factory=list)
+    contact_invited: bool = False
 
 
 class ChatResetRequest(BaseModel):
@@ -185,4 +189,40 @@ class ChatResetResponse(BaseModel):
     session_token: str
     expires_in: int
     message: str = "Đã làm mới phiên hội thoại thành công."
+
+
+class ChatContactRequest(BaseModel):
+    session_id: str
+    phone: str
+    name: Optional[str] = None
+    email: Optional[str] = None
+
+    @field_validator("phone")
+    @classmethod
+    def valid_phone(cls, value: str) -> str:
+        normalized = normalize_vietnam_phone(value)
+        if not normalized:
+            raise ValueError("Số điện thoại phải có 10 số và bắt đầu bằng 0.")
+        return normalized
+
+    @field_validator("name")
+    @classmethod
+    def valid_name(cls, value: Optional[str]) -> Optional[str]:
+        value = " ".join((value or "").split())
+        if value and (len(value) < 2 or len(value) > 80):
+            raise ValueError("Tên phải có từ 2 đến 80 ký tự.")
+        return value or None
+
+    @field_validator("email")
+    @classmethod
+    def valid_email(cls, value: Optional[str]) -> Optional[str]:
+        value = (value or "").strip()
+        if value and (len(value) > 255 or not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", value)):
+            raise ValueError("Email không hợp lệ.")
+        return value or None
+
+
+class ChatContactResponse(BaseModel):
+    accepted: bool = True
+    masked_phone: str
 

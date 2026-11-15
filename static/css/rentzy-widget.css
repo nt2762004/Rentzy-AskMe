@@ -743,6 +743,34 @@
   border-radius: 999px;
 }
 
+.rw-contact-card {
+  align-self: stretch;
+  border: 1px solid var(--rw-border);
+  border-radius: 14px;
+  background: #fffaf7;
+  padding: 12px;
+  color: var(--rw-text);
+  box-shadow: 0 5px 18px rgba(104, 55, 37, 0.07);
+}
+
+.rw-contact-heading { display: flex; align-items: flex-start; gap: 8px; }
+.rw-contact-heading strong { font-size: 14px; }
+.rw-contact-heading p { margin: 4px 0 10px; font-size: 12px; line-height: 1.45; }
+.rw-contact-dismiss { flex: 0 0 28px; border: 0; background: transparent; color: var(--rw-rose-dark); font-size: 20px; cursor: pointer; }
+.rw-contact-label { display: block; margin: 5px 0 4px; font-size: 12px; font-weight: 600; }
+.rw-contact-card input { box-sizing: border-box; width: 100%; min-height: 36px; border: 1px solid var(--rw-border); border-radius: 8px; padding: 7px 9px; background: #fff; color: var(--rw-text); font: inherit; font-size: 13px; }
+.rw-contact-card input:focus-visible, .rw-contact-card button:focus-visible { outline: 2px solid var(--rw-rose-dark); outline-offset: 2px; }
+.rw-contact-optional { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 5px; }
+.rw-contact-error { margin: 8px 0 0; color: #9d3029; font-size: 12px; }
+.rw-contact-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+.rw-contact-actions button { min-height: 34px; border: 1px solid var(--rw-border); border-radius: 8px; padding: 6px 10px; background: #fff; color: var(--rw-rose-dark); font: inherit; font-size: 12px; cursor: pointer; }
+.rw-contact-actions button[type="submit"] { border-color: #bd7157; background: #bd7157; color: #fff; }
+.rw-contact-actions button:disabled { opacity: .55; cursor: wait; }
+
+@media (max-width: 360px) {
+  .rw-contact-optional { grid-template-columns: 1fr; }
+}
+
 /* ============================================================
    WELCOME MESSAGE ITEM IN STREAM
    ============================================================ */

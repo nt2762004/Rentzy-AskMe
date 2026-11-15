@@ -54,6 +54,7 @@ from app.core.token_store import security_token_store
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    export_task = asyncio.create_task(_run_export_worker())
     # Khởi tạo Postgres & Qdrant Cloud dạng background task để Server mở Port lập tức (tránh Render Deploy Timeout)
     async def _init_services():
         logger.info("[Startup:Begin] Initializing managed services")
@@ -117,6 +118,16 @@ async def lifespan(app: FastAPI):
 
     asyncio.create_task(_init_services())
     yield
+    export_task.cancel()
+    try:
+        await export_task
+    except asyncio.CancelledError:
+        pass
+
+
+async def _run_export_worker():
+    from app.services.consultation_export import export_worker
+    await export_worker()
 
 
 app = FastAPI(

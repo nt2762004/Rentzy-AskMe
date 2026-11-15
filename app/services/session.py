@@ -56,12 +56,17 @@ class SessionService:
                     focused_product = json.loads(focused_raw) if focused_raw else None
                     contexts_raw = hash_data.get("product_contexts")
                     product_contexts = json.loads(contexts_raw) if contexts_raw else []
+                    searches_raw = hash_data.get("visual_searches")
+                    visual_searches = json.loads(searches_raw) if searches_raw else []
+                    asked_raw = hash_data.get("asked_products")
+                    asked_products = json.loads(asked_raw) if asked_raw else []
                     profile_raw = hash_data.get("user_profile")
                     user_profile = json.loads(profile_raw) if profile_raw else None
                     capture_raw = hash_data.get("contact_capture")
                     contact_capture = json.loads(capture_raw) if capture_raw else {}
                     is_guest = hash_data.get("is_guest", "0") in ("1", "true", "True")
                     has_contact = hash_data.get("has_contact_info", "0") in ("1", "true", "True")
+                    contact_invited = hash_data.get("contact_invited", "0") in ("1", "true", "True")
                     profile_update_raw = hash_data.get("profile_update")
                     pending_action_raw = hash_data.get("pending_action")
 
@@ -72,10 +77,13 @@ class SessionService:
                         current_intent=hash_data.get("current_intent") or None,
                         focused_product=focused_product,
                         product_contexts=product_contexts,
+                        visual_searches=visual_searches,
+                        asked_products=asked_products,
                         user_profile=user_profile,
                         contact_capture=contact_capture,
                         is_guest=is_guest,
                         has_contact_info=has_contact,
+                        contact_invited=contact_invited,
                         profile_update=json.loads(profile_update_raw) if profile_update_raw else {},
                         pending_action=(
                             PendingAction(**json.loads(pending_action_raw))
@@ -137,6 +145,8 @@ class SessionService:
             "current_intent": session.current_intent or "",
             "focused_product": json.dumps(session.focused_product, ensure_ascii=False) if session.focused_product else "",
             "product_contexts": json.dumps(session.product_contexts, ensure_ascii=False),
+            "visual_searches": json.dumps(session.visual_searches, ensure_ascii=False),
+            "asked_products": json.dumps(session.asked_products, ensure_ascii=False),
             "user_profile": json.dumps(session.user_profile, ensure_ascii=False) if session.user_profile else "",
             "contact_capture": json.dumps(session.contact_capture, ensure_ascii=False),
             "profile_update": json.dumps(session.profile_update, ensure_ascii=False),
@@ -147,6 +157,7 @@ class SessionService:
             "profile_revision": str(session.profile_revision),
             "is_guest": "1" if session.is_guest else "0",
             "has_contact_info": "1" if session.has_contact_info else "0",
+            "contact_invited": "1" if session.contact_invited else "0",
             "created_at": str(session.created_at),
             "updated_at": str(session.updated_at),
             "messages": json.dumps(messages, ensure_ascii=False, indent=2),
@@ -174,6 +185,43 @@ class SessionService:
         session.focused_product = product
         self.save_session(session)
         return session
+
+    def record_visual_search(
+        self, session_id: str, result_type: Optional[str], products: List[Dict[str, Any]],
+        recommendations: List[Dict[str, Any]],
+    ) -> SessionState:
+        session = self.get_session(session_id)
+        session.visual_searches.append({
+            "result_type": result_type,
+            "products": [
+                {key: item.get(key) for key in ("product_id", "name", "rental_price", "available_sizes")}
+                for item in products
+            ],
+            "recommendations": [
+                {key: item.get(key) for key in ("product_id", "name", "rental_price", "available_sizes")}
+                for item in recommendations
+            ],
+        })
+        self.save_session(session)
+        return session
+
+    def mark_contact_invited(self, session_id: str) -> bool:
+        session = self.get_session(session_id)
+        if session.contact_invited or session.has_contact_info:
+            return False
+        session.contact_invited = True
+        self.save_session(session)
+        return True
+
+    def record_asked_products(self, session_id: str, products: List[Dict[str, Any]]) -> None:
+        if not products:
+            return
+        session = self.get_session(session_id)
+        for item in products:
+            product_id = item.get("product_id")
+            if product_id and not any(existing.get("product_id") == product_id for existing in session.asked_products):
+                session.asked_products.append({"product_id": product_id, "name": item.get("name")})
+        self.save_session(session)
 
     def get_focused_product(self, session_id: str) -> Optional[Dict[str, Any]]:
         """Lấy thông tin sản phẩm đang được thảo luận gần nhất trong phiên."""
@@ -222,7 +270,7 @@ class SessionService:
         session = self.get_session(session_id)
         session.user_profile = profile
         session.is_guest = is_guest
-        has_contact = bool(profile and profile.get("phone") and profile.get("name"))
+        has_contact = bool(profile and profile.get("phone"))
         session.has_contact_info = has_contact
         self.save_session(session)
         if has_contact and self._redis_client:

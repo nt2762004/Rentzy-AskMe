@@ -143,7 +143,7 @@ def capture_contact(
             profile[field] = value
             detected.append(field)
 
-    missing = tuple(field for field in ("name", "phone") if not profile.get(field))
+    missing = tuple(field for field in ("phone",) if not profile.get(field))
     return ContactCaptureResult(
         profile=profile,
         detected_fields=tuple(detected),
@@ -160,22 +160,6 @@ def build_contact_prompt(result: ContactCaptureResult) -> str:
             "• Bắt đầu bằng số 0\n\n"
             "Nàng gửi lại số điện thoại giúp Rentzy nhé ạ."
         )
-    if result.missing_fields == ("name", "phone"):
-        return (
-            "Để Rentzy tiếp tục hỗ trợ, Nàng gửi giúp:\n\n"
-            "• Họ và tên\n"
-            "• Số điện thoại (đủ 10 số, bắt đầu bằng 0)\n"
-            "• Email (không bắt buộc)\n\n"
-            "Nàng có thể gửi họ tên và số điện thoại trong cùng một tin nhắn nhé ạ."
-        )
-    if "name" in result.missing_fields:
-        return (
-            "Rentzy đã nhận được số điện thoại.\n\n"
-            "Nàng gửi thêm họ và tên để Rentzy tiếp tục hỗ trợ nhé ạ."
-        )
     if "phone" in result.missing_fields:
-        return (
-            "Rentzy đã nhận được họ tên.\n\n"
-            "Nàng gửi thêm số điện thoại gồm 10 số, bắt đầu bằng số 0 nhé ạ."
-        )
+        return "Bạn có thể để lại số điện thoại 10 số để Rentzy hỗ trợ tiếp; tên và email là tùy chọn. Bạn vẫn có thể tiếp tục chat bình thường."
     return ""

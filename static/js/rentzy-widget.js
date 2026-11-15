@@ -96,7 +96,7 @@
      CSS INJECTION (LINK + INLINE CRITICAL FALLBACK)
      ============================================================ */
 
-  const cssHref = `${assetBaseUrl}/static/css/rentzy-widget.css?v=7.28`;
+  const cssHref = `${assetBaseUrl}/static/css/rentzy-widget.css?v=7.30`;
 
   if (!document.querySelector(`link[data-rentzy-widget-css="true"]`) && !document.querySelector(`link[href*="rentzy-widget.css"]`)) {
     const link = document.createElement("link");
@@ -864,6 +864,18 @@
       .rw-note-content {
         color: #3a3530 !important;
       }
+      .rw-contact-card { margin: 10px; padding: 12px; border: 1px solid #e8cfc3; border-radius: 12px; background: #fffaf7; color: #2d2a29; }
+      .rw-contact-heading { display: flex; gap: 8px; }
+      .rw-contact-heading p { margin: 5px 0 10px; font-size: 12px; }
+      .rw-contact-dismiss { margin-left: auto; background: transparent; border: 0; font-size: 20px; }
+      .rw-contact-label { display: block; margin: 6px 0 3px; font-size: 12px; }
+      .rw-contact-card input { box-sizing: border-box; width: 100%; min-height: 36px; padding: 7px; border: 1px solid #e8cfc3; border-radius: 8px; }
+      .rw-contact-optional { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+      .rw-contact-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+      .rw-contact-actions button { padding: 7px 10px; border: 1px solid #bd7157; border-radius: 8px; background: white; }
+      .rw-contact-actions button[type="submit"] { background: #bd7157; color: white; }
+      .rw-contact-error { color: #9d3029; font-size: 12px; }
+      @media (max-width: 360px) { .rw-contact-optional { grid-template-columns: 1fr; } }
     `;
     document.head.appendChild(styleEl);
   }
@@ -1190,7 +1202,10 @@
       progressStatus: { state: true },
       sending: { state: true },
       historyPending: { state: true },
-      serverStatus: { state: true }
+      serverStatus: { state: true },
+      contactFormVisible: { state: true },
+      contactSubmitting: { state: true },
+      contactError: { state: true }
     };
 
     constructor() {
@@ -1205,6 +1220,9 @@
       this.sending = false;
       this.historyPending = false;
       this.serverStatus = "checking";
+      this.contactFormVisible = false;
+      this.contactSubmitting = false;
+      this.contactError = "";
       this._readinessRequest = null;
       this._readinessInterval = null;
       this._handleVisibilityChange = () => {
@@ -1301,6 +1319,33 @@
       `);
     }
 
+    renderContactForm() {
+      if (!this.contactFormVisible) return nothing;
+      return html`
+        <form class="rw-contact-card" id="rw-contact-form" aria-label="Để lại thông tin tư vấn">
+          <div class="rw-contact-heading">
+            <div><strong>Để mình hỗ trợ tiếp nhé</strong>
+              <p>Để lại số điện thoại để nhân viên xem tóm tắt cuộc tư vấn và liên hệ khi cần. Bạn vẫn có thể tiếp tục chat.</p>
+            </div>
+            <button type="button" class="rw-contact-dismiss" id="rw-contact-dismiss" aria-label="Bỏ qua lời mời">×</button>
+          </div>
+          <label class="rw-contact-label" for="rw-contact-phone">Số điện thoại <span aria-hidden="true">*</span></label>
+          <input id="rw-contact-phone" name="phone" type="tel" inputmode="tel" autocomplete="tel"
+            required placeholder="09xx xxx xxx" ?disabled=${this.contactSubmitting} />
+          <div class="rw-contact-optional">
+            <div><label class="rw-contact-label" for="rw-contact-name">Tên (tùy chọn)</label>
+              <input id="rw-contact-name" name="name" type="text" autocomplete="name" maxlength="80" placeholder="Tên của bạn" ?disabled=${this.contactSubmitting} /></div>
+            <div><label class="rw-contact-label" for="rw-contact-email">Email (tùy chọn)</label>
+              <input id="rw-contact-email" name="email" type="email" autocomplete="email" placeholder="Email" ?disabled=${this.contactSubmitting} /></div>
+          </div>
+          ${this.contactError ? html`<p class="rw-contact-error" role="alert">${this.contactError}</p>` : nothing}
+          <div class="rw-contact-actions">
+            <button type="button" id="rw-contact-later">Để sau</button>
+            <button type="submit" ?disabled=${this.contactSubmitting}>${this.contactSubmitting ? "Đang ghi nhận..." : "Gửi thông tin"}</button>
+          </div>
+        </form>`;
+    }
+
     render() {
       const serverStatusText = {
         checking: "Đang kiểm tra kết nối",
@@ -1338,7 +1383,7 @@
             </div>
             <div class="rw-header-actions">
               <button id="rw-btn-reset" type="button" title="Bắt đầu cuộc trò chuyện mới"
-                aria-label="Bắt đầu cuộc trò chuyện mới" ?disabled=${this.sending}>
+                aria-label="Bắt đầu cuộc trò chuyện mới" ?disabled=${this.sending || this.contactSubmitting}>
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>
               </button>
               <button id="rw-btn-close" type="button" title="Đóng chat" aria-label="Đóng cửa sổ tư vấn">
@@ -1350,6 +1395,7 @@
           <main class="rw-messages-body" id="rw-messages" aria-live="polite" aria-relevant="additions">
             ${this.messageItems.map((item) => unsafeHTML(item))}
             ${this.renderProgress()}
+            ${this.renderContactForm()}
           </main>
           <div class="rw-footer-container" id="rw-footer-container">
             <div class=${this.quickActionsOpen ? "rw-quick-actions-panel rw-quick-actions-panel--open" : "rw-quick-actions-panel"}
@@ -1495,6 +1541,7 @@
         if (data.chat_history && Array.isArray(data.chat_history) && data.chat_history.length > 0) {
           renderChatHistoryMessages(data.chat_history);
         }
+        if (data.contact_invited && !data.has_contact_info) showContactForm();
         historyLoaded = true;
         return true;
       })
@@ -1667,6 +1714,10 @@
     const root = widgetRoot();
     if (root) {
       root.addEventListener("click", (event) => {
+        if (event.target.closest("#rw-contact-dismiss, #rw-contact-later")) {
+          dismissContactForm();
+          return;
+        }
         if (event.target.closest(".rw-quick-toggle")) {
           toggleQuickActions();
           return;
@@ -1677,6 +1728,12 @@
           return;
         }
         if (event.target.closest("#rw-attachment-remove")) clearSelectedImage();
+      });
+      root.addEventListener("submit", (event) => {
+        if (event.target.id === "rw-contact-form") {
+          event.preventDefault();
+          submitContactForm(event.target);
+        }
       });
     }
 
@@ -1971,7 +2028,7 @@
      ============================================================ */
 
   async function resetChat() {
-    if (isSending) return;
+    if (isSending || widgetRoot()?.contactSubmitting) return;
 
     closeQuickActions();
     setSending(true);
@@ -1997,6 +2054,11 @@
       historyLoadPromise = null;
 
       resetRenderedMessages();
+      const currentRoot = widgetRoot();
+      if (currentRoot) {
+        currentRoot.contactFormVisible = false;
+        currentRoot.contactError = "";
+      }
 
       const input = document.getElementById("rw-input");
       if (input) {
@@ -2369,6 +2431,7 @@
         localStorage.setItem(STORAGE_KEY_SESSION, SESSION_ID);
       }
       appendBotResponse(data);
+      if (data.identity_updated && widgetRoot()) widgetRoot().contactFormVisible = false;
     } catch (_) {
       appendBotResponse({
         reply_message:
@@ -2382,6 +2445,50 @@
   function sendMessage(text) {
     if (!text) return;
     return sendChatRequest({ message: text }, text);
+  }
+
+  function showContactForm() {
+    const root = widgetRoot();
+    if (!root || !SESSION_ID || localStorage.getItem("rentzy_contact_dismissed_session") === SESSION_ID) return;
+    root.contactFormVisible = true;
+    root.updateComplete.then(scrollToBottom);
+  }
+
+  function dismissContactForm() {
+    const root = widgetRoot();
+    if (root) root.contactFormVisible = false;
+    if (SESSION_ID) localStorage.setItem("rentzy_contact_dismissed_session", SESSION_ID);
+  }
+
+  async function submitContactForm(form) {
+    const root = widgetRoot();
+    if (!root || root.contactSubmitting) return;
+    const fields = new FormData(form);
+    const rawPhone = String(fields.get("phone") || "");
+    const digits = rawPhone.replace(/\D/g, "");
+    const phone = digits.startsWith("84") && digits.length === 11 ? `0${digits.slice(2)}` : digits;
+    if (!/^0\d{9}$/.test(phone)) {
+      root.contactError = "Số điện thoại cần có 10 số và bắt đầu bằng 0.";
+      return;
+    }
+    root.contactSubmitting = true;
+    root.contactError = "";
+    try {
+      await ensureSessionReady();
+      const response = await fetch(`${apiBaseUrl}/api/v1/chat/contact`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Rentzy-Session-Token": SESSION_TOKEN },
+        body: JSON.stringify({ session_id: SESSION_ID, phone,
+          name: String(fields.get("name") || ""), email: String(fields.get("email") || "") })
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      root.contactFormVisible = false;
+      appendBotResponse({ reply_message: "Mình đã ghi nhận thông tin để nhân viên có thể tiếp tục hỗ trợ bạn. Bạn cứ hỏi thêm nhé!" });
+    } catch (_) {
+      root.contactError = "Chưa ghi nhận được thông tin. Bạn thử lại sau nhé.";
+    } finally {
+      root.contactSubmitting = false;
+    }
   }
 
   function sendClientAction(actionName, displayText) {
@@ -2437,6 +2544,7 @@
         localStorage.setItem(STORAGE_KEY_SESSION, SESSION_ID);
       }
       appendBotResponse(data);
+      if (data.offer_contact) showContactForm();
     } catch (err) {
       clearTimeout(timeoutId);
       console.warn("[RentzyWidget:VisualSearch] Primary response failed; checking session history.", err);

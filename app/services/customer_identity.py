@@ -83,6 +83,11 @@ class CustomerIdentityService:
             # intact and let the LLM select the corresponding backend action.
             if is_public_hotline_request(message) or is_public_zalo_request(message):
                 return IdentityFlowResult(handled=False)
+            # The contact invitation is optional; ordinary follow-up questions
+            # must continue through the dialogue graph.
+            offered = capture_contact(message, existing_profile=session.user_profile)
+            if not offered.profile.get("phone") and not offered.invalid_phone:
+                return IdentityFlowResult(handled=False)
             had_contact = session.has_contact_info
             result = action_workflow_service.resume_with_message(session_id, message)
             if result is not None:
@@ -157,14 +162,14 @@ class CustomerIdentityService:
             )
 
         profile = {
-            "name": str(result.profile["name"]).strip(),
+            "name": str(result.profile.get("name") or "").strip() or None,
             "phone": str(result.profile["phone"]).strip(),
             "email": result.profile.get("email"),
         }
         pending_request = capture_state.get("pending_request")
         session_service.set_user_profile(session_id, profile=profile, is_guest=False)
         session_service.clear_contact_capture(session_id)
-        confirmation = f"Rentzy đã ghi nhận thông tin của Nàng **{profile['name']}** thành công."
+        confirmation = "Rentzy đã ghi nhận số liên hệ của bạn thành công."
         logger.info(
             "[Identity:InitialCaptureComplete] Session=%s Phone=%s",
             session_id,

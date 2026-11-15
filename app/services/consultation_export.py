@@ -1,0 +1,300 @@
+"""Website-only consultation export, persisted before asynchronous Drive delivery."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+from google import genai
+from google.genai import types
+from sqlalchemy import select
+
+from app.core.config import settings
+from app.core.pii import redact_pii_for_llm
+from app.core.readiness import readiness_state
+from app.db.postgres import SessionLocal
+from app.models.consultation_export import ConsultationExport
+from app.services.session import session_service
+from app.services.contact_capture import capture_contact
+
+logger = logging.getLogger(__name__)
+VN_TZ = ZoneInfo("Asia/Ho_Chi_Minh")
+
+
+def _now():
+    return datetime.now(timezone.utc)
+
+
+def _snapshot(session_id: str) -> dict:
+    session = session_service.get_session(session_id)
+    return {
+        "messages": [
+            {"role": item.role, "content": item.content[:2000]}
+            for item in session.messages[-80:] if item.role in ("user", "assistant")
+        ],
+        "visual_searches": session.visual_searches[-20:],
+        "asked_products": session.asked_products[-30:],
+        "displayed_products": [
+            {"source": context.get("source"), "products": [
+                {"product_id": item.get("product_id"), "name": item.get("name")}
+                for item in (context.get("products") or [])
+            ]}
+            for context in session.product_contexts[-20:]
+        ],
+    }
+
+
+def export_enabled() -> bool:
+    if not settings.GOOGLE_DRIVE_FOLDER_ID or not settings.GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON:
+        return False
+    if settings.is_production:
+        from app.db.postgres import engine
+        return engine.dialect.name == "postgresql"
+    return True
+
+
+def has_visual_search(session_id: str) -> bool:
+    return bool(session_service.get_session(session_id).visual_searches)
+
+
+def enqueue_contact(session_id: str, *, phone: str, name: str | None, email: str | None) -> None:
+    """Commit the initial outbox row before acknowledging contact to the client."""
+    snapshot = _snapshot(session_id)
+    if not snapshot["visual_searches"]:
+        raise ValueError("Phiên chưa có kết quả tra ảnh trang phục.")
+    with SessionLocal() as db:
+        row = db.get(ConsultationExport, session_id)
+        if row is None:
+            row = ConsultationExport(session_id=session_id, phone=phone)
+            db.add(row)
+        row.phone = phone
+        row.name = name
+        row.email = email
+        row.snapshot = snapshot
+        row.revision = (row.revision or 0) + 1
+        row.next_attempt_at = _now()
+        row.last_activity_at = _now()
+        db.commit()
+
+
+def enqueue_update(session_id: str, *, final: bool = False) -> None:
+    """Persist a full snapshot so reset/Redis expiry cannot lose pending work."""
+    with SessionLocal() as db:
+        row = db.get(ConsultationExport, session_id)
+        if row is None:
+            return
+        row.snapshot = _snapshot(session_id)
+        row.revision += 1
+        row.last_activity_at = _now()
+        row.next_attempt_at = _now() if final else _now() + timedelta(seconds=20)
+        db.commit()
+
+
+def _safe_messages(snapshot: dict, name: str | None) -> list[dict]:
+    result = []
+    for item in snapshot.get("messages", []):
+        raw_content = str(item.get("content") or "")
+        detected_name = capture_contact(raw_content).profile.get("name")
+        content = redact_pii_for_llm(raw_content)
+        for personal_name in (name, detected_name):
+            if personal_name:
+                content = content.replace(personal_name, "[TÊN KHÁCH]")
+        result.append({"role": item.get("role"), "content": content})
+    return result
+
+
+def _llm_notes(snapshot: dict, name: str | None) -> dict:
+    """LLM extracts conversational needs only; backend owns catalog facts and identity."""
+    if not settings.GEMINI_API_KEY:
+        return {}
+    prompt = (
+        "Tóm tắt nhu cầu tư vấn thuê trang phục bằng tiếng Việt. Chỉ trích xuất ý khách "
+        "đã nói, không tự xác nhận sản phẩm, giá, tồn kho hay đặt hàng. "
+        "Trả JSON với ba mảng chuỗi ngắn: needs, questions, handoff. "
+        "Không ghi thông tin liên hệ hay suy đoán danh tính. Hội thoại: "
+        + json.dumps([item for item in _safe_messages(snapshot, name) if item["role"] == "user"], ensure_ascii=False)
+    )
+    try:
+        client = genai.Client(api_key=settings.GEMINI_API_KEY)
+        response = client.models.generate_content(
+            model=settings.GENERAL_LLM_MODEL_NAME,
+            contents=prompt,
+            config=types.GenerateContentConfig(response_mime_type="application/json"),
+        )
+        parsed = json.loads(response.text or "{}")
+        return {
+            key: [str(value)[:250] for value in parsed.get(key, [])[:8] if isinstance(value, str)]
+            for key in ("needs", "questions", "handoff")
+            if isinstance(parsed.get(key), list)
+        }
+    except Exception:
+        logger.exception("[ConsultationExport:SummaryFallback]")
+        return {}
+
+
+def _render_txt(row: ConsultationExport) -> str:
+    snapshot = row.snapshot or {}
+    notes = _llm_notes(snapshot, row.name)
+    lines = [
+        "TÓM TẮT TƯ VẤN RENTZY",
+        f"Mã phiên: {row.session_id}",
+        f"Số điện thoại: {row.phone}",
+        f"Tên: {row.name or 'Chưa cung cấp'}",
+        f"Email: {row.email or 'Chưa cung cấp'}",
+        "",
+        "CÁC LẦN TRA ẢNH VÀ MẪU ĐÃ HIỂN THỊ",
+    ]
+    for index, search in enumerate(snapshot.get("visual_searches", []), 1):
+        label = {
+            "exact_match": "Khớp mẫu trong catalog",
+            "similar_match": "Mẫu tương tự",
+            "no_confident_match": "Chưa xác nhận mẫu trong catalog",
+        }.get(search.get("result_type"), "Kết quả chưa xác định")
+        lines.append(f"{index}. {label}")
+        for item in search.get("products", []):
+            lines.append(f"   Đã hiển thị: {item.get('name') or item.get('product_id')} (mã {item.get('product_id')})")
+        for item in search.get("recommendations", []):
+            lines.append(f"   Gợi ý tham khảo, chưa xác nhận khớp: {item.get('name') or item.get('product_id')}")
+    if snapshot.get("asked_products"):
+        lines.extend(("", "MẪU KHÁCH ĐÃ HỎI RÕ TRONG CHAT"))
+        for item in snapshot["asked_products"]:
+            lines.append(f"- {item.get('name') or item.get('product_id')} (mã {item.get('product_id')})")
+    visual_ids = {
+        item.get("product_id")
+        for search in snapshot.get("visual_searches", [])
+        for item in search.get("products", []) + search.get("recommendations", [])
+    }
+    additional = [
+        item for context in snapshot.get("displayed_products", [])
+        for item in context.get("products", []) if item.get("product_id") not in visual_ids
+    ]
+    if additional:
+        lines.extend(("", "MẪU KHÁC ĐÃ HIỂN THỊ TRONG CHAT (CHƯA CHẮC KHÁCH ĐÃ HỎI)"))
+        lines.extend(f"- {item.get('name') or item.get('product_id')}" for item in additional)
+    for title, key in (("NHU CẦU", "needs"), ("CÂU HỎI ĐÃ NÊU", "questions"), ("NHÂN VIÊN CẦN TIẾP TỤC", "handoff")):
+        lines.extend(("", title))
+        for value in notes.get(key, []):
+            lines.append(f"- {value}")
+        if not notes.get(key):
+            if key == "questions":
+                user_lines = [
+                    msg["content"] for msg in _safe_messages(snapshot, row.name)
+                    if msg.get("role") == "user"
+                ]
+                lines.extend(f"- {line[:250]}" for line in user_lines[-8:] if line)
+            else:
+                lines.append("- Chưa có thông tin xác thực; xem phần câu hỏi và mẫu đã hiển thị.")
+    return "\n".join(lines) + "\n"
+
+
+def _drive_client():
+    from google.oauth2 import service_account
+    from googleapiclient.discovery import build
+
+    info = json.loads(settings.GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON or "{}")
+    credentials = service_account.Credentials.from_service_account_info(
+        info, scopes=["https://www.googleapis.com/auth/drive"]
+    )
+    return build("drive", "v3", credentials=credentials, cache_discovery=False)
+
+
+def _filename(phone: str, updated_at: datetime) -> str:
+    return f"{phone}_{updated_at.astimezone(VN_TZ).strftime('%Y%m%d_%H%M%S')}.txt"
+
+
+def _sync_drive(row: ConsultationExport, content: str) -> str:
+    from googleapiclient.http import MediaInMemoryUpload
+
+    drive = _drive_client()
+    folder = settings.GOOGLE_DRIVE_FOLDER_ID
+    filename = _filename(row.phone, _now())
+    media = MediaInMemoryUpload(content.encode("utf-8"), mimetype="text/plain", resumable=False)
+    file_id = row.drive_file_id
+    if not file_id:
+        # A prior create can succeed even if the DB commit did not. Rediscover it.
+        safe_id = row.session_id.replace("'", "\\'")
+        q = f"'{folder}' in parents and trashed = false and appProperties has {{ key='rentzy_session_id' and value='{safe_id}' }}"
+        found = drive.files().list(q=q, fields="files(id)", supportsAllDrives=True,
+                                   includeItemsFromAllDrives=True, pageSize=1).execute().get("files", [])
+        file_id = found[0]["id"] if found else None
+    if file_id:
+        drive.files().update(fileId=file_id, body={"name": filename}, media_body=media,
+                             supportsAllDrives=True, fields="id").execute()
+        return file_id
+    result = drive.files().create(
+        body={"name": filename, "parents": [folder], "mimeType": "text/plain",
+              "appProperties": {"rentzy_session_id": row.session_id}},
+        media_body=media, supportsAllDrives=True, fields="id",
+    ).execute()
+    return result["id"]
+
+
+def process_pending() -> None:
+    """One locked row at a time; safe for multiple worker processes."""
+    if not export_enabled():
+        return
+    with SessionLocal() as db:
+        now = _now()
+        row = db.execute(
+            select(ConsultationExport)
+            .where(ConsultationExport.revision > ConsultationExport.synced_revision,
+                   ConsultationExport.next_attempt_at <= now)
+            .order_by(ConsultationExport.next_attempt_at)
+            .with_for_update(skip_locked=True)
+            .limit(1)
+        ).scalar_one_or_none()
+        if row is None:
+            return
+        try:
+            file_id = _sync_drive(row, _render_txt(row))
+            row.drive_file_id = file_id
+            row.synced_revision = row.revision
+            row.last_synced_at = _now()
+            row.snapshot = None
+            row.attempts = 0
+            row.last_error = None
+        except Exception as exc:
+            row.attempts += 1
+            row.next_attempt_at = _now() + timedelta(seconds=min(3600, 15 * 2 ** min(row.attempts, 8)))
+            row.last_error = type(exc).__name__
+            logger.exception("[ConsultationExport:SyncFailed] Session=%s", row.session_id)
+        db.commit()
+
+
+def cleanup_expired() -> None:
+    if not export_enabled():
+        return
+    cutoff = _now() - timedelta(days=settings.CONSULTATION_EXPORT_RETENTION_DAYS)
+    with SessionLocal() as db:
+        row = db.execute(
+            select(ConsultationExport).where(ConsultationExport.last_activity_at < cutoff)
+            .with_for_update(skip_locked=True).limit(1)
+        ).scalar_one_or_none()
+        if row is None:
+            return
+        try:
+            if row.drive_file_id:
+                try:
+                    _drive_client().files().delete(fileId=row.drive_file_id, supportsAllDrives=True).execute()
+                except Exception as exc:
+                    if getattr(getattr(exc, "resp", None), "status", None) != 404:
+                        raise
+            db.delete(row)
+            db.commit()
+        except Exception:
+            db.rollback()
+            logger.exception("[ConsultationExport:CleanupFailed] Session=%s", row.session_id)
+
+
+async def export_worker() -> None:
+    while True:
+        try:
+            if readiness_state.snapshot().get("postgres"):
+                await asyncio.to_thread(process_pending)
+                await asyncio.to_thread(cleanup_expired)
+        except Exception:
+            logger.exception("[ConsultationExport:WorkerError]")
+        await asyncio.sleep(10)
