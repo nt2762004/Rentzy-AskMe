@@ -48,12 +48,8 @@ def _snapshot(session_id: str) -> dict:
 
 
 def export_enabled() -> bool:
-    if not settings.GOOGLE_DRIVE_FOLDER_ID or not settings.GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON:
-        return False
-    if settings.is_production:
-        from app.db.postgres import engine
-        return engine.dialect.name == "postgresql"
-    return True
+    from app.services.drive_oauth import ready
+    return ready()
 
 
 def has_visual_search(session_id: str) -> bool:
@@ -84,7 +80,7 @@ def enqueue_update(session_id: str, *, final: bool = False) -> None:
     """Persist a full snapshot so reset/Redis expiry cannot lose pending work."""
     with SessionLocal() as db:
         row = db.get(ConsultationExport, session_id)
-        if row is None:
+        if row is None or not row.phone:
             return
         row.snapshot = _snapshot(session_id)
         row.revision += 1
@@ -191,14 +187,8 @@ def _render_txt(row: ConsultationExport) -> str:
 
 
 def _drive_client():
-    from google.oauth2 import service_account
-    from googleapiclient.discovery import build
-
-    info = json.loads(settings.GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON or "{}")
-    credentials = service_account.Credentials.from_service_account_info(
-        info, scopes=["https://www.googleapis.com/auth/drive"]
-    )
-    return build("drive", "v3", credentials=credentials, cache_discovery=False)
+    from app.services.drive_oauth import drive_client
+    return drive_client()
 
 
 def _filename(phone: str, updated_at: datetime) -> str:
@@ -209,7 +199,8 @@ def _sync_drive(row: ConsultationExport, content: str) -> str:
     from googleapiclient.http import MediaInMemoryUpload
 
     drive = _drive_client()
-    folder = settings.GOOGLE_DRIVE_FOLDER_ID
+    from app.services.drive_oauth import folder_id
+    folder = folder_id()
     filename = _filename(row.phone, _now())
     media = MediaInMemoryUpload(content.encode("utf-8"), mimetype="text/plain", resumable=False)
     file_id = row.drive_file_id
@@ -241,6 +232,7 @@ def process_pending() -> None:
         row = db.execute(
             select(ConsultationExport)
             .where(ConsultationExport.revision > ConsultationExport.synced_revision,
+                   ConsultationExport.phone != "",
                    ConsultationExport.next_attempt_at <= now)
             .order_by(ConsultationExport.next_attempt_at)
             .with_for_update(skip_locked=True)
@@ -257,32 +249,44 @@ def process_pending() -> None:
             row.attempts = 0
             row.last_error = None
         except Exception as exc:
+            from google.auth.exceptions import RefreshError
+            if isinstance(exc, RefreshError):
+                from app.services.drive_oauth import mark_invalid
+                mark_invalid("google_authorization_revoked")
             row.attempts += 1
             row.next_attempt_at = _now() + timedelta(seconds=min(3600, 15 * 2 ** min(row.attempts, 8)))
             row.last_error = type(exc).__name__
-            logger.exception("[ConsultationExport:SyncFailed] Session=%s", row.session_id)
+            logger.error("[ConsultationExport:SyncFailed] Session=%s error=%s", row.session_id, type(exc).__name__)
         db.commit()
 
 
 def cleanup_expired() -> None:
-    if not export_enabled():
-        return
+    connected = export_enabled()
     cutoff = _now() - timedelta(days=settings.CONSULTATION_EXPORT_RETENTION_DAYS)
     with SessionLocal() as db:
-        row = db.execute(
-            select(ConsultationExport).where(ConsultationExport.last_activity_at < cutoff)
-            .with_for_update(skip_locked=True).limit(1)
-        ).scalar_one_or_none()
+        query = select(ConsultationExport).where(ConsultationExport.last_activity_at < cutoff)
+        if not connected:
+            query = query.where(ConsultationExport.phone != "")
+        row = db.execute(query.with_for_update(skip_locked=True).limit(1)).scalar_one_or_none()
         if row is None:
             return
         try:
-            if row.drive_file_id:
+            if row.drive_file_id and connected:
                 try:
                     _drive_client().files().delete(fileId=row.drive_file_id, supportsAllDrives=True).execute()
                 except Exception as exc:
                     if getattr(getattr(exc, "resp", None), "status", None) != 404:
                         raise
-            db.delete(row)
+            if row.drive_file_id and not connected:
+                # Keep only the opaque file ID so deletion can resume after reconnect.
+                row.phone = ""
+                row.name = None
+                row.email = None
+                row.snapshot = None
+                row.revision = row.synced_revision
+                row.last_error = "drive_deletion_pending_connection"
+            else:
+                db.delete(row)
             db.commit()
         except Exception:
             db.rollback()

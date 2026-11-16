@@ -3,6 +3,7 @@ from sqlalchemy.orm import sessionmaker, Session
 from app.core.config import settings
 from app.models.document import Base
 from app.models.consultation_export import ConsultationExport  # noqa: F401
+from app.models.admin_account import AdminAccount, DriveConnection  # noqa: F401
 # Register catalog fingerprint metadata before Base.metadata.create_all().
 from app.models.product_visual_fingerprint import ProductVisualFingerprint  # noqa: F401
 from app.models.qdrant_cleanup_job import QdrantCleanupJob  # noqa: F401

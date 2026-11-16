@@ -12,7 +12,7 @@
   <link
     href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
     rel="stylesheet" />
-  <link rel="stylesheet" href="/static/css/admin.css?v=3.2" />
+  <link rel="stylesheet" href="/static/css/admin.css?v=3.4" />
 </head>
 
 <body>
@@ -23,12 +23,23 @@
         <span class="auth-brand-name">RENTZY<span>.</span></span>
         <span class="auth-portal-badge">Admin Portal</span>
       </div>
-      <h2 class="admin-auth-title">Xác thực quyền Quản trị</h2>
-      <p class="admin-auth-desc">Vui lòng nhập mật khẩu quản trị hệ thống để truy cập kho tri thức và dữ liệu AI.</p>
-      
-      <form id="adminLoginForm" onsubmit="return false;">
+      <h2 class="admin-auth-title" id="adminAuthTitle">Mở khu vực Admin</h2>
+      <p class="admin-auth-desc" id="adminAuthDescription">Nhập mật khẩu truy cập chung trước khi đăng nhập tài khoản cá nhân.</p>
+      <form id="adminGateForm">
         <div class="admin-auth-field">
-          <label for="adminPasswordInput" class="admin-auth-label">Mật khẩu quản trị</label>
+          <label for="adminGatePassword" class="admin-auth-label">Mật khẩu truy cập Admin</label>
+          <input type="password" id="adminGatePassword" class="admin-auth-input" autocomplete="off" required />
+        </div>
+        <button type="submit" class="admin-auth-submit-btn" id="btnAdminGateSubmit">Tiếp tục</button>
+      </form>
+      
+      <form id="adminLoginForm" hidden>
+        <div class="admin-auth-field">
+          <label for="adminEmailInput" class="admin-auth-label">Email quản trị</label>
+          <input type="email" id="adminEmailInput" class="admin-auth-input" autocomplete="username" required />
+        </div>
+        <div class="admin-auth-field">
+          <label for="adminPasswordInput" class="admin-auth-label">Mật khẩu tài khoản</label>
           <div class="admin-auth-input-wrap">
             <input
               type="password"
@@ -47,8 +58,6 @@
           </div>
         </div>
 
-        <div class="admin-auth-error" id="adminAuthError" style="display: none;"></div>
-
         <button type="submit" class="admin-auth-submit-btn" id="btnAdminLoginSubmit">
           <span>Xác nhận truy cập</span>
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
@@ -57,6 +66,7 @@
           </svg>
         </button>
       </form>
+      <div class="admin-auth-error" id="adminAuthError" role="alert" hidden></div>
       
       <div class="admin-auth-footer">
         <span>Bảo mật hệ thống · Rentzy AI Platform</span>
@@ -99,6 +109,32 @@
       </div>
       <button type="button" class="btn-refresh intro-refresh" id="btnRefreshDocs"><span aria-hidden="true">↻</span> Làm
         mới dữ liệu</button>
+    </section>
+
+    <section class="drive-admin-card" aria-labelledby="driveAdminTitle">
+      <div class="drive-admin-heading">
+        <div>
+          <span class="eyebrow">TƯ VẤN KHÁCH HÀNG</span>
+          <h2 id="driveAdminTitle">Google Drive xuất tư vấn</h2>
+          <p>File tóm tắt được lưu trong Drive đã kết nối, kể cả khi không ai mở trang Admin.</p>
+        </div>
+        <span id="driveStatus" class="drive-status" role="status">Đang kiểm tra…</span>
+      </div>
+      <p id="driveAccount" class="drive-account"></p>
+      <p id="driveMessage" class="drive-message" aria-live="polite"></p>
+      <div id="driveOwnerActions" class="drive-actions" hidden>
+        <button type="button" id="driveConnectBtn" class="btn-nav btn-nav-sync">Kết nối Google Drive</button>
+        <button type="button" id="driveDisconnectBtn" class="btn-nav" hidden>Ngắt kết nối</button>
+      </div>
+      <div id="adminMembers" class="admin-members" hidden>
+        <h3>Tài khoản Admin</h3>
+        <form id="adminMemberForm" class="admin-member-form">
+          <label>Email của thành viên <input type="email" id="memberEmail" required autocomplete="off" /></label>
+          <label>Mật khẩu tạm (ít nhất 16 ký tự) <input type="password" id="memberPassword" required minlength="16" autocomplete="new-password" /></label>
+          <button type="submit" class="btn-nav btn-nav-sync">Tạo tài khoản</button>
+        </form>
+        <div id="adminMemberList" class="admin-member-list" aria-live="polite"></div>
+      </div>
     </section>
 
     <section class="stats-grid" aria-label="Tổng quan kho tri thức">
@@ -550,7 +586,7 @@
     </section>
   </div>
   <div class="toast-container" id="toastContainer" aria-live="polite" aria-atomic="true"></div>
-  <script src="/static/js/admin.js?v=3.2"></script>
+  <script src="/static/js/admin.js?v=3.4"></script>
 </body>
 
 </html>

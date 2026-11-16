@@ -46,6 +46,7 @@ from app.api.v1.chat import router as chat_router
 from app.api.v1.products import router as products_router
 from app.api.v1.visual_evaluation import router as visual_evaluation_router
 from app.api.v1.auth import router as auth_router
+from app.api.v1.admin_drive import router as admin_drive_router
 import asyncio
 from app.db.postgres import init_postgres_db
 from app.db.qdrant import init_qdrant_collection
@@ -151,6 +152,7 @@ app.add_middleware(
 # Include routers
 app.include_router(health_router, prefix=settings.API_V1_STR)
 app.include_router(auth_router, prefix=settings.API_V1_STR)
+app.include_router(admin_drive_router, prefix=settings.API_V1_STR)
 app.include_router(knowledge_router, prefix=settings.API_V1_STR)
 app.include_router(chat_router, prefix=settings.API_V1_STR)
 if settings.META_CHANNEL_ENABLED:

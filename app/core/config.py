@@ -58,8 +58,11 @@ class Settings(BaseSettings):
     GEMINI_EMBEDDING_RATE_MAX_WAIT_SECONDS: float = 90.0
 
     # Website consultation export. Credentials are supplied by the runtime only.
-    GOOGLE_DRIVE_FOLDER_ID: Optional[str] = None
-    GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON: Optional[str] = None
+    GOOGLE_OAUTH_CLIENT_ID: Optional[str] = None
+    GOOGLE_OAUTH_CLIENT_SECRET: Optional[str] = None
+    GOOGLE_OAUTH_REDIRECT_URI: Optional[str] = None
+    GOOGLE_DRIVE_ALLOWED_EMAIL: Optional[str] = None
+    GOOGLE_DRIVE_TOKEN_ENCRYPTION_KEY: Optional[str] = None
     CONSULTATION_EXPORT_RETENTION_DAYS: int = 90
 
     # Catalog-first visual retrieval (production NumPy matrix)
@@ -130,6 +133,8 @@ class Settings(BaseSettings):
 
     # Admin Dashboard Security
     ADMIN_PASSWORD: Optional[str] = None
+    ADMIN_GATE_TTL_SECONDS: int = 600
+    ADMIN_SESSION_IDLE_SECONDS: int = 1800
 
     @property
     def cors_allowed_origins(self) -> list[str]:
@@ -169,13 +174,13 @@ class Settings(BaseSettings):
                 )
 
         if self.is_production:
-            password = str(self.ADMIN_PASSWORD or "").strip()
-            if len(password) < 16 or password.lower() in {
-                "change_me",
-                "rentzy@admin2026",
-                "password",
+            gate_password = str(self.ADMIN_PASSWORD or "").strip()
+            if len(gate_password) < 16 or gate_password.lower() in {
+                "use_a_strong_local_password", "a-strong-production-password", "rentzy@admin2026",
             }:
-                raise ValueError("ADMIN_PASSWORD must be a strong production secret")
+                raise ValueError("ADMIN_PASSWORD must be a strong secret of at least 16 characters")
+            if self.ADMIN_GATE_TTL_SECONDS < 60 or self.ADMIN_SESSION_IDLE_SECONDS < 60:
+                raise ValueError("Admin gate and idle timeouts must be at least 60 seconds")
             if self.DEBUG:
                 raise ValueError("DEBUG must be false in production")
             if not self.cors_allowed_origins or "*" in self.cors_allowed_origins:
