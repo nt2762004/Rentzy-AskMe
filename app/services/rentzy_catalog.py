@@ -24,6 +24,8 @@ logger = logging.getLogger(__name__)
 
 def normalize_available_sizes(raw_sizes: Any) -> List[str]:
     sizes: List[str] = []
+    if isinstance(raw_sizes, (str, dict)):
+        raw_sizes = [raw_sizes]
     for item in raw_sizes or []:
         if isinstance(item, dict):
             value = item.get("name") or item.get("size") or item.get("label")
@@ -326,6 +328,8 @@ class RentzyCatalogService:
                 for item in (it.get("attributeSerials") or [])
                 if isinstance(item, dict) and item.get("size")
             ]
+            if not available_sizes:
+                available_sizes = normalize_available_sizes(it.get("availableSizes") or it.get("sizes"))
 
             return {
                 "product_id": it.get("id"),

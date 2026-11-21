@@ -122,7 +122,7 @@ def search_rentzy_catalog(
         ]
         for idx, p in enumerate(products, 1):
             price_str = f"{p['rental_price']:,}đ".replace(",", ".")
-            sizes_str = ", ".join(p.get("available_sizes") or []) or "Freesize"
+            sizes_str = ", ".join(p.get("available_sizes") or []) or "Chưa có thông tin size"
             formatted_lines.append(
                 f"{idx}. {p['name']} (Mã SKU: {p['product_id']})\n"
                 f"   - Giá thuê: {price_str} / gói 3 ngày\n"

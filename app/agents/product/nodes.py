@@ -5,6 +5,7 @@ Execution nodes for Product Agent sub-graph.
 import logging
 import re
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 warnings.filterwarnings("ignore")
 
 from typing import Any, Dict, List, Optional
@@ -32,8 +33,90 @@ from app.agents.product.prompts import (
 )
 from app.agents.product.constraints import parse_user_constraints
 from app.agents.product.vision import product_vision_analyzer
+from app.services.rentzy_catalog import rentzy_catalog_service
+from app.services.product_context import catalog_size_sub_intent
 
 logger = logging.getLogger(__name__)
+
+
+def _catalog_product_detail(product_id: Any) -> Optional[Dict[str, Any]]:
+    """Read authoritative details by catalog ID, never by a guessed name."""
+    try:
+        requested_id = int(str(product_id))
+        detail = rentzy_catalog_service.get_product_by_id(requested_id)
+        if detail and str(detail.get("product_id")) != str(requested_id):
+            logger.warning("[ProductSize:DetailMismatch] Product=%s", requested_id)
+            return None
+        return detail
+    except (TypeError, ValueError):
+        return None
+    except Exception as exc:
+        logger.warning("[ProductSize:DetailUnavailable] Product=%s Error=%s", product_id, type(exc).__name__)
+        return None
+
+
+def _hydrate_display_sizes(*groups: List[Dict[str, Any]]) -> None:
+    """Enrich only cards actually shown, without changing visual identity/ranking."""
+    cards = [card for group in groups for card in group]
+    ids = list(dict.fromkeys(str(card.get("product_id") or "") for card in cards))
+    ids = [product_id for product_id in ids if product_id.isdecimal()]
+    if not ids:
+        return
+    with ThreadPoolExecutor(max_workers=min(4, len(ids))) as executor:
+        details = dict(zip(ids, executor.map(_catalog_product_detail, ids)))
+    for card in cards:
+        detail = details.get(str(card.get("product_id") or ""))
+        card["available_sizes"] = list(detail.get("available_sizes") or []) if detail else []
+
+
+def _product_size_reply(state: ProductAgentState) -> Dict[str, Any]:
+    referenced = state.get("referenced_products") or ([state["focused_product"]] if state.get("focused_product") else [])
+    if len(referenced) != 1:
+        reply = "Nàng muốn hỏi size của mẫu nào ạ? Nàng cho mình tên hoặc mã mẫu nhé."
+    else:
+        product = referenced[0]
+        name = product.get("name") or "mẫu Nàng chọn"
+        detail = _catalog_product_detail(product.get("product_id"))
+        sizes = list(detail.get("available_sizes") or []) if detail else []
+        if sizes:
+            size_text = ", ".join(sizes)
+            requested = re.search(r"\bsize\s*(XS|S|M|L|XL|XXL|2XL|3XL|FREESIZE|FREE\s*SIZE)\b", state["message"], re.IGNORECASE)
+            if requested:
+                wanted = requested.group(1).upper().replace(" ", "")
+                available = {size.upper().replace(" ", "") for size in sizes}
+                reply = (
+                    f"Theo trang sản phẩm Rentzy, **{name}** có size **{wanted}**. "
+                    f"Các size được liệt kê: **{size_text}**."
+                    if wanted in available else
+                    f"Theo trang sản phẩm Rentzy, **{name}** không liệt kê size **{wanted}**; "
+                    f"size được liệt kê là **{size_text}**."
+                )
+            else:
+                reply = f"Theo trang sản phẩm Rentzy, **{name}** có size **{size_text}**."
+        else:
+            url = (detail or product).get("detail_url") or product.get("product_detail_url")
+            reply = f"Mình chưa xác minh được size của **{name}** từ API Rentzy lúc này."
+            if isinstance(url, str) and url.startswith("https://rentzy.vn/"):
+                reply += f" Nàng có thể xem trang sản phẩm: {url}"
+        if state.get("sub_intent") == "product_price_size":
+            amount = (detail or {}).get("rental_price")
+            if amount is None:
+                amount = product.get("rental_price")
+            try:
+                price = int(amount)
+            except (TypeError, ValueError):
+                price = 0
+            reply += (
+                f" Giá thuê đang hiển thị: **{price:,.0f}đ**.".replace(",", ".")
+                if price > 0 else " Mình chưa xác minh được giá thuê hiện tại."
+            )
+    return {
+        "reply_message": reply,
+        "sources": [], "products": [], "actions": [],
+        "suggest_sales": False, "suggested_options": None,
+        "need_clarification": len(referenced) != 1,
+        "handled_by": "product_agent",
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -200,12 +283,22 @@ def analyze_product_query_node(state: ProductAgentState) -> Dict[str, Any]:
             "suggested_options": None,
         }
 
+    if state.get("referenced_products") or state.get("focused_product"):
+        guarded_size_intent = catalog_size_sub_intent(state["message"])
+        if guarded_size_intent:
+            return {
+                "sub_intent": guarded_size_intent,
+                "need_clarification": False,
+                "suggested_options": None,
+                "focused_product": (state.get("referenced_products") or [state.get("focused_product")])[0],
+            }
+
     # Supervisor has already classified natural-language intent once. Keep
     # product provenance/focus in backend, but do not classify the text again.
     if state.get("classification_status") == "success":
         sub_intent = state.get("sub_intent") or "general"
         if state.get("referenced_products"):
-            if sub_intent not in {"product_price", "image_inquiry"}:
+            if sub_intent not in {"product_price", "product_size", "product_price_size", "image_inquiry"}:
                 sub_intent = "image_inquiry"
             return {
                 "sub_intent": sub_intent,
@@ -345,6 +438,8 @@ def retrieve_product_knowledge_node(state: ProductAgentState) -> Dict[str, Any]:
     Chỉ khi khách nêu rõ chủ đề cụ thể (tiệc cưới, size, màu, kiểu dáng) mới truy vấn vector kho đầm.
     """
     sub_intent = state.get("sub_intent", "general")
+    if sub_intent in {"product_size", "product_price_size"}:
+        return {"retrieved_chunks": [], "sources": [], "products": []}
     if sub_intent == "product_price" and len(state.get("referenced_products") or []) == 1:
         price = state["referenced_products"][0].get("rental_price")
         if price not in (None, "", 0, "0"):
@@ -622,6 +717,7 @@ def generate_product_response_node(state: ProductAgentState) -> Dict[str, Any]:
                     recommendation_source,
                     len(recommendation_products),
                 )
+            _hydrate_display_sizes(products, recommendation_products)
             if products:
                 focused_prod = dict(products[0])
             elif visual_result_type == "no_confident_match":
@@ -654,6 +750,9 @@ def generate_product_response_node(state: ProductAgentState) -> Dict[str, Any]:
             "visual_result_type": visual_result_type,
             "recommendation_products": recommendation_products,
         }
+
+    if state.get("sub_intent") in {"product_size", "product_price_size"}:
+        return _product_size_reply(state)
 
     if state.get("sub_intent") == "product_price" and len(state.get("referenced_products") or []) == 1:
         product = state["referenced_products"][0]
@@ -740,7 +839,7 @@ def generate_product_response_node(state: ProductAgentState) -> Dict[str, Any]:
         chunks.append("\nDanh sách mẫu trang phục thực tế đang sẵn sàng cho thuê tại Rentzy:")
         for p in products:
             price_str = f"{p['rental_price']:,}đ".replace(",", ".")
-            sizes_str = ", ".join(p.get("available_sizes") or []) or "Freesize"
+            sizes_str = ", ".join(p.get("available_sizes") or []) or "Chưa có thông tin size"
             chunks.append(f"- {p['name']} (Giá thuê: {price_str} / gói 3 ngày | Size: {sizes_str})")
 
     context_str = (

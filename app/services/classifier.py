@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 # One shared vocabulary for Supervisor and all four domain agents.
 SUB_INTENTS = {
     "overview": {"general", "brand_import_policy", "deposit_refund", "deposit_policy", "rental_pricing", "receive_and_return", "membership_info", "showroom_address", "hotline_contact", "business_model", "brand_intro"},
-    "product": {"general", "product_search", "product_price", "image_inquiry", "rent_vs_liquidation", "liquidation_items", "visual_search_guidance"},
+    "product": {"general", "product_search", "product_price", "product_size", "product_price_size", "image_inquiry", "rent_vs_liquidation", "liquidation_items", "visual_search_guidance"},
     "booking": {"rental_booking", "membership_enrollment"},
     "support": {"general", "order_support", "complaint", "human_agent", "hotline_call"},
     "fallback": {"general"},
@@ -143,6 +143,8 @@ Quy tắc phân loại TOÀN CỤC:
    - booking: {', '.join(sorted(SUB_INTENTS['booking']))}
    - support: {', '.join(sorted(SUB_INTENTS['support']))}
    - fallback: general.
+   Với câu hỏi về size của một mẫu sản phẩm đã hiển thị, chọn `product_size` (kể cả hỏi có size cụ thể không).
+   Nếu hỏi đồng thời giá thuê và size của cùng một mẫu, chọn `product_price_size`; không chuyển sang tìm kiếm mẫu mới.
    Phân biệt câu hỏi về giá mẫu đã hiển thị (`product_price`) với chính sách giá chung (`overview/rental_pricing`); hỏi gói thành viên (`overview/membership_info`) với yêu cầu đăng ký (`booking/membership_enrollment`).
 1. Từ viết tắt & Thuật ngữ thời trang: Hiểu đúng 'cọc' = đặt cọc, 'tly' = thanh lý, 'sm' = showroom, 'pky' = phụ kiện.
 2. PHÂN BIỆT RẠCH RÒI: CÂU HỎI KÉP / PHỨC HỢP (COMPOUND QUERY) vs CÂU HỎI MƠ HỒ (AMBIGUOUS):

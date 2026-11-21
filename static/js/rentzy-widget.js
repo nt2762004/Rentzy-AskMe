@@ -2217,7 +2217,7 @@
               : "Xem giá";
             const sizes = Array.isArray(p.available_sizes) && p.available_sizes.length > 0
               ? p.available_sizes.join(", ")
-              : "Freesize";
+              : null;
             const scorePercent = p.similarity_score ? Math.round(p.similarity_score * 100) : null;
             const matchScore = p.match_type === "exact"
               ? (scorePercent !== null ? `${scorePercent}% khớp mẫu` : "Đúng mẫu")
@@ -2234,7 +2234,7 @@
                     <h4 class="rw-product-title" title="${esc(p.name)}">${esc(p.name)}</h4>
                     <div class="rw-product-meta">
                       <span class="rw-product-price">${priceFormatted}<small>/3N</small></span>
-                      <span class="rw-product-size">Size: ${esc(sizes)}</span>
+                      ${sizes ? `<span class="rw-product-size">Size: ${esc(sizes)}</span>` : ""}
                     </div>
                     <a href="${esc(detailUrl)}" target="_blank" rel="noopener noreferrer" class="rw-product-link-btn">
                       Xem chi tiết ↗
@@ -2263,7 +2263,7 @@
             const priceFormatted = hasRentalPrice ? `${rentalPrice.toLocaleString("vi-VN")}đ` : "Xem giá";
             const sizes = Array.isArray(p.available_sizes) && p.available_sizes.length > 0
               ? p.available_sizes.join(", ")
-              : "Freesize";
+              : null;
             const detailUrl = safeHttpUrl(p.product_detail_url, "https://rentzy.vn");
             const imgUrl = safeHttpUrl(p.primary_image_url);
             return `
@@ -2276,7 +2276,7 @@
                     <h4 class="rw-product-title" title="${esc(p.name)}">${esc(p.name)}</h4>
                     <div class="rw-product-meta">
                       <span class="rw-product-price">${priceFormatted}<small>${hasRentalPrice ? "/3N" : ""}</small></span>
-                      <span class="rw-product-size">Size: ${esc(sizes)}</span>
+                      ${sizes ? `<span class="rw-product-size">Size: ${esc(sizes)}</span>` : ""}
                     </div>
                     <div class="rw-product-reason">${esc(p.recommendation_reason || "Thiết kế khác tại Rentzy")}</div>
                     <a href="${esc(detailUrl)}" target="_blank" rel="noopener noreferrer" class="rw-product-link-btn">

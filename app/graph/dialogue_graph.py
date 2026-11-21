@@ -17,7 +17,7 @@ from app.core.greetings import (
     FAST_REPLY_CONTINUATION_GREETING_MESSAGE,
     FAST_REPLY_SUGGESTED_OPTIONS,
 )
-from app.services.classifier import intent_classifier
+from app.services.classifier import IntentClassificationResult, intent_classifier
 from app.services.session import session_service
 from app.core.pii import sanitize_chat_history_for_llm
 from app.services.search import search_service
@@ -28,7 +28,7 @@ from app.schemas.knowledge import SearchRequest, SearchFilter
 
 # Sub-agents (4-Core Architecture)
 from app.agents import overview, product, booking, support
-from app.services.product_context import resolve_product_references
+from app.services.product_context import catalog_size_sub_intent, resolve_product_references
 
 logger = logging.getLogger(__name__)
 
@@ -184,7 +184,19 @@ def classify_intent_node(state: AgentState) -> Dict[str, Any]:
         "role": "backend_context",
         "content": str(classifier_context),
     }]
-    result = intent_classifier.classify(state["message"], chat_history=classifier_history)
+    guarded_size_intent = catalog_size_sub_intent(state["message"])
+    if guarded_size_intent:
+        result = IntentClassificationResult(
+            intent="product",
+            sub_intent=guarded_size_intent,
+            confidence=1.0,
+            need_clarification=False,
+            classification_status="heuristic",
+            reasoning="Explicit catalog size question with displayed product context",
+        )
+        logger.info("[Supervisor:CatalogFactGuard] SubIntent=%s Session=%s", guarded_size_intent, state["session_id"])
+    else:
+        result = intent_classifier.classify(state["message"], chat_history=classifier_history)
     intent_info = INTENT_CATALOG.get(result.intent, {})
     intent_title = intent_info.get("title", "Không xác định")
 
@@ -217,12 +229,29 @@ def classify_intent_node(state: AgentState) -> Dict[str, Any]:
 
     action_name = result.action_name
     action_arguments = result.action_arguments
+    size_intent = result.intent == "product" and result.sub_intent in {"product_size", "product_price_size"}
+    size_references = list(state.get("referenced_products") or [])
+    size_ambiguous = list(state.get("ambiguous_products") or [])
+    if size_intent:
+        # The LLM identifies the question; the backend resolves only products
+        # already displayed in this session, never a name or ID invented by it.
+        action_name = None
+        result.need_clarification = False
+        if not size_references and not size_ambiguous:
+            if session.focused_product:
+                size_references = [session.focused_product]
+            elif session.product_contexts:
+                latest = list(session.product_contexts[-1].get("products") or [])
+                if len(latest) == 1:
+                    size_references = latest
+                elif latest:
+                    size_ambiguous = latest
     pending_ids = set(session.pending_visual_selection)
     resolved_ids = {
         str(item.get("product_id") or item.get("id") or "")
         for item in state.get("referenced_products") or []
     }
-    if (pending_ids and len(resolved_ids) == 1 and resolved_ids <= pending_ids
+    if (not size_intent and pending_ids and len(resolved_ids) == 1 and resolved_ids <= pending_ids
             and not is_product_detail_request(state["message"])
             and result.classification_status == "success"):
         # The previous turn already established the consultation intent. A
@@ -293,6 +322,8 @@ def classify_intent_node(state: AgentState) -> Dict[str, Any]:
         "action_name": action_name,
         "action_arguments": action_arguments,
         "clarification_prompt": clarification_prompt,
+        "referenced_products": size_references if size_intent else state.get("referenced_products") or [],
+        "ambiguous_products": size_ambiguous if size_intent else state.get("ambiguous_products") or [],
     }
 
 

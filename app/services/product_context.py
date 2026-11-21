@@ -46,6 +46,27 @@ def normalize_text(value: Any) -> str:
     return " ".join(re.sub(r"[^a-z0-9]+", " ", without_marks).split())
 
 
+def catalog_size_sub_intent(message: str) -> Optional[str]:
+    """Recognize only explicit questions about a displayed item's size.
+
+    This is a narrow factual guard, not a general product-intent classifier.
+    Search/filter requests remain with the LLM classifier.
+    """
+    text = normalize_text(message)
+    mentions_size = bool(re.search(r"\bsize\b", text) or re.search(r"\bcỡ\b", message, re.IGNORECASE))
+    if not mentions_size:
+        return None
+    if re.search(r"\b(?:tim|kiem|goi y|loc|cho xem|muon mua|muon thue)\b", text):
+        return None
+    if not (
+        "?" in message
+        or re.search(r"\b(?:co|con|gi|nao|bao nhieu|khong|may|vua)\b", text)
+    ):
+        return None
+    wants_price = bool(re.search(r"\b(?:gia|tien|chi phi)\b", text))
+    return "product_price_size" if wants_price else "product_size"
+
+
 def normalize_product(product: Dict[str, Any], *, position: int) -> Dict[str, Any]:
     item = dict(product or {})
     item["result_position"] = int(item.get("result_position") or position)
