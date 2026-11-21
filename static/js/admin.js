@@ -233,12 +233,12 @@ async function loadDriveStatus() {
     label.textContent = connected ? "Đã kết nối" : data.status === "invalid" ? "Kết nối cần hỗ trợ" : data.google_email ? "Thiếu cấu hình" : "Chưa kết nối";
     label.className = "drive-status " + (connected ? "is-connected" : data.status === "invalid" || data.google_email ? "is-error" : "");
     accountEl.textContent = data.google_email ? `Gmail nhận file: ${data.google_email}` : "Chưa có Gmail nhận file tư vấn.";
-    message.textContent = data.google_email
-      ? "Gmail đầu tiên đã được gắn cố định. Các lượt vào Admin tiếp theo chỉ xem trạng thái Drive."
-      : data.configured ? "Gmail kết nối thành công đầu tiên sẽ nhận file tư vấn." : "Cần cấu hình Google OAuth trên máy chủ trước khi kết nối.";
-    if (data.status === "invalid") message.textContent += " Kết nối hiện không ghi được; cần kiểm tra quyền Google trên máy chủ.";
-    if (data.pending_exports > 0) message.textContent += ` Đang chờ xuất: ${data.pending_exports} phiên.`;
-    if (data.last_sync_error) message.textContent += " Có phiên xuất lỗi; hệ thống đang thử lại.";
+    const notices = [];
+    if (!data.configured && !data.google_email) notices.push("Cần cấu hình Google OAuth trên máy chủ trước khi kết nối.");
+    if (data.status === "invalid") notices.push("Kết nối hiện không ghi được; cần kiểm tra quyền Google trên máy chủ.");
+    if (data.pending_exports > 0) notices.push(`Đang chờ xuất: ${data.pending_exports} phiên.`);
+    if (data.last_sync_error) notices.push("Có phiên xuất lỗi; hệ thống đang thử lại.");
+    message.textContent = notices.join(" ");
     if (driveRedirectOutcome) {
       message.textContent = driveRedirectOutcome === "connected" ? "Đã kết nối Google Drive." : "Kết nối Google Drive chưa hoàn tất. Vui lòng thử lại.";
       driveRedirectOutcome = null;

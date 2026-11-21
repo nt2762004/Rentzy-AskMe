@@ -1232,12 +1232,13 @@ button:disabled { opacity: .62; cursor: wait !important; transform: none !import
   box-shadow: var(--shadow-sm);
 }
 .drive-admin-heading { display: flex; justify-content: space-between; align-items: start; gap: 16px; }
-.drive-admin-heading h2 { margin: 4px 0 5px; font-size: 19px; }
-.drive-admin-heading p, .drive-message { margin: 0; color: var(--muted); font-size: 13px; }
+.drive-admin-heading h2 { margin: 4px 0 0; font-size: 19px; }
+.drive-message { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
+.drive-message:empty { display: none; }
 .drive-status { flex-shrink: 0; padding: 5px 10px; border-radius: 999px; background: var(--surface-muted); color: var(--muted); font-size: 12px; font-weight: 700; }
 .drive-status.is-connected { background: var(--green-soft); color: var(--green); }
 .drive-status.is-error { background: var(--danger-soft); color: var(--danger); }
-.drive-account { margin: 14px 0 4px; font-weight: 700; overflow-wrap: anywhere; }
+.drive-account { margin: 12px 0 0; font-weight: 700; overflow-wrap: anywhere; }
 .drive-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
 .drive-admin-card [hidden] { display: none !important; }
 @media (max-width: 640px) {
