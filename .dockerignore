@@ -1,0 +1,17 @@
+# Keep the build context restricted to runtime files.
+**
+!app/
+!app/**
+!static/
+!static/**
+!requirements.txt
+
+# Never send local data, secrets, tests or generated files to the builder.
+**/.env
+**/.env.*
+**/__pycache__/
+**/*.pyc
+**/*.pyo
+app/test_*.py
+static/uploads/
+static/vendor/README.md

@@ -1,9 +1,0 @@
-{
-  "buildCommand": null,
-  "outputDirectory": ".",
-  "rewrites": [
-    { "source": "/api/:path*", "destination": "https://rentzy-askme.onrender.com/api/:path*" },
-    { "source": "/", "destination": "/static/index.html" },
-    { "source": "/static/(.*)", "destination": "/static/$1" }
-  ]
-}

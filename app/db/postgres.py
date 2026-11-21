@@ -21,9 +21,13 @@ import os
 
 logger = logging.getLogger(__name__)
 
-# Thử kết nối PostgreSQL; nếu Postgres chưa bật Docker sẽ tự động fallback sang SQLite local
+# Production requires PostgreSQL; SQLite fallback is only for local development.
 try:
     db_url = os.getenv("DATABASE_URL") or settings.DATABASE_URL
+    if settings.is_production and not db_url.startswith(
+        ("postgres://", "postgresql://", "postgresql+psycopg2://")
+    ):
+        raise ValueError("Production requires a PostgreSQL DATABASE_URL")
     if db_url.startswith("postgres://"):
         db_url = db_url.replace("postgres://", "postgresql+psycopg2://", 1)
     elif db_url.startswith("postgresql://") and "+psycopg2" not in db_url:
@@ -54,12 +58,13 @@ try:
         pool_recycle=max(60, settings.DB_POOL_RECYCLE_SECONDS),
         echo=False
     )
-    # Test connection
-    if not settings.is_production:
-        with engine.connect():
-            pass
+    # Verify the external database before reporting a successful connection.
+    with engine.connect():
+        pass
     logger.info("Kết nối thành công PostgreSQL!")
 except Exception as e:
+    if settings.is_production:
+        raise RuntimeError("PostgreSQL is unavailable; refusing SQLite fallback in production") from e
     logger.warning(f"Không thể kết nối PostgreSQL ({e}). Tự động fallback sang SQLite local!")
     os.makedirs("db", exist_ok=True)
     sqlite_url = "sqlite:///./db/rentzy_kb.db"
@@ -80,9 +85,10 @@ def init_postgres_db() -> None:
         if inspector.has_table("documents"):
             columns = [col["name"] for col in inspector.get_columns("documents")]
             if "record_id" not in columns:
-                logger.info("Phát hiện Schema mới (thêm record_id/sub_topic/question/answer), tự động cập nhật bảng...")
-                Base.metadata.drop_all(bind=engine)
+                raise RuntimeError("Database schema requires a manual migration; refusing to drop tables")
     except Exception as e:
+        if settings.is_production or isinstance(e, RuntimeError):
+            raise
         logger.warning(f"Check schema warning: {e}")
     Base.metadata.create_all(bind=engine)
 

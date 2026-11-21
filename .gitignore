@@ -2,6 +2,8 @@
 .env
 .env.local
 .env.production
+.env.*
+!.env.example
 *.env
 
 # Python Virtual Environments
@@ -48,10 +50,12 @@ scripts/
 docs/
 !docs/
 docs/*
-!docs/GOOGLE_DRIVE_PRODUCTION_SETUP.txt
+!docs/DOCKER_RELEASE.md
 
 # Database backups
 /backups/
+/db/
+app/test_*.py
 
 # CodeGraph & Knowledge Graph Indexing
 .codegraph/

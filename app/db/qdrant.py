@@ -1,14 +1,9 @@
 """Qdrant connection and knowledge-collection initialization."""
 
-import logging
-
 from qdrant_client import QdrantClient
 from qdrant_client.http import models
 
 from app.core.config import settings
-
-
-logger = logging.getLogger(__name__)
 
 
 def get_qdrant_client() -> QdrantClient:
@@ -32,11 +27,7 @@ def init_qdrant_collection(
         collection_name = settings.QDRANT_COLLECTION_NAME
         collection_names = [item.name for item in active_client.get_collections().collections]
     except Exception as exc:
-        logger.warning(
-            "Không thể kết nối Qdrant khi khởi động (%s). Bỏ qua bước kiểm tra collection.",
-            exc,
-        )
-        return
+        raise RuntimeError("Qdrant is unavailable during collection validation") from exc
 
     need_recreate = force_recreate
     if collection_name in collection_names and not force_recreate:
@@ -48,8 +39,9 @@ def init_qdrant_collection(
             need_recreate = True
 
     if need_recreate and collection_name in collection_names:
-        active_client.delete_collection(collection_name)
-        collection_names.remove(collection_name)
+        raise RuntimeError(
+            "Qdrant collection configuration mismatch; refusing automatic deletion"
+        )
 
     if collection_name not in collection_names:
         active_client.create_collection(

@@ -1,37 +1,24 @@
 services:
-  postgres:
-    image: postgres:16-alpine
-    container_name: rentzy_postgres
-    restart: always
+  rentzy-bot:
+    build:
+      context: .
+    image: rentzy-chatbot:release
+    env_file:
+      - .env
     environment:
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
-      POSTGRES_DB: rentzy_kb
+      ENVIRONMENT: production
+      DEBUG: "false"
     ports:
-      - "5432:5432"
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - "127.0.0.1:10000:10000"
+    restart: unless-stopped
     healthcheck:
-      test: [ "CMD-SHELL", "pg_isready -U postgres" ]
-      interval: 5s
-      timeout: 5s
-      retries: 5
-
-  redis:
-    image: redis:7-alpine
-    container_name: rentzy_redis
-    restart: always
-    ports:
-      - "6379:6379"
-    volumes:
-      - redis_data:/data
-    healthcheck:
-      test: [ "CMD-SHELL", "redis-cli ping" ]
-      interval: 5s
-      timeout: 5s
-      retries: 5
-
-volumes:
-  postgres_data:
-  redis_data:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:10000/api/v1/ready', timeout=5)"
+      interval: 30s
+      timeout: 7s
+      start_period: 5m
+      retries: 3
 
