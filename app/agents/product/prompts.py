@@ -25,8 +25,9 @@ PRODUCT_SUB_INTENT_FOCUS: Dict[str, str] = {
         "Nếu khách chưa rõ yêu cầu cụ thể, hãy hỏi gợi mở về phong cách, dịp tiệc hoặc size mong muốn."
     ),
     "product_price": (
-        "Hãy giải thích mức giá thuê thông thường của Rentzy: chỉ từ 10% - 20% giá trị gốc của trang phục "
-        "(thường từ 200k - 800k tùy thiết kế). Hướng dẫn Nàng gửi hình ảnh hoặc tên mẫu để báo giá chính xác."
+        "Nếu đã có mẫu được backend xác định, chỉ nêu giá thuê của chính mẫu đó từ dữ liệu catalog. "
+        "Không suy diễn khoảng giá chung hoặc yêu cầu khách gửi lại ảnh/tên mẫu đã xác định. "
+        "Nếu chưa có giá được xác thực, nói rõ chưa có giá để báo chính xác."
     ),
     "rent_vs_liquidation": (
         "Hãy tư vấn giải pháp tối ưu cho Nàng dựa trên số lần mặc:\n"

@@ -4,6 +4,9 @@ from unittest.mock import patch, MagicMock
 from PIL import Image
 
 from app.services.reranker import visual_product_reranker
+from app.services.reranker import RerankResult
+from app.agents.product.vision import ProductVisionAnalyzer
+from app.services.catalog_visual_retrieval import CatalogVisualCandidate
 
 
 def create_dummy_image_bytes() -> bytes:
@@ -11,6 +14,66 @@ def create_dummy_image_bytes() -> bytes:
     img = Image.new("RGB", (100, 100), color="pink")
     img.save(buf, format="PNG")
     return buf.getvalue()
+
+
+def _visual_candidate(product_id: str, score: float, rank: int) -> CatalogVisualCandidate:
+    return CatalogVisualCandidate(
+        product={
+            "product_id": product_id,
+            "name": f"Dress {product_id}",
+            "brand_name": f"Brand {product_id}",
+            "rental_price": 150000,
+            "primary_image_url": f"https://img.example/{product_id}.jpg",
+            "detail_url": f"https://rentzy.vn/product/{product_id}",
+        },
+        score=score,
+        rank=rank,
+        matched_image_url=f"https://img.example/{product_id}.jpg",
+    )
+
+
+def test_reranker_outage_returns_near_ties_as_unverified_recommendations():
+    candidates = [
+        _visual_candidate(str(rank), score, rank)
+        for rank, score in enumerate((0.8222, 0.8214, 0.8110, 0.7600), 1)
+    ]
+    with patch("app.agents.product.vision.catalog_fingerprint_service.match_image", return_value=None), \
+         patch("app.agents.product.vision.catalog_visual_retrieval_service.search", return_value=candidates), \
+         patch("app.agents.product.vision.visual_product_reranker.rerank_products", return_value=RerankResult([], "unavailable")), \
+         patch("app.agents.product.vision.reverse_search_service.search_by_image") as lens:
+        result = ProductVisionAnalyzer().analyze_image(create_dummy_image_bytes())
+
+    assert result["visual_result_type"] == "no_confident_match"
+    assert result["rentzy_products"] == []
+    assert [item["product_id"] for item in result["recommendation_products"]] == ["1", "2", "3"]
+    assert all(item["match_type"] is None for item in result["recommendation_products"])
+    assert "Brand 1" not in result["reply_message"]
+    lens.assert_not_called()
+
+
+def test_reranker_outage_with_only_one_eligible_candidate_does_not_claim_match():
+    candidates = [_visual_candidate("1", 0.6100, 1), _visual_candidate("2", 0.5900, 2)]
+    with patch("app.agents.product.vision.catalog_fingerprint_service.match_image", return_value=None), \
+         patch("app.agents.product.vision.catalog_visual_retrieval_service.search", return_value=candidates), \
+         patch("app.agents.product.vision.visual_product_reranker.rerank_products", return_value=RerankResult([], "unavailable")):
+        result = ProductVisionAnalyzer().analyze_image(create_dummy_image_bytes())
+
+    assert result["visual_result_type"] == "no_confident_match"
+    assert result["rentzy_products"] == []
+    assert result["recommendation_products"] == []
+
+
+def test_reranker_outage_deduplicates_and_caps_reference_products():
+    candidates = [
+        _visual_candidate(product_id, 0.82 - rank * 0.001, rank + 1)
+        for rank, product_id in enumerate(("1", "1", "2", "3", "4", "5"))
+    ]
+    with patch("app.agents.product.vision.catalog_fingerprint_service.match_image", return_value=None), \
+         patch("app.agents.product.vision.catalog_visual_retrieval_service.search", return_value=candidates), \
+         patch("app.agents.product.vision.visual_product_reranker.rerank_products", return_value=RerankResult([], "unavailable")):
+        result = ProductVisionAnalyzer().analyze_image(create_dummy_image_bytes())
+
+    assert [item["product_id"] for item in result["recommendation_products"]] == ["1", "2", "3", "4"]
 
 
 @pytest.fixture
@@ -85,6 +148,7 @@ def test_reranker_success_mock(sample_candidates):
         ]
 
         assert len(reranked) == 2
+        assert reranked.status == "verified"
         # P2 được đẩy lên Top 1 dù điểm Cosine ban đầu (0.82) thấp hơn P1 (0.85)
         assert reranked[0]["product_id"] == "P2"
         assert reranked[0]["similarity_score"] == 0.95
@@ -111,6 +175,7 @@ def test_reranker_fallback_on_error(sample_candidates):
 
         # Fallback về danh sách gốc theo thứ tự Cosine ban đầu
         assert len(reranked) == 2
+        assert reranked.status == "unavailable"
         assert reranked[0]["product_id"] == "P1"
         assert reranked[1]["product_id"] == "P2"
 
@@ -173,4 +238,5 @@ def test_reranker_invalid_json(sample_candidates):
         )
 
         assert len(reranked) == 2
+        assert reranked.status == "unusable"
         assert reranked[0]["product_id"] == "P1"

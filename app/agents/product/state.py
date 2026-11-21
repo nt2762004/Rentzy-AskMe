@@ -11,6 +11,7 @@ class ProductAgentState(TypedDict):
     message: str
     chat_history: List[Dict[str, str]]
     sub_intent: str
+    classification_status: Optional[str]
     retrieved_chunks: List[str]
     sources: List[Dict[str, Any]]
     products: Optional[List[Dict[str, Any]]]

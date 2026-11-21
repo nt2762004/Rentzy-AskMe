@@ -58,8 +58,11 @@ class SessionService:
                     product_contexts = json.loads(contexts_raw) if contexts_raw else []
                     searches_raw = hash_data.get("visual_searches")
                     visual_searches = json.loads(searches_raw) if searches_raw else []
+                    pending_visual_raw = hash_data.get("pending_visual_selection")
                     asked_raw = hash_data.get("asked_products")
                     asked_products = json.loads(asked_raw) if asked_raw else []
+                    request_events_raw = hash_data.get("product_request_events")
+                    product_request_events = json.loads(request_events_raw) if request_events_raw else []
                     profile_raw = hash_data.get("user_profile")
                     user_profile = json.loads(profile_raw) if profile_raw else None
                     capture_raw = hash_data.get("contact_capture")
@@ -78,7 +81,9 @@ class SessionService:
                         focused_product=focused_product,
                         product_contexts=product_contexts,
                         visual_searches=visual_searches,
+                        pending_visual_selection=json.loads(pending_visual_raw) if pending_visual_raw else [],
                         asked_products=asked_products,
+                        product_request_events=product_request_events,
                         user_profile=user_profile,
                         contact_capture=contact_capture,
                         is_guest=is_guest,
@@ -146,7 +151,9 @@ class SessionService:
             "focused_product": json.dumps(session.focused_product, ensure_ascii=False) if session.focused_product else "",
             "product_contexts": json.dumps(session.product_contexts, ensure_ascii=False),
             "visual_searches": json.dumps(session.visual_searches, ensure_ascii=False),
+            "pending_visual_selection": json.dumps(session.pending_visual_selection),
             "asked_products": json.dumps(session.asked_products, ensure_ascii=False),
+            "product_request_events": json.dumps(session.product_request_events, ensure_ascii=False),
             "user_profile": json.dumps(session.user_profile, ensure_ascii=False) if session.user_profile else "",
             "contact_capture": json.dumps(session.contact_capture, ensure_ascii=False),
             "profile_update": json.dumps(session.profile_update, ensure_ascii=False),
@@ -180,9 +187,21 @@ class SessionService:
         return session
 
     def set_focused_product(self, session_id: str, product: Optional[Dict[str, Any]]) -> SessionState:
-        """Lưu hoặc cập nhật sản phẩm đang được khách quan tâm vào phiên làm việc."""
+        """Focus only a product the backend actually displayed in this session."""
         session = self.get_session(session_id)
-        session.focused_product = product
+        if product is None:
+            session.focused_product = None
+        else:
+            product_id = str(product.get("product_id") or product.get("id") or "")
+            known = next(
+                (item for context in reversed(session.product_contexts)
+                 for item in context.get("products") or []
+                 if product_id and str(item.get("product_id") or item.get("id") or "") == product_id),
+                None,
+            )
+            if known is None:
+                return session
+            session.focused_product = dict(known)
         self.save_session(session)
         return session
 
@@ -191,6 +210,7 @@ class SessionService:
         recommendations: List[Dict[str, Any]],
     ) -> SessionState:
         session = self.get_session(session_id)
+        session.pending_visual_selection = []
         session.visual_searches.append({
             "result_type": result_type,
             "products": [
@@ -205,22 +225,63 @@ class SessionService:
         self.save_session(session)
         return session
 
+    def set_pending_visual_selection(self, session_id: str, product_ids: List[str]) -> None:
+        session = self.get_session(session_id)
+        session.pending_visual_selection = list(dict.fromkeys(str(item) for item in product_ids if item))
+        self.save_session(session)
+
     def mark_contact_invited(self, session_id: str) -> bool:
         session = self.get_session(session_id)
-        if session.contact_invited or session.has_contact_info:
+        if session.has_contact_info:
             return False
-        session.contact_invited = True
-        self.save_session(session)
+        # Keep this flag for typed-phone replies and history restoration. It
+        # records whether contact was ever invited, not whether a later offer
+        # should be suppressed after the customer chose "later".
+        if not session.contact_invited:
+            session.contact_invited = True
+            self.save_session(session)
         return True
 
-    def record_asked_products(self, session_id: str, products: List[Dict[str, Any]]) -> None:
+    def record_asked_products(
+        self, session_id: str, products: List[Dict[str, Any]], *,
+        action_name: Optional[str] = None, sub_intent: Optional[str] = None,
+    ) -> None:
         if not products:
             return
         session = self.get_session(session_id)
+        # Bind this question to catalog products already displayed in this session.
+        # Do not trust IDs or names proposed by the classifier/LLM alone.
+        known_products = {
+            str(item.get("product_id")): item
+            for context in session.product_contexts
+            for item in (context.get("products") or [])
+            if item.get("product_id")
+        }
+        for search in session.visual_searches:
+            for item in (search.get("products") or []) + (search.get("recommendations") or []):
+                if item.get("product_id"):
+                    known_products[str(item["product_id"])] = item
+        resolved = []
         for item in products:
-            product_id = item.get("product_id")
-            if product_id and not any(existing.get("product_id") == product_id for existing in session.asked_products):
-                session.asked_products.append({"product_id": product_id, "name": item.get("name")})
+            product_id = str(item.get("product_id") or "")
+            if product_id in known_products and not any(p["product_id"] == product_id for p in resolved):
+                known = known_products[product_id]
+                resolved.append({"product_id": product_id, "name": known.get("name") or product_id})
+        for item in resolved:
+            if not any(str(existing.get("product_id")) == item["product_id"] for existing in session.asked_products):
+                session.asked_products.append(item)
+        user_turn = sum(message.role == "user" for message in session.messages)
+        if resolved and user_turn and session.messages[-1].role == "user":
+            event = {
+                "user_turn": user_turn,
+                "products": resolved,
+                "action_name": action_name,
+                "sub_intent": sub_intent,
+            }
+            session.product_request_events = [
+                previous for previous in session.product_request_events
+                if previous.get("user_turn") != user_turn
+            ] + [event]
         self.save_session(session)
 
     def get_focused_product(self, session_id: str) -> Optional[Dict[str, Any]]:
@@ -235,7 +296,7 @@ class SessionService:
         *,
         source: str,
     ) -> SessionState:
-        """Append every displayed product group; Redis TTL owns lifecycle cleanup."""
+        """Append a displayed group without treating its first item as selected."""
         from app.services.product_context import build_product_context
 
         session = self.get_session(session_id)
@@ -245,9 +306,12 @@ class SessionService:
                     products,
                     source=source,
                     created_at=datetime.now().isoformat(),
+                    turn_index=len(session.product_contexts) + 1,
                 )
             )
-            session.focused_product = dict(session.product_contexts[-1]["products"][0])
+            # A new result group is visible, but the customer has not selected
+            # a product from it yet. Old focus must not leak into its follow-ups.
+            session.focused_product = None
             self.save_session(session)
         return session
 

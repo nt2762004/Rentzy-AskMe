@@ -11,7 +11,7 @@ import json
 import logging
 import re
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 import httpx
 from google.genai import types
 
@@ -20,6 +20,18 @@ from app.services.llm import llm_service
 from app.services.embedder import validate_and_process_image
 
 logger = logging.getLogger(__name__)
+
+
+class RerankResult(list[Dict[str, Any]]):
+    """List-compatible rerank output with explicit verification status."""
+
+    def __init__(
+        self,
+        candidates: List[Dict[str, Any]],
+        status: Literal["verified", "unusable", "unavailable"],
+    ) -> None:
+        super().__init__(candidates)
+        self.status = status
 
 
 class VisualProductReranker:
@@ -34,13 +46,13 @@ class VisualProductReranker:
         candidates: List[Dict[str, Any]],
         user_message: Optional[str] = None,
         top_k: int = 4,
-    ) -> List[Dict[str, Any]]:
+    ) -> RerankResult:
         """
         Đánh giá và sắp xếp lại danh sách ứng viên dựa trên ảnh gốc của khách và thông tin sản phẩm.
         Nếu gặp sự cố hoặc candidates <= 1, tự động fallback về thứ tự Cosine ban đầu.
         """
         if not candidates:
-            return []
+            return RerankResult([], "unusable")
 
         start_time = time.perf_counter()
 
@@ -228,7 +240,7 @@ class VisualProductReranker:
                     c["visual_evidence_loaded"] = pid_key in loaded_image_ids
                     c["candidate_image_hash"] = loaded_image_hashes.get(pid_key)
                     c["image_bytes_exact_match"] = loaded_image_hashes.get(pid_key) == query_image_hash
-                return candidates[:top_k]
+                return RerankResult(candidates[:top_k], "unusable")
 
             # Tạo map điểm số mới
             score_map: Dict[str, Dict[str, Any]] = {}
@@ -354,8 +366,14 @@ class VisualProductReranker:
                     reason,
                 )
 
-            return final_top
+            if not final_top or final_top[0].get("rerank_score") is None:
+                logger.warning("  └── [VisualSearch:Reranker:Unusable] Ứng viên đầu chưa được model chấm điểm")
+                return RerankResult(candidates[:top_k], "unusable")
+            return RerankResult(final_top, "verified")
 
+        except json.JSONDecodeError as exc:
+            logger.warning("  └── [VisualSearch:Reranker:Unusable] JSON không hợp lệ: %s", exc)
+            return RerankResult(candidates[:top_k], "unusable")
         except Exception as exc:
             elapsed_ms = (time.perf_counter() - start_time) * 1000
             logger.warning(
@@ -366,7 +384,7 @@ class VisualProductReranker:
             for c in candidates[:top_k]:
                 c.setdefault("is_clothing_image", True)
                 c.setdefault("image_summary", "")
-            return candidates[:top_k]
+            return RerankResult(candidates[:top_k], "unavailable")
 
 
 visual_product_reranker = VisualProductReranker()

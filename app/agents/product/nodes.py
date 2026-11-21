@@ -200,6 +200,25 @@ def analyze_product_query_node(state: ProductAgentState) -> Dict[str, Any]:
             "suggested_options": None,
         }
 
+    # Supervisor has already classified natural-language intent once. Keep
+    # product provenance/focus in backend, but do not classify the text again.
+    if state.get("classification_status") == "success":
+        sub_intent = state.get("sub_intent") or "general"
+        if state.get("referenced_products"):
+            if sub_intent not in {"product_price", "image_inquiry"}:
+                sub_intent = "image_inquiry"
+            return {
+                "sub_intent": sub_intent,
+                "need_clarification": False,
+                "suggested_options": None,
+                "focused_product": state["referenced_products"][0],
+            }
+        return {
+            "sub_intent": sub_intent,
+            "need_clarification": bool(state.get("need_clarification")),
+            "suggested_options": state.get("suggested_options"),
+        }
+
     if state.get("referenced_products"):
         msg = state["message"].lower().strip()
         return {
@@ -326,6 +345,11 @@ def retrieve_product_knowledge_node(state: ProductAgentState) -> Dict[str, Any]:
     Chỉ khi khách nêu rõ chủ đề cụ thể (tiệc cưới, size, màu, kiểu dáng) mới truy vấn vector kho đầm.
     """
     sub_intent = state.get("sub_intent", "general")
+    if sub_intent == "product_price" and len(state.get("referenced_products") or []) == 1:
+        price = state["referenced_products"][0].get("rental_price")
+        if price not in (None, "", 0, "0"):
+            logger.info("  └── [ProductAgent:Knowledge] Giá mẫu đã có trong session -> Bỏ qua Qdrant")
+            return {"retrieved_chunks": [], "sources": [], "products": []}
     if sub_intent in ["image_consultation", "image_inquiry", "visual_search_guidance", "product_reference_ambiguous"]:
         logger.info("  └── [ProductAgent:Knowledge] Xử lý đàm thoại / hỏi lại về ảnh -> Bỏ qua truy vấn Qdrant cũ (products=[])")
         return {
@@ -440,11 +464,25 @@ def generate_product_response_node(state: ProductAgentState) -> Dict[str, Any]:
 
     if state.get("sub_intent") == "product_reference_ambiguous":
         candidates = state.get("ambiguous_products") or []
-        names = [item.get("name") or item.get("product_id") for item in candidates]
+        names = []
+        for item in candidates:
+            label = item.get("name") or item.get("product_id")
+            location = (
+                f"lượt hiển thị {int(item['context_index']) + 1}, mẫu {item.get('result_position', 1)}"
+                if item.get("context_index") is not None else None
+            )
+            names.append(f"{label} ({location})" if location else label)
+        reply = (
+            f"Mình mới thấy mẫu {names[0]} trong các kết quả đã hiển thị, chưa có mẫu ở vị trí Nàng nhắc tới. "
+            "Nàng muốn hỏi mẫu này hay gửi thêm ảnh ạ?"
+            if len(names) == 1 else
+            "Nàng đang nhắc tới mẫu nào trong các mẫu đã xem: "
+            + ", ".join(filter(None, names)) + "? Nàng cho mình tên hoặc mã mẫu nhé."
+        )
         return {
-            "reply_message": "Rentzy tìm thấy nhiều sản phẩm phù hợp với cách Nàng nhắc tới: " + ", ".join(filter(None, names)) + ". Nàng cho Rentzy biết rõ tên hoặc mã mẫu muốn hỏi nhé.",
+            "reply_message": reply,
             "sources": [],
-            "products": candidates,
+            "products": [],
             "actions": [],
             "suggest_sales": False,
             "suggested_options": None,
@@ -584,12 +622,17 @@ def generate_product_response_node(state: ProductAgentState) -> Dict[str, Any]:
                     recommendation_source,
                     len(recommendation_products),
                 )
-            focused_prod = dict(products[0]) if products else {
-                "name": analysis.get("model_name") or "Trang phục dạ hội",
-                "brand": analysis.get("brand_or_designer") or "Thiết kế may đo",
-                "category": analysis.get("category") or "Đầm dạ hội",
-                "features": analysis.get("silhouette") or analysis.get("material", ""),
-            }
+            if products:
+                focused_prod = dict(products[0])
+            elif visual_result_type == "no_confident_match":
+                focused_prod = None
+            else:
+                focused_prod = {
+                    "name": analysis.get("model_name") or "Trang phục dạ hội",
+                    "brand": analysis.get("brand_or_designer") or "Thiết kế may đo",
+                    "category": analysis.get("category") or "Đầm dạ hội",
+                    "features": analysis.get("silhouette") or analysis.get("material", ""),
+                }
         except Exception as exc:
             logger.error("  └── [ProductAgent:Vision:Error] Lỗi catalog visual retrieval: %s", exc)
             reply = (
@@ -611,6 +654,25 @@ def generate_product_response_node(state: ProductAgentState) -> Dict[str, Any]:
             "visual_result_type": visual_result_type,
             "recommendation_products": recommendation_products,
         }
+
+    if state.get("sub_intent") == "product_price" and len(state.get("referenced_products") or []) == 1:
+        product = state["referenced_products"][0]
+        amount = product.get("rental_price")
+        try:
+            price = int(amount) if amount is not None else 0
+        except (TypeError, ValueError):
+            price = 0
+        if price > 0:
+            product_name = product.get("name") or "mẫu Nàng vừa chọn"
+            return {
+                "reply_message": (
+                    f"Giá thuê đang hiển thị của **{product_name}** là "
+                    f"**{price:,.0f}đ**.".replace(",", ".")
+                ),
+                "sources": [], "products": [], "actions": [],
+                "suggest_sales": False, "suggested_options": None,
+                "need_clarification": False, "handled_by": "product_agent",
+            }
 
     need_clarification = state.get("need_clarification", False)
     msg = state["message"].lower().strip()
@@ -694,7 +756,11 @@ def generate_product_response_node(state: ProductAgentState) -> Dict[str, Any]:
         message=state["message"],
         sub_intent=sub_intent,
         chat_history=state.get("chat_history"),
-        focused_product=state.get("focused_product"),
+        focused_product=(
+            state.get("focused_product")
+            if state.get("referenced_products") or sub_intent in ("product_price", "image_inquiry")
+            else None
+        ),
         referenced_products=state.get("referenced_products"),
         is_first_turn=is_first_turn,
     )

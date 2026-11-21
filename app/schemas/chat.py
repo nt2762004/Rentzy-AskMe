@@ -73,6 +73,7 @@ class ChatResponse(BaseModel):
     require_contact_info: bool = Field(default=False, description="True nếu hành động yêu cầu khách phải cung cấp Tên/SĐT (Lazy Gate)")
     has_contact_info: bool = Field(default=False, description="True khi session đã được định danh đầy đủ")
     identity_updated: bool = Field(default=False, description="True khi request này vừa nâng cấp session khách")
+    offer_contact: bool = Field(default=False, description="Backend mời khách để lại liên hệ sau khi xác nhận quan tâm mẫu từ ảnh")
 
 
 class SessionState(BaseModel):
@@ -86,7 +87,12 @@ class SessionState(BaseModel):
         description="Toàn bộ nhóm sản phẩm đã hiển thị trong phiên 24 giờ",
     )
     visual_searches: List[Dict[str, Any]] = Field(default_factory=list)
+    pending_visual_selection: List[str] = Field(default_factory=list)
     asked_products: List[Dict[str, Any]] = Field(default_factory=list)
+    product_request_events: List[Dict[str, Any]] = Field(
+        default_factory=list,
+        description="Liên kết lượt hỏi của khách với các sản phẩm đã được backend xác định",
+    )
     contact_invited: bool = False
     user_profile: Optional[Dict[str, Any]] = None
     contact_capture: Dict[str, Any] = Field(
@@ -225,4 +231,5 @@ class ChatContactRequest(BaseModel):
 class ChatContactResponse(BaseModel):
     accepted: bool = True
     masked_phone: str
+    reply_message: str
 

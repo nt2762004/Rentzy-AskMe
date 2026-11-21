@@ -64,6 +64,51 @@ class ProductVisionAnalyzer:
         normalized["is_exact_design_match"] = False
         return normalized
 
+    def _build_ambiguous_recommendations(self, candidates: List[Any], *, status: str) -> Dict[str, Any]:
+        """Keep unverified near-ties as references, never as an identified match."""
+        top_score = float(candidates[0].score)
+        min_score = float(settings.CATALOG_RETRIEVAL_MIN_SCORE)
+        margin = float(settings.CATALOG_RETRIEVAL_AMBIGUOUS_MARGIN)
+        recommendations: List[Dict[str, Any]] = []
+        seen_ids: set[str] = set()
+        for candidate in candidates:
+            score = float(candidate.score)
+            if score < min_score or top_score - score > margin:
+                break
+            product = candidate.product
+            product_id = str(product.get("product_id") or "")
+            if not product_id or product_id in seen_ids:
+                continue
+            seen_ids.add(product_id)
+            recommendations.append(self._catalog_recommendation(dict(product), score=score))
+            if len(recommendations) == 4:
+                break
+        if len(recommendations) < 2:
+            recommendations = []
+        logger.warning(
+            "  ├── [CatalogRetrieval:RerankUnavailable] Status=%s Top=%.4f Recommendations=%d",
+            status,
+            top_score,
+            len(recommendations),
+        )
+        reply = "Mình chưa thể xác nhận đúng mẫu trong ảnh với catalog Rentzy lúc này."
+        if recommendations:
+            reply += " Dưới đây là một vài thiết kế gần nhất để Nàng tham khảo, chưa phải mẫu đã xác minh."
+        else:
+            reply += " Nàng vui lòng thử lại sau nhé."
+        return {
+            "is_fashion_image": None,
+            "visual_result_type": "no_confident_match",
+            "analysis": {"recommendation_products": recommendations},
+            "rentzy_product": None,
+            "rentzy_products": [],
+            "recommendation_products": recommendations,
+            "brand_confidence": 0.0,
+            "brand_decision_reason": "rerank_unavailable_ambiguous",
+            "reply_message": reply,
+            "suggested_options": None,
+        }
+
     def analyze_image(
         self,
         image_bytes: bytes,
@@ -178,6 +223,15 @@ class ProductVisionAnalyzer:
                         user_message=user_message,
                         top_k=min(4, len(rerank_input)),
                     )
+                    rerank_status = getattr(reranked, "status", None)
+                    if rerank_status is None:
+                        rerank_status = (
+                            "verified"
+                            if reranked and reranked[0].get("rerank_score") is not None
+                            else "unusable"
+                        )
+                    if rerank_status != "verified" or not reranked or reranked[0].get("rerank_score") is None:
+                        return self._build_ambiguous_recommendations(candidates, status=rerank_status if rerank_status != "verified" else "unusable")
                     if reranked and reranked[0].get("rerank_score") is not None:
                         selected = dict(reranked[0])
                         confidence = float(selected.get("rerank_score") or 0.0)

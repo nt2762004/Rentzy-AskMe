@@ -4,16 +4,16 @@ from fastapi import Header, HTTPException, status
 
 from app.core.config import settings
 from app.core.token_store import security_token_store
-from app.db.postgres import SessionLocal, engine
-from app.models.admin_account import AdminAccount
 
 
-def generate_admin_token(account_id: str) -> str:
+ADMIN_SUBJECT = "password_admin_v2"
+
+
+def generate_admin_token() -> str:
     """Issue a random, revocable admin token; only its hash is persisted."""
-    token = security_token_store.issue("admin", account_id, settings.ADMIN_TOKEN_TTL_SECONDS)
+    token = security_token_store.issue("admin", ADMIN_SUBJECT, settings.ADMIN_TOKEN_TTL_SECONDS)
     try:
-        if not security_token_store.claim_admin_session(token, settings.ADMIN_SESSION_IDLE_SECONDS):
-            raise HTTPException(status_code=423, detail="Another Admin is currently signed in")
+        security_token_store.activate_admin_token(token, settings.ADMIN_SESSION_IDLE_SECONDS)
     except Exception:
         security_token_store.revoke("admin", token)
         raise
@@ -21,28 +21,12 @@ def generate_admin_token(account_id: str) -> str:
 
 
 def validate_admin_token(token: Optional[str]) -> bool:
-    return get_admin_account_by_token(token) is not None
-
-
-def get_admin_account_by_token(token: Optional[str]) -> Optional[AdminAccount]:
-    if settings.is_production and engine.dialect.name != "postgresql":
-        return None
-    account_id = security_token_store.resolve("admin", token)
-    if not account_id or account_id == "admin":  # Reject every legacy shared-password token.
-        return None
-    if not security_token_store.touch_admin_session(token, settings.ADMIN_SESSION_IDLE_SECONDS):
-        return None
-    with SessionLocal() as db:
-        account = db.get(AdminAccount, account_id)
-        if not account or not account.active:
-            security_token_store.release_admin_session(token)
-            return None
-        db.expunge(account)
-        return account
+    return bool(token and security_token_store.validate("admin", token, ADMIN_SUBJECT)
+                and security_token_store.touch_admin_token(token, settings.ADMIN_SESSION_IDLE_SECONDS))
 
 
 def revoke_admin_token(token: Optional[str]) -> None:
-    security_token_store.release_admin_session(token)
+    security_token_store.deactivate_admin_token(token)
     security_token_store.revoke("admin", token)
 
 
@@ -64,20 +48,6 @@ def verify_admin_access(authorization: Optional[str] = Header(default=None)) -> 
             headers={"WWW-Authenticate": "Bearer"},
         )
     return True
-
-
-def require_admin_account(authorization: Optional[str] = Header(default=None)) -> AdminAccount:
-    account = get_admin_account_by_token(bearer_token(authorization))
-    if not account:
-        raise HTTPException(status_code=401, detail="Admin authentication is required or has expired")
-    return account
-
-
-def require_drive_owner(authorization: Optional[str] = Header(default=None)) -> AdminAccount:
-    account = require_admin_account(authorization)
-    if account.role != "owner":
-        raise HTTPException(status_code=403, detail="Only the Drive manager can change this connection")
-    return account
 
 
 def issue_session_token(session_id: str) -> str:

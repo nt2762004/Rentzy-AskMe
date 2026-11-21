@@ -35,6 +35,10 @@ def analyze_overview_query_node(state: OverviewAgentState) -> Dict[str, Any]:
     """
     Sub-intent detection cho các câu hỏi tổng quan, thương hiệu, showroom, chính sách và membership.
     """
+    if state.get("classification_status") == "success":
+        return {"sub_intent": state.get("sub_intent") or "general"}
+
+    # Degraded fallback only: the normal path consumes Supervisor's decision.
     msg = state["message"].lower()
     sub_intent = "general"
 

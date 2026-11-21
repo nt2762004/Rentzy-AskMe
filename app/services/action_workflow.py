@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 
 from app.agents.product.prompts import (
     VISUAL_SEARCH_GUIDANCE_REPLY,
@@ -24,6 +24,7 @@ from app.core.actions import (
 )
 from app.services.contact_capture import build_contact_prompt, capture_contact
 from app.services.session import session_service
+from app.services.visual_contact_interest import visual_interest_product
 
 
 logger = logging.getLogger(__name__)
@@ -40,6 +41,43 @@ def _handle_visual_search_guidance(
         reply_message=VISUAL_SEARCH_GUIDANCE_REPLY,
         actions=[dict(VISUAL_SEARCH_UPLOAD_ACTION)],
         action_name="show_visual_search_guidance",
+    )
+
+
+def _handle_visual_contact_offer(session_id: str, arguments: Dict[str, Any]) -> ActionResult:
+    message = str(arguments.get("message") or "")
+    session = session_service.get_session(session_id)
+    product = visual_interest_product(
+        session, message,
+        intent_confirmed=arguments.get("intent_confirmed") is True,
+    )
+    if product is None:
+        return ActionResult(
+            status="failed",
+            response_code="VISUAL_CONTACT_NOT_ELIGIBLE",
+            reply_message="Nàng muốn hỏi thêm điều gì về mẫu trang phục đó ạ?",
+        )
+    selected = {
+        "product_id": str(product.get("product_id") or product.get("id")),
+        "name": product.get("name"),
+    }
+    if session.has_contact_info and (session.user_profile or {}).get("phone"):
+        return ActionResult(
+            status="success",
+            response_code="VISUAL_CONSULTATION_RECORDED",
+            reply_message=(
+                "Mình đã ghi nhận Nàng muốn được tư vấn về mẫu này. "
+                "Rentzy đã có thông tin liên hệ của Nàng; bộ phận chăm sóc khách hàng "
+                "sẽ xem nội dung trao đổi và liên hệ hỗ trợ Nàng ạ."
+            ),
+            data={"offer_contact": False, "product": selected},
+        )
+    session_service.mark_contact_invited(session_id)
+    return ActionResult(
+        status="success",
+        response_code="VISUAL_CONTACT_OFFERED",
+        reply_message="Mình đã ghi nhận Nàng quan tâm mẫu này. Nếu muốn Rentzy tư vấn tiếp, Nàng có thể để lại số điện thoại bên dưới; mình sẽ chuyển nội dung trao đổi cho nhân viên ạ.",
+        data={"offer_contact": True, "product": selected},
     )
 
 
@@ -80,6 +118,10 @@ ACTION_REGISTRY = ActionRegistry(
             allow_heuristic=True,
             display_text="Tôi muốn liên hệ chuyên viên tư vấn",
         ),
+        ActionDefinition(
+            name="offer_visual_contact",
+            handler=_handle_visual_contact_offer,
+        ),
     )
 )
 
@@ -90,6 +132,7 @@ ACTION_INTENTS = {
     "get_zalo_support": "support",
     "get_showroom_address": "overview",
     "request_consultation": "support",
+    "offer_visual_contact": "product",
 }
 
 
@@ -192,6 +235,8 @@ class ActionWorkflowService:
         self,
         session_id: str,
         message: str,
+        *,
+        before_contact_confirmed: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> Optional[ActionResult]:
         session = session_service.get_session(session_id)
         pending = session.pending_action
@@ -251,6 +296,8 @@ class ActionWorkflowService:
             "phone": str(arguments["phone"]).strip(),
             "email": arguments.get("email"),
         }
+        if before_contact_confirmed and not session.has_contact_info:
+            before_contact_confirmed(profile)
         session_service.set_user_profile(session_id, profile=profile, is_guest=False)
         pending.arguments = arguments
         pending.missing_fields = []

@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import logging
 import re
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Tuple
 
 from app.core.contact_policy import (
     is_public_hotline_request,
@@ -75,7 +75,10 @@ def _looks_like_contact_payload(message: str) -> bool:
 class CustomerIdentityService:
     """Own identity mutations before any message can reach an LLM."""
 
-    def process_message(self, session_id: str, message: str) -> IdentityFlowResult:
+    def process_message(
+        self, session_id: str, message: str, *,
+        before_contact_confirmed: Optional[Callable[[Dict[str, Any]], None]] = None,
+    ) -> IdentityFlowResult:
         session = session_service.get_session(session_id)
         if session.pending_action and session.pending_action.status == "waiting_for_information":
             # A pending identity form must not swallow a new, explicit request
@@ -89,7 +92,9 @@ class CustomerIdentityService:
             if not offered.profile.get("phone") and not offered.invalid_phone:
                 return IdentityFlowResult(handled=False)
             had_contact = session.has_contact_info
-            result = action_workflow_service.resume_with_message(session_id, message)
+            result = action_workflow_service.resume_with_message(
+                session_id, message, before_contact_confirmed=before_contact_confirmed,
+            )
             if result is not None:
                 session_service.add_message(session_id, role="user", content=message)
                 intent = action_workflow_service.intent_for(
@@ -119,9 +124,14 @@ class CustomerIdentityService:
                 )
         if session.has_contact_info:
             return self._process_verified_session(session_id, message)
-        return self._process_initial_capture(session_id, message)
+        return self._process_initial_capture(
+            session_id, message, before_contact_confirmed=before_contact_confirmed,
+        )
 
-    def _process_initial_capture(self, session_id: str, message: str) -> IdentityFlowResult:
+    def _process_initial_capture(
+        self, session_id: str, message: str, *,
+        before_contact_confirmed: Optional[Callable[[Dict[str, Any]], None]] = None,
+    ) -> IdentityFlowResult:
         session = session_service.get_session(session_id)
         capture_state = dict(session.contact_capture or {})
         partial_profile = dict(capture_state.get("profile") or session.user_profile or {})
@@ -166,6 +176,8 @@ class CustomerIdentityService:
             "phone": str(result.profile["phone"]).strip(),
             "email": result.profile.get("email"),
         }
+        if before_contact_confirmed:
+            before_contact_confirmed(profile)
         pending_request = capture_state.get("pending_request")
         session_service.set_user_profile(session_id, profile=profile, is_guest=False)
         session_service.clear_contact_capture(session_id)

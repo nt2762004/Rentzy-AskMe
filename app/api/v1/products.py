@@ -3,7 +3,6 @@ Product Visual Search API Endpoint.
 Cung cấp API tìm kiếm trang phục bằng hình ảnh kết hợp lọc giá, size và danh mục.
 """
 
-import asyncio
 import re
 import time
 import uuid
@@ -19,7 +18,7 @@ from app.services.catalog_visual_retrieval import catalog_visual_retrieval_servi
 from app.agents.product.graph import run as run_catalog_agent
 from app.agents.product.constraints import parse_user_constraints
 from app.services.session import session_service
-from app.services.consultation_export import enqueue_update, export_enabled
+from app.services.consultation_export import enqueue_update
 from app.core.config import settings
 from app.schemas.product import VisualSearchResponse, ProductCard
 
@@ -28,28 +27,6 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/products", tags=["Product Visual Search"])
 
 MAX_IMAGE_SIZE_BYTES = 5 * 1024 * 1024  # 5MB
-
-
-def _is_fashion_image_for_offer(image_bytes: bytes, mime_type: str) -> bool:
-    """Only classify uncertain no-match results; catalog matches are already clothing evidence."""
-    if not settings.GEMINI_API_KEY:
-        return False
-    from google.genai import types
-    from app.services.llm import llm_service
-    try:
-        response = llm_service.generate_content(
-            contents=[
-                "Ảnh này có hiển thị rõ trang phục/quần áo để khách hỏi thuê không? Chỉ trả YES hoặc NO.",
-                types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
-            ],
-            primary_model=settings.VISUAL_LLM_MODEL_NAME,
-            fallback_models=settings.VISUAL_LLM_FALLBACK_MODELS,
-            timeout=15.0,
-        )
-        return (response.text or "").strip().upper() == "YES"
-    except Exception:
-        logger.exception("[ConsultationExport:FashionClassificationUnavailable]")
-        return False
 
 
 @router.post("/catalog-sync", summary="Đồng bộ fingerprint từ catalog Rentzy")
@@ -175,6 +152,7 @@ async def visual_product_search(
             user_text = f"[Người dùng đã gửi 1 ảnh] {message.strip()}"
         else:
             user_text = "Người dùng đã gửi 1 ảnh"
+        session_service.set_pending_visual_selection(session_id, [])
         session_service.add_message(session_id, role="user", content=user_text, image_url=None)
 
         # 6. Chuyển giao toàn quyền xử lý ảnh cho CatalogAgent trong LangGraph
@@ -205,7 +183,10 @@ async def visual_product_search(
 
         # 8. Lưu toàn bộ nhóm sản phẩm để các câu hỏi tiếp theo có thể tham chiếu
         # theo mã, tên, thương hiệu hoặc thứ tự hiển thị.
-        contextual_products = products or recommendation_products
+        contextual_products = (
+            [{**item, "display_kind": "matched"} for item in products]
+            + [{**item, "display_kind": "recommendation"} for item in recommendation_products]
+        )
         if contextual_products:
             session_service.add_product_context(
                 session_id,
@@ -216,15 +197,13 @@ async def visual_product_search(
                     else "visual_search"
                 ),
             )
-        elif agent_output.get("focused_product"):
-            session_service.set_focused_product(session_id, agent_output["focused_product"])
 
-        # A resolved catalog result or a valid no-match is a clothing-image result.
-        # Unknown/failed vision results do not trigger contact collection.
-        fashion_result = visual_result_type in ("exact_match", "similar_match")
-        if visual_result_type == "no_confident_match":
-            fashion_result = await asyncio.to_thread(_is_fashion_image_for_offer, clean_bytes, detected_mime)
-        if fashion_result:
+        # Keep only catalog-backed products that were displayed. The user may
+        # request consultation about one of them later; image search itself
+        # neither invites contact nor needs a second image-model call.
+        if contextual_products and visual_result_type in (
+            "exact_match", "similar_match", "no_confident_match"
+        ):
             session_service.record_visual_search(session_id, visual_result_type, products, recommendation_products)
             try:
                 current = session_service.get_session(session_id)
@@ -238,10 +217,6 @@ async def visual_product_search(
                     enqueue_update(session_id)
             except Exception:
                 logger.exception("[ConsultationExport:EnqueueVisualFailed] Session=%s", session_id)
-        offer_contact = bool(
-            fashion_result and export_enabled()
-            and session_service.mark_contact_invited(session_id)
-        )
 
         elapsed_total_ms = (time.perf_counter() - t_start) * 1000
         logger.info(
@@ -262,7 +237,7 @@ async def visual_product_search(
             suggested_options=suggested_options,
             image_url=image_url,
             handled_by="catalog_agent",
-            offer_contact=offer_contact,
+            offer_contact=False,
         )
 
     except HTTPException:

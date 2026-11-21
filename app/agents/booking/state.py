@@ -11,6 +11,8 @@ class BookingAgentState(TypedDict):
     message: str
     chat_history: List[Dict[str, str]]
     booking_type: str  # "rental_booking" hoặc "membership_enrollment"
+    sub_intent: str
+    classification_status: str
     reply_message: str
     suggest_sales: bool
     suggested_options: Optional[List[str]]

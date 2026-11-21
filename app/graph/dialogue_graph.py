@@ -9,6 +9,7 @@ from google.genai import types
 
 from app.core.config import settings
 from app.core.intents import INTENT_CATALOG, IntentEnum, INTENT_TO_TOPIC_MAP
+from app.core.contact_policy import is_direct_support_request
 from app.core.greetings import (
     is_simple_greeting,
     strip_opening_greeting,
@@ -58,12 +59,15 @@ class AgentState(TypedDict):
     referenced_products: Optional[List[Dict[str, Any]]]
     ambiguous_products: Optional[List[Dict[str, Any]]]
     intent_detail: Optional[str]
+    sub_intent: Optional[str]
     actions: Optional[List[Dict[str, Any]]]
     classification_status: Optional[str]
     classification_failure_reason: Optional[str]
     action_name: Optional[str]
     action_arguments: Optional[Dict[str, Any]]
     require_contact_info: Optional[bool]
+    offer_contact: Optional[bool]
+    clarification_prompt: Optional[str]
     visual_result_type: Optional[str]
     recommendation_products: Optional[List[Dict[str, Any]]]
 
@@ -165,7 +169,22 @@ def classify_intent_node(state: AgentState) -> Dict[str, Any]:
     session = session_service.get_session(state["session_id"])
     chat_history_dicts = state.get("chat_history") or [m.model_dump() for m in session.messages]
 
-    result = intent_classifier.classify(state["message"], chat_history=chat_history_dicts)
+    visual_groups = [
+        context for context in session.product_contexts
+        if context.get("source") in {"visual_search", "visual_recommendation"}
+        and context.get("products")
+    ]
+    classifier_context = {
+        "has_visual_result": bool(session.visual_searches and visual_groups),
+        "latest_visual_product_count": len(visual_groups[-1]["products"]) if visual_groups else 0,
+        "latest_product_context_source": session.product_contexts[-1].get("source") if session.product_contexts else None,
+        "has_contact_info": session.has_contact_info,
+    }
+    classifier_history = chat_history_dicts + [{
+        "role": "backend_context",
+        "content": str(classifier_context),
+    }]
+    result = intent_classifier.classify(state["message"], chat_history=classifier_history)
     intent_info = INTENT_CATALOG.get(result.intent, {})
     intent_title = intent_info.get("title", "Không xác định")
 
@@ -194,6 +213,70 @@ def classify_intent_node(state: AgentState) -> Dict[str, Any]:
             result.failure_reason,
         )
 
+    from app.services.visual_contact_interest import is_product_detail_request, visual_interest_product
+
+    action_name = result.action_name
+    action_arguments = result.action_arguments
+    pending_ids = set(session.pending_visual_selection)
+    resolved_ids = {
+        str(item.get("product_id") or item.get("id") or "")
+        for item in state.get("referenced_products") or []
+    }
+    if (pending_ids and len(resolved_ids) == 1 and resolved_ids <= pending_ids
+            and not is_product_detail_request(state["message"])
+            and result.classification_status == "success"):
+        # The previous turn already established the consultation intent. A
+        # product-only reply completes that selection without another LLM guess.
+        action_name = "offer_visual_contact"
+    interested_product = (
+        visual_interest_product(session, state["message"], intent_confirmed=True)
+        if result.classification_status == "success"
+        and not result.is_compound
+        and action_name in {"offer_visual_contact", "request_consultation"}
+        else None
+    )
+    if action_name in {"offer_visual_contact", "request_consultation"} and interested_product is None and (
+        action_name == "offer_visual_contact" or not is_direct_support_request(state["message"])
+    ):
+        action_name = None
+        if classifier_context["has_visual_result"] and not session.has_contact_info:
+            latest_visual = visual_groups[-1]["products"]
+            candidate_ids = [
+                str(item.get("product_id") or item.get("id") or "")
+                for item in latest_visual
+            ]
+            session_service.set_pending_visual_selection(state["session_id"], candidate_ids)
+            logger.info(
+                "[VisualContact:SelectionPending] Session=%s Candidates=%d",
+                state["session_id"], len(candidate_ids),
+            )
+        if not is_product_detail_request(state["message"]):
+            result.need_clarification = True
+            result.suggested_options = None
+            clarification_prompt = (
+                "Nàng muốn tư vấn mẫu nào trong các mẫu vừa hiện ạ?"
+                if classifier_context["has_visual_result"]
+                else "Nàng muốn tư vấn mẫu nào ạ? Nàng có thể gửi ảnh mẫu để Rentzy xem giúp nhé."
+            )
+        else:
+            clarification_prompt = None
+    elif interested_product is not None:
+        if pending_ids:
+            session_service.set_pending_visual_selection(state["session_id"], [])
+        action_name = "offer_visual_contact"
+        action_arguments = {"message": state["message"], "intent_confirmed": True}
+        clarification_prompt = None
+    else:
+        if pending_ids and result.intent != "product":
+            session_service.set_pending_visual_selection(state["session_id"], [])
+        clarification_prompt = None
+
+    logger.info(
+        "[Supervisor:Decision] Intent=%s SubIntent=%s ProposedAction=%s Action=%s Source=%s VisualContext=%s",
+        result.intent, result.sub_intent, result.action_name, action_name,
+        result.classification_status, classifier_context["has_visual_result"],
+    )
+
     return {
         "intent": result.intent,
         "secondary_intents": result.secondary_intents,
@@ -203,11 +286,13 @@ def classify_intent_node(state: AgentState) -> Dict[str, Any]:
         "need_clarification": result.need_clarification,
         "suggested_options": result.suggested_options,
         "intent_detail": result.intent_detail,
+        "sub_intent": result.sub_intent,
         "fallback_count": session.fallback_count,
         "classification_status": result.classification_status,
         "classification_failure_reason": result.failure_reason,
-        "action_name": result.action_name,
-        "action_arguments": result.action_arguments,
+        "action_name": action_name,
+        "action_arguments": action_arguments,
+        "clarification_prompt": clarification_prompt,
     }
 
 
@@ -230,6 +315,8 @@ def action_workflow_node(state: AgentState) -> Dict[str, Any]:
             confidence=state.get("confidence"),
         ),
     )
+    if result.status == "success" and result.data.get("product"):
+        session_service.set_focused_product(state["session_id"], result.data["product"])
     return {
         "intent": action_workflow_service.intent_for(action_name),
         "confidence": state.get("confidence", 1.0),
@@ -242,6 +329,8 @@ def action_workflow_node(state: AgentState) -> Dict[str, Any]:
         "suggest_sales": False,
         "suggested_options": None,
         "handled_by": "action_workflow",
+        "offer_contact": result.status == "success" and result.data.get("offer_contact") is True,
+        "referenced_products": [result.data["product"]] if result.data.get("product") else state.get("referenced_products"),
     }
 
 
@@ -271,19 +360,18 @@ def product_agent_node(state: AgentState) -> Dict[str, Any]:
     logger.info("[Supervisor:Delegate] Chuyen giao sang [ProductAgent]")
     output = product.run(state)
     output["handled_by"] = "product_agent"
-    contextual_products = output.get("products") or output.get("recommendation_products")
+    contextual_products = (
+        [{**item, "display_kind": "matched"} for item in output.get("products") or []]
+        + [{**item, "display_kind": "recommendation"} for item in output.get("recommendation_products") or []]
+    )
     if contextual_products and not state.get("ambiguous_products"):
         session_service.add_product_context(
             state["session_id"],
             contextual_products,
-            source=(
-                "visual_recommendation"
-                if output.get("recommendation_products") and not output.get("products")
-                else "text_product_search"
-            ),
+            source="text_product_search",
         )
-    elif output.get("focused_product"):
-        session_service.set_focused_product(state["session_id"], output["focused_product"])
+    if len(state.get("referenced_products") or []) == 1 and not state.get("ambiguous_products"):
+        session_service.set_focused_product(state["session_id"], state["referenced_products"][0])
     return output
 
 
@@ -439,6 +527,14 @@ def retrieve_knowledge_node(state: AgentState) -> Dict[str, Any]:
 def ask_clarification_node(state: AgentState) -> Dict[str, Any]:
     """Sinh câu hỏi làm rõ nhu cầu khi yêu cầu mơ hồ hoặc có nhiều ý định."""
     logger.info("[Supervisor:Worker] Yêu cầu mơ hồ -> Kích hoạt [ClarificationNode]")
+    if state.get("clarification_prompt"):
+        return {
+            "reply_message": state["clarification_prompt"],
+            "need_clarification": True,
+            "suggest_sales": False,
+            "suggested_options": None,
+            "handled_by": "supervisor_clarification",
+        }
     options = state.get("suggested_options") or [
         "Giới thiệu Rentzy",
         "Gói thành viên",
@@ -593,7 +689,7 @@ def route_next_step(state: AgentState) -> str:
     elif state.get("confidence", 0) < 0.70:
         target = "fallback"
     # CHỈ hỏi làm rõ khi câu hỏi THỰC SỰ mơ hồ VÀ KHÔNG PHẢI câu hỏi phức hợp
-    elif state.get("need_clarification") and not state.get("is_compound", False) and state.get("confidence", 0) < 0.90:
+    elif state.get("need_clarification") and not state.get("is_compound", False):
         target = "clarification"
     # 2. Xử lý câu hỏi kép / phức hợp đa ý định (Compound Multi-Intent Routing)
     elif state.get("is_compound", False):

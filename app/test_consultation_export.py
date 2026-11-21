@@ -12,6 +12,8 @@ from app.schemas.chat import ChatMessage, SessionState
 from app.api.v1 import chat as chat_api
 from app.schemas.chat import ChatContactRequest
 from app.services.contact_capture import capture_contact
+from app.core.actions import PendingAction
+from app.services.customer_identity import customer_identity_service
 from fastapi import HTTPException
 import pytest
 
@@ -45,6 +47,8 @@ def test_contact_required_before_export_and_same_file_updated(monkeypatch):
     assert "0901234567" in calls[0][1]
     assert "Chưa xác nhận mẫu" in calls[0][1]
 
+    session.user_profile = {"phone": "0901234567"}
+    session.has_contact_info = True
     session.messages.append(ChatMessage(role="user", content="Giá thuê bao nhiêu?"))
     service.enqueue_update("chat_test", final=True)
     service.process_pending()
@@ -55,6 +59,70 @@ def test_contact_required_before_export_and_same_file_updated(monkeypatch):
         assert row.drive_file_id == "file-one"
         assert row.snapshot is None
         assert row.revision == row.synced_revision
+
+
+def test_temporary_chat_does_not_touch_export_db_until_contact(monkeypatch):
+    session = SessionState(
+        session_id="temporary-chat",
+        messages=[ChatMessage(role="user", content="Mẫu này giá thuê bao nhiêu?")],
+        visual_searches=[{"result_type": "exact_match", "products": [{"product_id": "10879"}], "recommendations": []}],
+    )
+    monkeypatch.setattr(service.session_service, "get_session", lambda _: session)
+    monkeypatch.setattr(service, "SessionLocal", lambda: (_ for _ in ()).throw(AssertionError("No DB before contact")))
+    service.enqueue_update(session.session_id)
+
+
+def test_contact_waits_in_outbox_while_drive_is_disconnected(monkeypatch):
+    factory = _db(monkeypatch)
+    session = SessionState(
+        session_id="drive-offline",
+        messages=[ChatMessage(role="user", content="Tôi muốn tư vấn mẫu này")],
+        visual_searches=[{"result_type": "exact_match", "products": [{"product_id": "10879", "name": "LAVIE20"}], "recommendations": []}],
+    )
+    monkeypatch.setattr(service.session_service, "get_session", lambda _: session)
+    connected = False
+    monkeypatch.setattr(service, "export_enabled", lambda: connected)
+    synced = []
+    monkeypatch.setattr(service, "_sync_drive", lambda row, content: synced.append(content) or "file-one")
+
+    service.enqueue_contact(session.session_id, phone="0901234567", name=None, email=None)
+    service.process_pending()
+    assert synced == []
+    with factory() as db:
+        row = db.get(ConsultationExport, session.session_id)
+        assert row.phone == "0901234567"
+        assert row.snapshot["messages"][0]["content"] == "Tôi muốn tư vấn mẫu này"
+
+    connected = True
+    service.process_pending()
+    assert len(synced) == 1
+    with factory() as db:
+        row = db.get(ConsultationExport, session.session_id)
+        assert row.drive_file_id == "file-one"
+        assert row.revision == row.synced_revision
+
+
+def test_typed_contact_is_not_confirmed_if_outbox_write_fails(monkeypatch):
+    session = SessionState(
+        session_id="contact-write-failed",
+        pending_action=PendingAction(
+            name="request_consultation", source="llm", missing_fields=["phone"],
+        ),
+    )
+    monkeypatch.setattr(service.session_service, "get_session", lambda _: session)
+    monkeypatch.setattr(service.session_service, "save_session", lambda _: True)
+
+    def fail_before_confirmation(_profile):
+        raise RuntimeError("database unavailable")
+
+    with pytest.raises(RuntimeError, match="database unavailable"):
+        customer_identity_service.process_message(
+            session.session_id, "0901234567",
+            before_contact_confirmed=fail_before_confirmation,
+        )
+    assert session.has_contact_info is False
+    assert session.user_profile is None
+    assert session.messages == []
 
 
 def test_cleanup_removes_expired_record_after_drive_delete(monkeypatch):
@@ -104,12 +172,14 @@ def test_contact_endpoint_rejects_wrong_session_token(monkeypatch):
 
 
 def test_contact_endpoint_records_phone_only_after_visual_search(monkeypatch):
+    from app.services import drive_oauth
+
     calls = []
     session = SessionState(session_id="chat_one")
+    monkeypatch.setattr(drive_oauth, "ready", lambda: False)
     monkeypatch.setattr(chat_api, "require_session_access", lambda *_: None)
     monkeypatch.setattr(chat_api, "validate_session_token", lambda *_: True)
     monkeypatch.setattr(chat_api, "has_visual_search", lambda _: True)
-    monkeypatch.setattr(chat_api, "export_enabled", lambda: True)
     monkeypatch.setattr(chat_api.session_service, "get_session", lambda _: session)
     monkeypatch.setattr(chat_api.session_service, "set_user_profile", lambda *args, **kwargs: calls.append((args, kwargs)))
     monkeypatch.setattr(chat_api.session_service, "add_message", lambda _, role, content, **kwargs: session.messages.append(ChatMessage(role=role, content=content)))
@@ -144,7 +214,6 @@ def test_contact_endpoint_does_not_confirm_when_recording_fails(monkeypatch):
     monkeypatch.setattr(chat_api, "require_session_access", lambda *_: None)
     monkeypatch.setattr(chat_api, "validate_session_token", lambda *_: True)
     monkeypatch.setattr(chat_api, "has_visual_search", lambda _: True)
-    monkeypatch.setattr(chat_api, "export_enabled", lambda: True)
     monkeypatch.setattr(chat_api.session_service, "get_session", lambda _: SessionState(session_id="chat_one"))
     monkeypatch.setattr(chat_api.session_service, "add_message", lambda *args, **kwargs: messages.append(args))
     monkeypatch.setattr(chat_api, "enqueue_contact", lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("db unavailable")))
@@ -168,3 +237,99 @@ def test_phone_only_completes_contact_name_stays_optional():
 def test_filename_uses_vietnam_time_and_phone():
     instant = datetime(2026, 11, 15, 7, 30, 25, tzinfo=timezone.utc)
     assert service._filename("0901234567", instant) == "0901234567_20261115_143025.txt"
+
+
+def test_txt_binds_each_question_to_its_resolved_product(monkeypatch):
+    session = SessionState(
+        session_id="chat-multiple-products",
+        product_contexts=[
+            {"products": [{"product_id": "10879", "name": "LAVIE20"}]},
+            {"products": [{"product_id": "5313", "name": "AZURE1"}]},
+        ],
+        visual_searches=[
+            {"result_type": "exact_match", "products": [{"product_id": "10879", "name": "LAVIE20"}]},
+            {"result_type": "exact_match", "products": [{"product_id": "5313", "name": "AZURE1"}]},
+        ],
+    )
+    monkeypatch.setattr(service.session_service, "get_session", lambda _: session)
+    monkeypatch.setattr(service.session_service, "save_session", lambda _: True)
+    monkeypatch.setattr(service.settings, "GEMINI_API_KEY", None)
+
+    session.messages.append(ChatMessage(role="user", content="Tư vấn mẫu này đi"))
+    service.session_service.record_asked_products(
+        session.session_id, [{"product_id": "10879", "name": "Tên từ LLM không đáng tin"}],
+        action_name="offer_visual_contact",
+    )
+    session.messages.append(ChatMessage(role="assistant", content="Mình sẽ hỗ trợ."))
+    session.messages.append(ChatMessage(role="user", content="Tư vấn mẫu này luôn nhé"))
+    service.session_service.record_asked_products(
+        session.session_id, [{"product_id": "5313", "name": "Tên sai"}],
+        action_name="offer_visual_contact",
+    )
+    snapshot = service._snapshot(session.session_id)
+    row = ConsultationExport(session_id=session.session_id, phone="0901234567", snapshot=snapshot)
+    txt = service._render_txt(row)
+
+    assert "Mã 10879 — LAVIE20: Khách muốn nhân viên tư vấn mẫu này" in txt
+    assert "Mã 5313 — AZURE1: Khách muốn nhân viên tư vấn mẫu này" in txt
+    assert "Tên từ LLM không đáng tin" not in txt.split("CÂU HỎI ĐÃ NÊU")[1]
+    assert "- Tư vấn mẫu này đi" not in txt
+    assert "- Tư vấn mẫu này luôn nhé" not in txt
+
+
+def test_unresolved_question_is_not_assigned_a_product(monkeypatch):
+    session = SessionState(
+        session_id="chat-ambiguous",
+        messages=[ChatMessage(role="user", content="Mẫu thứ 3 giá bao nhiêu?")],
+        product_contexts=[{"products": [{"product_id": "10", "name": "Mẫu 10"}]}],
+    )
+    monkeypatch.setattr(service.session_service, "get_session", lambda _: session)
+    monkeypatch.setattr(service.session_service, "save_session", lambda _: True)
+    service.session_service.record_asked_products(session.session_id, [])
+    service.session_service.record_asked_products(
+        session.session_id, [{"product_id": "999", "name": "Mẫu chưa hiển thị"}],
+    )
+    assert session.product_request_events == []
+
+
+def test_llm_product_question_is_bound_only_by_backend_turn(monkeypatch):
+    from types import SimpleNamespace
+
+    snapshot = {
+        "messages": [{"role": "user", "content": "Tôi là Nguyễn An, số 0901234567, tư vấn mẫu này"}],
+        "product_request_events": [{
+            "user_turn": 1,
+            "products": [{"product_id": "5313", "name": "AZURE1"}],
+            "action_name": "offer_visual_contact",
+        }],
+    }
+    prompts = []
+
+    def generate_content(**kwargs):
+        prompts.append(kwargs["contents"])
+        return SimpleNamespace(text='{"product_questions":[{"user_turn":1,"summary":"Muốn tư vấn trực tiếp mẫu này"},{"user_turn":2,"summary":"Sai lượt"}]}')
+
+    monkeypatch.setattr(service.settings, "GEMINI_API_KEY", "test-key")
+    monkeypatch.setattr(service.genai, "Client", lambda **_: SimpleNamespace(models=SimpleNamespace(generate_content=generate_content)))
+    notes = service._llm_notes(snapshot, "Nguyễn An")
+    lines, bound = service._product_question_lines(snapshot, notes)
+    assert bound == {1}
+    assert lines == ["- Mã 5313 — AZURE1: Muốn tư vấn trực tiếp mẫu này"]
+    assert "0901234567" not in prompts[0]
+    assert "Nguyễn An" not in prompts[0]
+    assert "5313" not in prompts[0]
+
+
+def test_legacy_snapshot_keeps_unlinked_question_without_guessing_product(monkeypatch):
+    monkeypatch.setattr(service.settings, "GEMINI_API_KEY", None)
+    row = ConsultationExport(
+        session_id="legacy", phone="0901234567",
+        snapshot={
+            "messages": [{"role": "user", "content": "Tư vấn mẫu này"}],
+            "asked_products": [{"product_id": "5313", "name": "AZURE1"}],
+            "visual_searches": [{"result_type": "exact_match", "products": [{"product_id": "5313", "name": "AZURE1"}]}],
+        },
+    )
+    txt = service._render_txt(row)
+    assert "- Tư vấn mẫu này" in txt
+    assert "Mã 5313 — AZURE1:" not in txt

@@ -18,6 +18,10 @@ def analyze_booking_query_node(state: BookingAgentState) -> Dict[str, Any]:
     """
     Phân loại nhu cầu đặt đồ hay đăng ký gói membership.
     """
+    if state.get("classification_status") == "success":
+        return {"booking_type": state.get("sub_intent") or "rental_booking"}
+
+    # Degraded fallback only: the normal path consumes Supervisor's decision.
     msg = state["message"].lower()
     if any(kw in msg for kw in ["đăng ký gói", "mua gói", "kích hoạt gói", "đăng ký membership", "tham gia membership", "mua membership"]):
         booking_type = "membership_enrollment"

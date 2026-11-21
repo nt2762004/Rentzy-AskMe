@@ -1,0 +1,162 @@
+RENTZY — HƯỚNG DẪN KẾT NỐI GOOGLE DRIVE CÁ NHÂN TRÊN PRODUCTION
+Cập nhật: 18/11/2026
+
+MỤC TIÊU
+Sau khi khách tra ảnh trang phục và cung cấp số điện thoại, backend tạo/cập nhật
+file TXT tóm tắt tư vấn trong My Drive của Gmail được kết nối. Tên file có dạng
+SĐT_YYYYMMDD_HHmmss.txt (giờ Việt Nam). Không dùng service account để ghi file.
+
+QUY TẮC QUAN TRỌNG — ĐỌC TRƯỚC KHI KẾT NỐI
+- Nhập ADMIN_PASSWORD là vào thẳng Admin; chỉ một phiên Admin hoạt động tại một thời điểm.
+- Gmail đầu tiên hoàn tất OAuth thành công được gắn cố định với database đó.
+  Người vào Admin sau chỉ xem Gmail và trạng thái; không có nút/API đổi hoặc ngắt.
+- Chọn đúng Gmail dùng lâu dài TRƯỚC KHI bấm xác nhận với Google.
+- Không kết nối production khi OAuth app còn ở trạng thái Testing: với scope
+  Drive, refresh token của ứng dụng External ở trạng thái Testing có thể hết
+  hạn sau 7 ngày. Luồng hiện tại không có nút tự kết nối lại.
+- Local và production phải dùng DATABASE RIÊNG. Nếu local trỏ vào PostgreSQL
+  production, một lần thử kết nối local cũng sẽ khóa Gmail production.
+- Không gửi Client Secret, khóa Fernet, ADMIN_PASSWORD, refresh token hoặc JSON
+  service account qua chat; không commit .env vào Git.
+
+1. CHUẨN BỊ GOOGLE CLOUD PROJECT
+1.1. Mở Google Cloud Console và chọn đúng project dành cho Rentzy.
+1.2. Vào APIs & Services > Library, tìm "Google Drive API", chọn Enable.
+     Nếu đã bật thì không cần bật lại.
+1.3. Không cần tạo service account, Shared Drive hoặc tải JSON key cho luồng này.
+
+2. CẤU HÌNH GOOGLE AUTH PLATFORM / OAUTH CONSENT
+2.1. Vào Google Auth platform > Branding. Nếu thấy Get started, nhập App name
+     (ví dụ Rentzy Drive Export), User support email và Contact email, rồi lưu.
+2.2. Vào Audience, chọn External cho Gmail cá nhân. Internal chỉ dùng cho
+     tài khoản thuộc Google Workspace của tổ chức.
+2.3. Vào Data Access > Add or Remove Scopes. Chỉ khai báo các quyền mà code dùng:
+       openid
+       https://www.googleapis.com/auth/userinfo.email
+       https://www.googleapis.com/auth/drive.file
+     Trên màn hình Google, email có thể hiện là "See your primary Google Account
+     email address". Code yêu cầu scope ngắn "email" cùng "openid"; Google
+     liên kết quyền email này với quyền userinfo.email trên màn hình.
+     Nếu openid/email đã có sẵn thì không thêm trùng. Không chọn quyền toàn bộ
+     Drive (https://www.googleapis.com/auth/drive), drive.readonly, profile, v.v.
+2.4. Nếu chỉ thử local trong trạng thái Testing, vào Audience > Test users và
+     thêm Gmail thử nghiệm.
+2.5. TRƯỚC KHI kết nối production, đưa ứng dụng OAuth sang In production và
+     hoàn tất các yêu cầu phát hành/xác minh mà Google hiển thị. Kiểm tra lại
+     trạng thái trong Audience. Không dùng refresh token Testing cho production.
+
+3. TẠO OAUTH CLIENT LOẠI WEB APPLICATION
+3.1. Vào Google Auth platform > Clients > Create Client.
+3.2. Application type: Web application. Đặt tên dễ nhận biết.
+3.3. Trong Authorized redirect URIs, thêm đúng URI production:
+       https://rentzy-askme.onrender.com/api/v1/admin/drive/oauth/callback
+     Nếu Render dùng domain khác, thay toàn bộ hostname bằng domain thực tế.
+     Không thêm dấu / ở cuối. URI phải khớp hoàn toàn với biến môi trường.
+3.4. Nếu cần thử local, có thể thêm URI riêng:
+       http://localhost:8000/api/v1/admin/drive/oauth/callback
+     Dùng 127.0.0.1 hoặc port khác thì phải khai báo chính URI tương ứng.
+3.5. Tạo client, lưu Client ID và Client Secret ở nơi quản lý secret an toàn.
+     Không tải hoặc dán service-account JSON: đó là loại credential khác.
+
+4. TẠO KHÓA MÃ HÓA REFRESH TOKEN
+4.1. Tạo một khóa Fernet một lần, ví dụ từ môi trường Python của dự án:
+       .\.venv\Scripts\python.exe -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+4.2. Lưu khóa vào trình quản lý secret. Không đưa khóa vào repo hay tài liệu này.
+4.3. Phải giữ cùng khóa qua các lần deploy. Đổi/mất khóa sau khi kết nối sẽ
+     khiến backend không giải mã được refresh token đang lưu trong PostgreSQL.
+
+5. CẤU HÌNH ENVIRONMENT TRÊN RENDER
+5.1. Vào Render Dashboard > web service Rentzy AskMe > Environment.
+5.2. Thêm/cập nhật từng cặp Key–Value sau (không ghi dấu ngoặc nhọn, không dán
+     cả file JSON, không bao gồm dấu nháy bao quanh giá trị trong ô Value):
+       GOOGLE_OAUTH_CLIENT_ID             = Client ID ở bước 3
+       GOOGLE_OAUTH_CLIENT_SECRET         = Client Secret ở bước 3
+       GOOGLE_OAUTH_REDIRECT_URI          = URI https production ở bước 3.3
+       GOOGLE_DRIVE_TOKEN_ENCRYPTION_KEY = khóa Fernet ở bước 4
+5.3. Kiểm tra biến sẵn có:
+       ADMIN_PASSWORD                    = secret mạnh, ít nhất 16 ký tự
+       ADMIN_SESSION_IDLE_SECONDS        = 1800 (có thể giữ mặc định)
+       CONSULTATION_EXPORT_RETENTION_DAYS = 90 (có thể giữ mặc định)
+       ENVIRONMENT                       = production
+       DEBUG                             = false
+     PostgreSQL và Redis production phải hoạt động; mỗi phiên Admin có token
+     riêng trong Redis, còn liên kết Drive được lưu trong PostgreSQL.
+5.4. Chọn Save, rebuild, and deploy hoặc Save and deploy. Đợi deploy hoàn tất.
+     Nếu chọn Save only, biến mới chưa có hiệu lực cho tới lần deploy tiếp theo.
+5.5. Các biến cũ GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON, GOOGLE_DRIVE_FOLDER_ID,
+     GOOGLE_DRIVE_ALLOWED_EMAIL, ADMIN_GATE_TTL_SECONDS không còn cần cho luồng
+     OAuth mới. Kiểm tra không có tác vụ khác phụ thuộc rồi mới xóa khỏi Render.
+     Thu hồi/xoay khóa service account cũ từng bị lộ ở Google Cloud.
+
+6. KIỂM TRA TRƯỚC KHI BẤM KẾT NỐI
+6.1. Mở https://rentzy-askme.onrender.com/admin (hoặc domain production thật).
+6.2. Nhập ADMIN_PASSWORD. Không có bước đăng nhập email quản trị thứ hai.
+6.3. Thẻ "Google Drive xuất tư vấn" phải hiển thị "Chưa kết nối" và nút
+     "Kết nối Google Drive". Nếu ghi "Cần cấu hình Google OAuth", xem mục 8.
+6.4. Xác nhận lại Gmail định dùng lâu dài và chắc chắn production đang dùng
+     đúng PostgreSQL. Không bấm nối bằng Gmail thử nghiệm trên database thật.
+
+7. KẾT NỐI VÀ KIỂM TRA FILE THỰC TẾ
+7.1. Trong cùng trình duyệt/phiên Admin, bấm "Kết nối Google Drive".
+7.2. Google chuyển đến màn chọn tài khoản. Chọn ĐÚNG Gmail đích, xem quyền
+     drive.file và email, rồi đồng ý.
+7.3. Trở lại /admin: trạng thái phải là "Đã kết nối", và dòng "Gmail nhận file"
+     phải đúng địa chỉ đã chọn. Nút kết nối không còn hiện.
+7.4. Đăng xuất Admin. Mở lại bằng ADMIN_PASSWORD: vẫn phải thấy cùng Gmail.
+     Việc đăng xuất Admin không làm ngừng worker xuất file.
+7.5. Dùng widget website: gửi ảnh trang phục hợp lệ, hỏi về mẫu, nhập số điện
+     thoại hợp lệ qua form hoặc tin nhắn. Chỉ khi có số hợp lệ hệ thống mới
+     ghi nhận để xuất; tên/email là tùy chọn. Không nhập thông tin thật của
+     khách khi thử nghiệm, trừ khi có phép sử dụng.
+7.6. Chờ worker xử lý và mở My Drive của Gmail đã kết nối. Tìm thư mục
+     "Rentzy - Tu van chatbot" và file TXT có tên bắt đầu bằng số thử nghiệm.
+     Mở file: kiểm tra mẫu đã hiển thị, mẫu khách thực sự hỏi, nhu cầu/câu hỏi
+     và việc nhân viên cần hỗ trợ tiếp. Hỏi thêm trong cùng phiên rồi kiểm tra
+     chính file đó được cập nhật, không tạo thêm file trùng.
+7.7. Trong Admin, kiểm tra số phiên đang chờ xuất và lỗi nếu có. Nếu file chưa
+     xuất ngay, đợi worker/retry; việc chatbot cảm ơn không đồng nghĩa file đã
+     đồng bộ Drive thành công tức thì.
+
+8. KHI GẶP LỖI
+- Không thấy nút kết nối: kiểm tra 4 biến OAuth ở bước 5, đặc biệt URI https
+  và khóa Fernet hợp lệ; chờ deploy hoàn tất rồi tải lại trang Admin. Nếu
+  database không sẵn sàng, trạng thái có thể là "Không thể kiểm tra".
+- redirect_uri_mismatch: URI trong Google OAuth client và
+  GOOGLE_OAUTH_REDIRECT_URI phải trùng tuyệt đối (scheme, domain, port, path,
+  dấu / cuối). Sửa ở cả hai nơi rồi thử lại.
+- access_denied / app chưa được phép: kiểm tra Audience, trạng thái phát hành,
+  Gmail test user nếu còn Testing và các scope đã khai báo.
+- Quay về /admin?drive=error: kiểm tra log Render quanh thời điểm callback;
+  không dán code OAuth, cookie, token hoặc Client Secret vào ticket/chat.
+- "Google Drive is already linked": đã có Gmail được gắn trong PostgreSQL;
+  không tiếp tục bằng Gmail khác. Liên hệ người vận hành nếu cần thay đổi.
+- "Existing Drive file IDs require review": database có ID file từ luồng cũ.
+  Kiểm kê file trước; không xóa ID hoặc dữ liệu chỉ để vượt chặn.
+- Trạng thái "Kết nối cần hỗ trợ": có thể token bị thu hồi/hết hiệu lực. Luồng
+  hiện tại cố ý không cho tự kết nối lại/đổi Gmail trên giao diện. Giữ nguyên
+  hàng đợi và xử lý vận hành có kiểm soát để tránh mất hoặc nhân đôi file.
+- File chưa xuất: xác nhận phiên đã tra ảnh trang phục và đã cung cấp số hợp lệ;
+  kiểm tra PostgreSQL, worker, trạng thái Drive và log ConsultationExport.
+
+9. SAU KHI ĐƯA VÀO VẬN HÀNH
+- Giữ Client Secret và khóa Fernet an toàn, sao lưu theo quy trình quản lý
+  secret; chỉ nhân sự có quyền mới xem được Environment trên Render.
+- Không đổi GOOGLE_DRIVE_TOKEN_ENCRYPTION_KEY tùy tiện.
+- Theo dõi trạng thái Drive và hàng đợi xuất; chính sách lưu giữ mặc định là
+  90 ngày từ hoạt động liên quan cuối cùng.
+- Không tự tạo thêm kết nối Gmail thứ hai hay sửa database thủ công. Mọi quy
+  trình khôi phục kết nối cần kiểm kê file/ID và có kế hoạch trước.
+
+NGUỒN THAM KHẢO CHÍNH THỨC
+Google — bật API:
+https://developers.google.com/workspace/guides/enable-apis
+Google — cấu hình consent, Audience, Data Access:
+https://developers.google.com/workspace/guides/configure-oauth-consent
+Google — tạo OAuth client:
+https://developers.google.com/workspace/guides/create-credentials
+Google — quyền Drive:
+https://developers.google.com/workspace/drive/api/guides/api-specific-auth
+Google — refresh token Testing có thể hết hạn sau 7 ngày:
+https://developers.google.com/identity/protocols/oauth2/
+Render — cấu hình Environment và cách áp dụng khi deploy:
+https://render.com/docs/configure-environment-variables

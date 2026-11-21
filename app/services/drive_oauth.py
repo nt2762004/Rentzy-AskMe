@@ -1,4 +1,4 @@
-"""One personal-Google-Drive connection, owned by the named primary admin."""
+"""Bind the first successfully authorized Google account to consultation export."""
 
 from __future__ import annotations
 
@@ -15,12 +15,13 @@ from cryptography.fernet import Fernet
 from google.auth.transport.requests import Request as GoogleRequest
 from google.oauth2 import id_token
 from google.oauth2.credentials import Credentials
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 
+from app.core.auth import ADMIN_SUBJECT, validate_admin_token
 from app.core.config import settings
 from app.core.token_store import security_token_store
 from app.db.postgres import SessionLocal, engine
-from app.models.admin_account import AdminAccount, DriveConnection
+from app.models.drive_connection import DriveConnection
 from app.models.consultation_export import ConsultationExport
 
 DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file"
@@ -30,7 +31,7 @@ FOLDER_NAME = "Rentzy - Tu van chatbot"
 
 def configured() -> bool:
     if not all((settings.GOOGLE_OAUTH_CLIENT_ID, settings.GOOGLE_OAUTH_CLIENT_SECRET,
-                settings.GOOGLE_OAUTH_REDIRECT_URI, settings.GOOGLE_DRIVE_ALLOWED_EMAIL,
+                settings.GOOGLE_OAUTH_REDIRECT_URI,
                 settings.GOOGLE_DRIVE_TOKEN_ENCRYPTION_KEY)):
         return False
     if settings.is_production and not settings.GOOGLE_OAUTH_REDIRECT_URI.startswith("https://"):
@@ -61,7 +62,7 @@ def ready() -> bool:
         return False
 
 
-def status_for(account: AdminAccount) -> dict:
+def status_for() -> dict:
     try:
         with SessionLocal() as db:
             row = _connection(db)
@@ -77,32 +78,31 @@ def status_for(account: AdminAccount) -> dict:
                     "last_error": row.last_error if row else None,
                     "last_sync_error": sync_error,
                     "pending_exports": pending,
-                    "can_manage": account.role == "owner"}
+                    "can_connect": row is None and configured()}
     except Exception:
         return {"configured": configured(), "connected": False, "status": "unavailable",
                 "google_email": None, "last_error": "database_unavailable", "last_sync_error": None,
                 "pending_exports": None,
-                "can_manage": account.role == "owner"}
+                "can_connect": False}
 
 
 def _challenge(verifier: str) -> str:
     return base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
 
 
-def begin(account: AdminAccount, admin_token: str) -> tuple[str, str]:
-    if (account.role != "owner" or not configured()
-            or security_token_store.resolve("admin", admin_token) != account.id
-            or not security_token_store.touch_admin_session(admin_token, settings.ADMIN_SESSION_IDLE_SECONDS)):
+def begin(admin_token: str) -> tuple[str, str]:
+    if not configured() or not validate_admin_token(admin_token):
         raise ValueError("Drive OAuth is unavailable")
     with SessionLocal() as db:
+        if _connection(db):
+            raise ValueError("Google Drive is already linked")
         legacy_files = db.scalar(select(func.count()).select_from(ConsultationExport)
                                  .where(ConsultationExport.drive_file_id.is_not(None))) or 0
-        if legacy_files and not _connection(db):
-            raise ValueError("Existing Drive file IDs require migration review before switching accounts")
+        if legacy_files:
+            raise ValueError("Existing Drive file IDs require review before first connection")
     verifier = secrets.token_urlsafe(48)
     cookie_nonce = secrets.token_urlsafe(32)
-    payload = json.dumps({"account_id": account.id,
-                          "admin_token_digest": hashlib.sha256(admin_token.encode()).hexdigest(),
+    payload = json.dumps({"admin_token_digest": hashlib.sha256(admin_token.encode()).hexdigest(),
                           "verifier": verifier,
                           "nonce_hash": hashlib.sha256(cookie_nonce.encode()).hexdigest()})
     state = security_token_store.issue("drive_oauth_state", payload, 600)
@@ -164,14 +164,10 @@ def finish(state: str, cookie_nonce: str, code: str) -> str:
     payload = json.loads(raw)
     if not hmac.compare_digest(payload["nonce_hash"], hashlib.sha256(cookie_nonce.encode()).hexdigest()):
         raise ValueError("OAuth browser session mismatch")
-    if (security_token_store.resolve_digest("admin", payload.get("admin_token_digest", "")) != payload["account_id"]
-            or not security_token_store.touch_admin_session_digest(
+    if (security_token_store.resolve_digest("admin", payload.get("admin_token_digest", "")) != ADMIN_SUBJECT
+            or not security_token_store.touch_admin_token_digest(
                 payload.get("admin_token_digest", ""), settings.ADMIN_SESSION_IDLE_SECONDS)):
         raise ValueError("Admin session expired during OAuth")
-    with SessionLocal() as db:
-        account = db.get(AdminAccount, payload["account_id"])
-        if not account or not account.active or account.role != "owner":
-            raise ValueError("Drive manager is no longer active")
     response = httpx.post("https://oauth2.googleapis.com/token", data={
         "code": code, "client_id": settings.GOOGLE_OAUTH_CLIENT_ID,
         "client_secret": settings.GOOGLE_OAUTH_CLIENT_SECRET,
@@ -184,49 +180,32 @@ def finish(state: str, cookie_nonce: str, code: str) -> str:
         raise ValueError("Google did not return an offline refresh token or identity")
     identity = id_token.verify_oauth2_token(tokens["id_token"], GoogleRequest(), settings.GOOGLE_OAUTH_CLIENT_ID)
     email = str(identity.get("email") or "").lower()
-    if not identity.get("email_verified") or email != str(settings.GOOGLE_DRIVE_ALLOWED_EMAIL).strip().lower():
-        raise ValueError("This Google account is not allowed for Rentzy Drive export")
+    if not identity.get("email_verified") or not email or "@" not in email:
+        raise ValueError("Google did not verify the selected email")
     granted = set(str(tokens.get("scope") or "").split())
     if DRIVE_SCOPE not in granted:
         raise ValueError("Google Drive file permission was not granted")
-    drive = _build_drive(Credentials(token=tokens["access_token"],
-                  refresh_token=refresh_token, token_uri="https://oauth2.googleapis.com/token",
-                  client_id=settings.GOOGLE_OAUTH_CLIENT_ID,
-                  client_secret=settings.GOOGLE_OAUTH_CLIENT_SECRET,
-                  scopes=[DRIVE_SCOPE]))
-    folder = _ensure_folder(drive)
     with SessionLocal() as db:
+        if engine.dialect.name == "postgresql":
+            db.execute(text("SELECT pg_advisory_xact_lock(721156310)"))
+        if _connection(db):
+            raise ValueError("Google Drive is already linked")
         legacy_files = db.scalar(select(func.count()).select_from(ConsultationExport)
                                  .where(ConsultationExport.drive_file_id.is_not(None))) or 0
-        existing = _connection(db)
-        if legacy_files and not existing:
-            raise ValueError("Existing Drive file IDs require migration review before switching accounts")
-        if existing and existing.owner_account_id != account.id:
-            raise ValueError("Drive connection belongs to another administrator")
-        if existing and existing.google_email != email and legacy_files:
-            raise ValueError("Existing Drive file IDs belong to a different Google account")
-        row = existing or DriveConnection(id="primary", owner_account_id=account.id)
-        row.google_email = email
-        row.encrypted_refresh_token = _cipher().encrypt(refresh_token.encode()).decode()
-        row.folder_id = folder
-        row.status = "connected"
-        row.last_error = None
-        row.updated_at = datetime.now(timezone.utc)
+        if legacy_files:
+            raise ValueError("Existing Drive file IDs require review before first connection")
+        drive = _build_drive(Credentials(token=tokens["access_token"],
+                      refresh_token=refresh_token, token_uri="https://oauth2.googleapis.com/token",
+                      client_id=settings.GOOGLE_OAUTH_CLIENT_ID,
+                      client_secret=settings.GOOGLE_OAUTH_CLIENT_SECRET,
+                      scopes=[DRIVE_SCOPE]))
+        folder = _ensure_folder(drive)
+        row = DriveConnection(id="primary", google_email=email,
+                              encrypted_refresh_token=_cipher().encrypt(refresh_token.encode()).decode(),
+                              folder_id=folder, status="connected", updated_at=datetime.now(timezone.utc))
         db.add(row)
         db.commit()
     return email
-
-
-def disconnect(account: AdminAccount) -> None:
-    with SessionLocal() as db:
-        row = _connection(db)
-        if row and row.owner_account_id != account.id:
-            raise ValueError("Drive connection belongs to another administrator")
-        if row:
-            row.encrypted_refresh_token = ""
-            row.status = "disconnected"
-            row.last_error = None
-            db.commit()
 
 
 def mark_invalid(error: str) -> None:

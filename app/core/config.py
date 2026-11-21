@@ -1,4 +1,4 @@
-from pydantic import field_validator, model_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from typing import Optional
 
@@ -50,6 +50,7 @@ class Settings(BaseSettings):
         "gemini-3.8-flash",
         "gemini-4-hydrogen",
     ]
+    LLM_FALLBACK_TIMEOUT_SECONDS: float = Field(default=30.0, gt=0)
     EMBEDDING_MODEL_NAME: str = "gemini-embedding-2"
     EMBEDDING_DIMENSION: int = 3072
     GEMINI_EMBEDDING_RPM_LIMIT: int = 100
@@ -61,7 +62,6 @@ class Settings(BaseSettings):
     GOOGLE_OAUTH_CLIENT_ID: Optional[str] = None
     GOOGLE_OAUTH_CLIENT_SECRET: Optional[str] = None
     GOOGLE_OAUTH_REDIRECT_URI: Optional[str] = None
-    GOOGLE_DRIVE_ALLOWED_EMAIL: Optional[str] = None
     GOOGLE_DRIVE_TOKEN_ENCRYPTION_KEY: Optional[str] = None
     CONSULTATION_EXPORT_RETENTION_DAYS: int = 90
 
@@ -133,7 +133,6 @@ class Settings(BaseSettings):
 
     # Admin Dashboard Security
     ADMIN_PASSWORD: Optional[str] = None
-    ADMIN_GATE_TTL_SECONDS: int = 600
     ADMIN_SESSION_IDLE_SECONDS: int = 1800
 
     @property
@@ -179,8 +178,8 @@ class Settings(BaseSettings):
                 "use_a_strong_local_password", "a-strong-production-password", "rentzy@admin2026",
             }:
                 raise ValueError("ADMIN_PASSWORD must be a strong secret of at least 16 characters")
-            if self.ADMIN_GATE_TTL_SECONDS < 60 or self.ADMIN_SESSION_IDLE_SECONDS < 60:
-                raise ValueError("Admin gate and idle timeouts must be at least 60 seconds")
+            if self.ADMIN_SESSION_IDLE_SECONDS < 60:
+                raise ValueError("Admin idle timeout must be at least 60 seconds")
             if self.DEBUG:
                 raise ValueError("DEBUG must be false in production")
             if not self.cors_allowed_origins or "*" in self.cors_allowed_origins:

@@ -12,6 +12,7 @@ class SupportAgentState(TypedDict):
     chat_history: List[Dict[str, str]]
     is_first_turn: Optional[bool]
     sub_intent: str
+    classification_status: Optional[str]
     retrieved_chunks: List[str]
     sources: List[Dict[str, Any]]
     reply_message: str

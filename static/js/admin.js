@@ -20,55 +20,11 @@ let visualBenchmarkPollTimer = null;
    ============================================================ */
 
 const AUTH_STORAGE_KEY = "rentzy_admin_token";
-const GATE_STORAGE_KEY = "rentzy_admin_gate";
-let currentAdminAccount = null;
 let driveRedirectOutcome = null;
-let needsAdminSetup = false;
-
-function getGateToken() {
-  try { return sessionStorage.getItem(GATE_STORAGE_KEY); } catch (_) { return null; }
-}
-
-function setGateToken(token) {
-  try { sessionStorage.setItem(GATE_STORAGE_KEY, token); } catch (_) {}
-}
-
-function clearGateToken() {
-  try { sessionStorage.removeItem(GATE_STORAGE_KEY); } catch (_) {}
-}
 
 function setAuthError(message) {
   const error = document.getElementById("adminAuthError");
   if (error) { error.textContent = message || ""; error.hidden = !message; }
-}
-
-function showAuthStep(step) {
-  const isGate = step === "gate";
-  document.getElementById("adminGateForm").hidden = !isGate;
-  document.getElementById("adminLoginForm").hidden = isGate;
-  document.getElementById("adminAuthTitle").textContent = isGate ? "Mở khu vực Admin" : needsAdminSetup ? "Tạo Admin đầu tiên" : "Đăng nhập Admin";
-  document.getElementById("adminAuthDescription").textContent = isGate
-    ? "Nhập mật khẩu truy cập chung trước khi đăng nhập tài khoản cá nhân."
-    : needsAdminSetup ? "Tài khoản đầu tiên sẽ quản lý Admin và kết nối Google Drive."
-      : "Chỉ một tài khoản Admin có thể hoạt động tại một thời điểm.";
-  document.querySelector("#btnAdminLoginSubmit span").textContent = needsAdminSetup ? "Tạo tài khoản Admin" : "Đăng nhập";
-  document.getElementById("adminPasswordInput").autocomplete = needsAdminSetup ? "new-password" : "current-password";
-  setAuthError("");
-  setTimeout(() => document.getElementById(isGate ? "adminGatePassword" : "adminEmailInput")?.focus(), 100);
-}
-
-async function loadAuthStep() {
-  const gate = getGateToken();
-  if (!gate) { showAuthStep("gate"); return; }
-  try {
-    const response = await fetch("/api/v1/auth/admin-setup-status", { headers: { "X-Admin-Gate": gate } });
-    if (!response.ok) throw new Error("Gate expired");
-    needsAdminSetup = (await response.json()).needs_setup;
-    showAuthStep("account");
-  } catch (_) {
-    clearGateToken();
-    showAuthStep("gate");
-  }
 }
 
 function getAdminToken() {
@@ -96,19 +52,15 @@ function showAdminAuthOverlay() {
   const overlay = document.getElementById("adminAuthOverlay");
   const logoutBtn = document.getElementById("btnAdminLogout");
   const pwdInput = document.getElementById("adminPasswordInput");
-  currentAdminAccount = null;
-  document.getElementById("driveOwnerActions")?.setAttribute("hidden", "");
-  document.getElementById("adminMembers")?.setAttribute("hidden", "");
+  document.getElementById("driveConnectActions")?.setAttribute("hidden", "");
   if (overlay) overlay.classList.remove("auth-hidden");
   if (logoutBtn) logoutBtn.style.display = "none";
   setAuthError("");
-  const emailInput = document.getElementById("adminEmailInput");
   if (pwdInput) {
     pwdInput.value = "";
     pwdInput.classList.remove("input-error");
   }
-  if (emailInput) emailInput.value = "";
-  loadAuthStep();
+  setTimeout(() => pwdInput?.focus(), 100);
 }
 
 function hideAdminAuthOverlay() {
@@ -128,7 +80,6 @@ async function authFetch(url, options = {}) {
   const res = await fetch(url, opts);
   if (res.status === 401) {
     removeAdminToken();
-    clearGateToken();
     showAdminAuthOverlay();
     throw new Error("Phiên làm việc hết hạn hoặc chưa đăng nhập.");
   }
@@ -149,7 +100,6 @@ async function checkAdminAuth() {
     if (!res.ok) throw new Error("Verify failed");
     const data = await res.json();
     if (data.valid) {
-      currentAdminAccount = data.account;
       hideAdminAuthOverlay();
       loadDriveStatus();
       return true;
@@ -166,11 +116,9 @@ async function checkAdminAuth() {
 }
 
 async function handleAdminLogin() {
-  const emailInput = document.getElementById("adminEmailInput");
   const pwdInput = document.getElementById("adminPasswordInput");
   const submitBtn = document.getElementById("btnAdminLoginSubmit");
   const pwd = pwdInput ? pwdInput.value : "";
-  const email = emailInput ? emailInput.value.trim() : "";
 
   function showError(msg) {
     setAuthError(msg);
@@ -180,8 +128,8 @@ async function handleAdminLogin() {
     }
   }
 
-  if (!pwd || !email || (needsAdminSetup && pwd.length < 16)) {
-    showError(needsAdminSetup ? "Mật khẩu tài khoản đầu tiên cần ít nhất 16 ký tự." : "Vui lòng nhập email và mật khẩu quản trị.");
+  if (!pwd) {
+    showError("Vui lòng nhập mật khẩu Admin.");
     return;
   }
 
@@ -191,26 +139,20 @@ async function handleAdminLogin() {
   }
 
   try {
-    const res = await fetch(needsAdminSetup ? "/api/v1/auth/admin-setup" : "/api/v1/auth/admin-login", {
+    const res = await fetch("/api/v1/auth/admin-login", {
       method: "POST",
-      headers: { "Content-Type": "application/json", "X-Admin-Gate": getGateToken() || "" },
-      body: JSON.stringify({ email, password: pwd })
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password: pwd })
     });
 
     const data = await res.json();
     if (!res.ok || !data.success) {
-      showError(res.status === 423 ? "Admin khác đang đăng nhập. Hãy đợi họ đăng xuất hoặc phiên hết hạn." : data.detail || "Không thể đăng nhập Admin.");
-      if (res.status === 409) loadAuthStep();
-      if (res.status === 401 && data.detail === "Admin access password is required") {
-        clearGateToken();
-        loadAuthStep();
-      }
+      showError(data.detail || "Không thể đăng nhập Admin.");
       return;
     }
 
-    clearGateToken();
     setAdminToken(data.token);
-    currentAdminAccount = data.account;
+    if (pwdInput) pwdInput.value = "";
     hideAdminAuthOverlay();
     loadDriveStatus();
 
@@ -224,7 +166,7 @@ async function handleAdminLogin() {
   } finally {
     if (submitBtn) {
       submitBtn.disabled = false;
-      submitBtn.querySelector("span").textContent = needsAdminSetup ? "Tạo tài khoản Admin" : "Đăng nhập";
+      submitBtn.querySelector("span").textContent = "Đăng nhập";
     }
   }
 }
@@ -234,8 +176,6 @@ async function handleAdminLogout() {
     await authFetch("/api/v1/auth/admin-logout", { method: "POST" });
   } catch (_) {}
   removeAdminToken();
-  clearGateToken();
-  currentAdminAccount = null;
   stopCatalogSyncPolling();
   stopCatalogVisualSyncPolling();
   stopVisualBenchmarkPolling();
@@ -243,25 +183,6 @@ async function handleAdminLogout() {
 }
 
 function initAdminAuthListeners() {
-  document.getElementById("adminGateForm")?.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const input = document.getElementById("adminGatePassword");
-    const button = document.getElementById("btnAdminGateSubmit");
-    button.disabled = true;
-    setAuthError("");
-    try {
-      const response = await fetch("/api/v1/auth/admin-gate", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ password: input.value })
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.detail || "Mật khẩu truy cập không đúng.");
-      input.value = "";
-      setGateToken(data.gate_token);
-      await loadAuthStep();
-    } catch (error) { setAuthError(error.message || "Không thể mở Admin."); }
-    finally { button.disabled = false; }
-  });
   const form = document.getElementById("adminLoginForm");
   const pwdInput = document.getElementById("adminPasswordInput");
   const toggleBtn = document.getElementById("btnTogglePassword");
@@ -276,12 +197,6 @@ function initAdminAuthListeners() {
   }
 
   if (pwdInput) {
-    pwdInput.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") {
-        e.preventDefault();
-        handleAdminLogin();
-      }
-    });
     pwdInput.addEventListener("input", () => {
       pwdInput.classList.remove("input-error");
       setAuthError("");
@@ -315,67 +230,26 @@ async function loadDriveStatus() {
     if (!res.ok) throw new Error("Không đọc được trạng thái Drive.");
     const data = await res.json();
     const connected = data.connected;
-    label.textContent = connected ? "Đã kết nối" : data.status === "invalid" ? "Cần kết nối lại" : data.status === "connected" ? "Thiếu cấu hình" : "Chưa kết nối";
-    label.className = "drive-status " + (connected ? "is-connected" : data.status === "invalid" || data.status === "connected" ? "is-error" : "");
+    label.textContent = connected ? "Đã kết nối" : data.status === "invalid" ? "Kết nối cần hỗ trợ" : data.google_email ? "Thiếu cấu hình" : "Chưa kết nối";
+    label.className = "drive-status " + (connected ? "is-connected" : data.status === "invalid" || data.google_email ? "is-error" : "");
     accountEl.textContent = data.google_email ? `Gmail nhận file: ${data.google_email}` : "Chưa có Gmail nhận file tư vấn.";
-    message.textContent = data.can_manage
-      ? (data.configured ? "Chỉ tài khoản quản lý Drive được thay đổi kết nối này." : "Cần cấu hình OAuth trên máy chủ trước khi kết nối.")
-      : "Bạn có quyền xem; kết nối Drive do tài khoản quản lý phụ trách.";
+    message.textContent = data.google_email
+      ? "Gmail đầu tiên đã được gắn cố định. Các lượt vào Admin tiếp theo chỉ xem trạng thái Drive."
+      : data.configured ? "Gmail kết nối thành công đầu tiên sẽ nhận file tư vấn." : "Cần cấu hình Google OAuth trên máy chủ trước khi kết nối.";
+    if (data.status === "invalid") message.textContent += " Kết nối hiện không ghi được; cần kiểm tra quyền Google trên máy chủ.";
     if (data.pending_exports > 0) message.textContent += ` Đang chờ xuất: ${data.pending_exports} phiên.`;
     if (data.last_sync_error) message.textContent += " Có phiên xuất lỗi; hệ thống đang thử lại.";
     if (driveRedirectOutcome) {
       message.textContent = driveRedirectOutcome === "connected" ? "Đã kết nối Google Drive." : "Kết nối Google Drive chưa hoàn tất. Vui lòng thử lại.";
       driveRedirectOutcome = null;
     }
-    const actions = document.getElementById("driveOwnerActions");
-    actions.hidden = !data.can_manage;
-    document.getElementById("driveConnectBtn").hidden = !data.can_manage || !data.configured;
-    document.getElementById("driveConnectBtn").textContent = data.status === "invalid" || connected ? "Kết nối lại" : "Kết nối Google Drive";
-    document.getElementById("driveDisconnectBtn").hidden = !data.can_manage || data.status === "disconnected";
-    document.getElementById("adminMembers").hidden = !data.can_manage;
-    if (data.can_manage) loadAdminMembers();
+    document.getElementById("driveConnectActions").hidden = !data.can_connect;
   } catch (err) {
     label.textContent = "Không thể kiểm tra";
     label.className = "drive-status is-error";
     accountEl.textContent = "";
     message.textContent = err.message || "Vui lòng thử lại.";
   }
-}
-
-async function loadAdminMembers() {
-  const list = document.getElementById("adminMemberList");
-  if (!list || currentAdminAccount?.role !== "owner") return;
-  try {
-    const res = await authFetch("/api/v1/auth/admin-accounts");
-    if (!res.ok) throw new Error("Không tải được tài khoản Admin.");
-    const accounts = await res.json();
-    list.replaceChildren();
-    for (const account of accounts) {
-      const row = document.createElement("div");
-      row.className = "admin-member-row";
-      const info = document.createElement("span");
-      info.textContent = `${account.email} · ${account.role === "owner" ? "Quản lý Drive" : account.active ? "Đang hoạt động" : "Đã vô hiệu hóa"}`;
-      row.appendChild(info);
-      if (account.role === "member" && account.active) {
-        const button = document.createElement("button");
-        button.type = "button";
-        button.className = "btn-nav";
-        button.textContent = "Vô hiệu hóa";
-        button.addEventListener("click", async () => {
-          if (!window.confirm(`Vô hiệu hóa ${account.email}?`)) return;
-          button.disabled = true;
-          try {
-            const result = await authFetch(`/api/v1/auth/admin-accounts/${encodeURIComponent(account.id)}/disable`, { method: "POST" });
-            if (!result.ok) throw new Error("Không thể vô hiệu hóa tài khoản.");
-            loadAdminMembers();
-          } catch (err) { document.getElementById("driveMessage").textContent = err.message; }
-          finally { button.disabled = false; }
-        });
-        row.appendChild(button);
-      }
-      list.appendChild(row);
-    }
-  } catch (err) { list.textContent = err.message; }
 }
 
 function initDriveAdmin() {
@@ -391,36 +265,6 @@ function initDriveAdmin() {
       document.getElementById("driveMessage").textContent = err.message;
       button.disabled = false;
     }
-  });
-  document.getElementById("driveDisconnectBtn")?.addEventListener("click", async (event) => {
-    if (!window.confirm("Ngắt kết nối Drive? File đã lưu sẽ không bị xóa; dữ liệu mới sẽ chờ kết nối lại.")) return;
-    const button = event.currentTarget;
-    button.disabled = true;
-    try {
-      const res = await authFetch("/api/v1/admin/drive/disconnect", { method: "POST" });
-      if (!res.ok) throw new Error("Không thể ngắt kết nối Drive.");
-      await loadDriveStatus();
-    } catch (err) { document.getElementById("driveMessage").textContent = err.message; }
-    finally { button.disabled = false; }
-  });
-  document.getElementById("adminMemberForm")?.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const button = form.querySelector("button");
-    button.disabled = true;
-    try {
-      const res = await authFetch("/api/v1/auth/admin-accounts", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: document.getElementById("memberEmail").value,
-                               password: document.getElementById("memberPassword").value })
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Không thể tạo tài khoản.");
-      form.reset();
-      document.getElementById("driveMessage").textContent = "Đã tạo tài khoản Admin mới.";
-      loadAdminMembers();
-    } catch (err) { document.getElementById("driveMessage").textContent = err.message; }
-    finally { button.disabled = false; }
   });
   const result = new URLSearchParams(window.location.search).get("drive");
   if (result === "connected" || result === "error") {

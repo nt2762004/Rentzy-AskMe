@@ -41,6 +41,8 @@ def run(state: Dict[str, Any]) -> Dict[str, Any]:
         "message": state["message"],
         "chat_history": state.get("chat_history", []),
         "booking_type": "",
+        "sub_intent": state.get("sub_intent") or "",
+        "classification_status": state.get("classification_status") or "",
         "reply_message": "",
         "suggest_sales": False,
         "suggested_options": None,

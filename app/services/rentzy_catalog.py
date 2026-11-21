@@ -1294,7 +1294,10 @@ class RentzyCatalogService:
                     # the grouping pass instead of discarding sibling pieces.
                     top_k=min(6, len(top_candidates)),
                 )
-                if reranked:
+                if reranked and (
+                    getattr(reranked, "status", "verified") == "verified"
+                    or any(item.get("visual_fingerprint_verified") for item in reranked)
+                ):
                     fingerprint_exact = next(
                         (item for item in reranked if item.get("visual_fingerprint_verified")),
                         None,
@@ -1736,7 +1739,7 @@ class RentzyCatalogService:
                 user_message=user_message,
                 top_k=3,
             )
-            if reranked:
+            if reranked and getattr(reranked, "status", "verified") == "verified":
                 best = reranked[0]
                 raw_rerank = best.get("rerank_score")
                 score_val = float(raw_rerank) if raw_rerank is not None else 0.0

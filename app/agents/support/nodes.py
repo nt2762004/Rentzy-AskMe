@@ -31,6 +31,10 @@ def analyze_support_query_node(state: SupportAgentState) -> Dict[str, Any]:
     """
     Rule-based sub-intent detection cho các câu hỏi CSKH, Hotline, gặp tư vấn viên.
     """
+    if state.get("classification_status") == "success":
+        return {"sub_intent": state.get("sub_intent") or "general"}
+
+    # Degraded fallback only: the normal path consumes Supervisor's decision.
     msg = state["message"].lower()
     sub_intent = "general"
 

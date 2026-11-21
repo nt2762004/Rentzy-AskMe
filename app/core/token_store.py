@@ -14,7 +14,6 @@ from app.core.config import settings
 
 
 class SecurityTokenStore:
-    _ADMIN_ACTIVE_KEY = "rentzy:security:admin:active"
     def __init__(self) -> None:
         self._redis: Optional[Redis] = None
         self._redis_checked = False
@@ -135,65 +134,60 @@ class SecurityTokenStore:
         with self._lock:
             self._memory.pop(key, None)
 
-    def claim_admin_session(self, token: str, idle_seconds: int) -> bool:
-        """Atomically reserve the one active Admin slot across all workers."""
-        digest = self._digest(token)
+    @staticmethod
+    def _admin_idle_key(digest: str) -> str:
+        return f"rentzy:security:admin_idle:{digest}"
+
+    def activate_admin_token(self, token: str, idle_seconds: int) -> None:
+        """Track inactivity independently for each Admin token."""
+        key = self._admin_idle_key(self._digest(token))
         client = self._client()
         if client is not None:
             try:
-                return bool(client.set(self._ADMIN_ACTIVE_KEY, digest, nx=True, ex=int(idle_seconds)))
+                client.setex(key, int(idle_seconds), "1")
+                return
             except Exception:
                 self._mark_redis_failed()
         if settings.is_production:
-            raise RuntimeError("Redis is required for exclusive Admin sessions")
+            raise RuntimeError("Redis is required for Admin sessions")
         with self._lock:
-            entry = self._memory.get(self._ADMIN_ACTIVE_KEY)
-            if entry and entry[1] > time.time():
-                return False
-            self._memory[self._ADMIN_ACTIVE_KEY] = (digest, time.time() + idle_seconds)
-            return True
+            self._memory[key] = ("1", time.time() + int(idle_seconds))
 
-    def touch_admin_session(self, token: str, idle_seconds: int) -> bool:
-        return self.touch_admin_session_digest(self._digest(token), idle_seconds)
+    def touch_admin_token(self, token: str, idle_seconds: int) -> bool:
+        return self.touch_admin_token_digest(self._digest(token), idle_seconds)
 
-    def touch_admin_session_digest(self, digest: str, idle_seconds: int) -> bool:
+    def touch_admin_token_digest(self, digest: str, idle_seconds: int) -> bool:
+        if len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest):
+            return False
+        key = self._admin_idle_key(digest)
         client = self._client()
         if client is not None:
             try:
-                return bool(client.eval(
-                    "if redis.call('GET', KEYS[1]) == ARGV[1] then "
-                    "return redis.call('EXPIRE', KEYS[1], ARGV[2]) else return 0 end",
-                    1, self._ADMIN_ACTIVE_KEY, digest, int(idle_seconds),
-                ))
+                return bool(client.expire(key, int(idle_seconds)))
             except Exception:
                 self._mark_redis_failed()
         if settings.is_production:
             return False
         with self._lock:
-            entry = self._memory.get(self._ADMIN_ACTIVE_KEY)
-            if not entry or entry[1] <= time.time() or not secrets.compare_digest(entry[0], digest):
+            entry = self._memory.get(key)
+            if not entry or entry[1] <= time.time():
+                self._memory.pop(key, None)
                 return False
-            self._memory[self._ADMIN_ACTIVE_KEY] = (digest, time.time() + idle_seconds)
+            self._memory[key] = ("1", time.time() + int(idle_seconds))
             return True
 
-    def release_admin_session(self, token: Optional[str]) -> None:
+    def deactivate_admin_token(self, token: Optional[str]) -> None:
         if not token:
             return
-        digest = self._digest(token)
+        key = self._admin_idle_key(self._digest(token))
         client = self._client()
         if client is not None:
             try:
-                client.eval(
-                    "if redis.call('GET', KEYS[1]) == ARGV[1] then "
-                    "return redis.call('DEL', KEYS[1]) else return 0 end",
-                    1, self._ADMIN_ACTIVE_KEY, digest,
-                )
+                client.delete(key)
             except Exception:
                 self._mark_redis_failed()
         with self._lock:
-            entry = self._memory.get(self._ADMIN_ACTIVE_KEY)
-            if entry and secrets.compare_digest(entry[0], digest):
-                self._memory.pop(self._ADMIN_ACTIVE_KEY, None)
+            self._memory.pop(key, None)
 
     def ready(self) -> bool:
         client = self._client()

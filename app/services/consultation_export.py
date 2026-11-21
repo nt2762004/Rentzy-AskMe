@@ -33,16 +33,17 @@ def _snapshot(session_id: str) -> dict:
     return {
         "messages": [
             {"role": item.role, "content": item.content[:2000]}
-            for item in session.messages[-80:] if item.role in ("user", "assistant")
+            for item in session.messages if item.role in ("user", "assistant")
         ],
-        "visual_searches": session.visual_searches[-20:],
-        "asked_products": session.asked_products[-30:],
+        "visual_searches": session.visual_searches,
+        "asked_products": session.asked_products,
+        "product_request_events": session.product_request_events,
         "displayed_products": [
             {"source": context.get("source"), "products": [
                 {"product_id": item.get("product_id"), "name": item.get("name")}
                 for item in (context.get("products") or [])
             ]}
-            for context in session.product_contexts[-20:]
+            for context in session.product_contexts
         ],
     }
 
@@ -74,19 +75,30 @@ def enqueue_contact(session_id: str, *, phone: str, name: str | None, email: str
         row.next_attempt_at = _now()
         row.last_activity_at = _now()
         db.commit()
+    logger.info("[ConsultationExport:Queued] Session=%s Source=contact", session_id)
 
 
 def enqueue_update(session_id: str, *, final: bool = False) -> None:
     """Persist a full snapshot so reset/Redis expiry cannot lose pending work."""
+    session = session_service.get_session(session_id)
+    profile = session.user_profile or {}
+    if not session.has_contact_info or not profile.get("phone") or not session.visual_searches:
+        return
     with SessionLocal() as db:
         row = db.get(ConsultationExport, session_id)
-        if row is None or not row.phone:
+        if row is None:
+            row = ConsultationExport(session_id=session_id, phone=profile["phone"])
+            row.name = profile.get("name")
+            row.email = profile.get("email")
+            db.add(row)
+        elif not row.phone:
             return
         row.snapshot = _snapshot(session_id)
-        row.revision += 1
+        row.revision = (row.revision or 0) + 1
         row.last_activity_at = _now()
         row.next_attempt_at = _now() if final else _now() + timedelta(seconds=20)
         db.commit()
+    logger.info("[ConsultationExport:Queued] Session=%s Source=update Final=%s", session_id, final)
 
 
 def _safe_messages(snapshot: dict, name: str | None) -> list[dict]:
@@ -106,12 +118,26 @@ def _llm_notes(snapshot: dict, name: str | None) -> dict:
     """LLM extracts conversational needs only; backend owns catalog facts and identity."""
     if not settings.GEMINI_API_KEY:
         return {}
+    user_messages = [
+        {"user_turn": index, "content": item["content"]}
+        for index, item in enumerate(
+            (message for message in _safe_messages(snapshot, name) if message["role"] == "user"), 1
+        )
+    ]
+    bound_turns = {
+        event.get("user_turn") for event in snapshot.get("product_request_events", [])
+        if isinstance(event.get("user_turn"), int) and event.get("products")
+    }
     prompt = (
         "Tóm tắt nhu cầu tư vấn thuê trang phục bằng tiếng Việt. Chỉ trích xuất ý khách "
         "đã nói, không tự xác nhận sản phẩm, giá, tồn kho hay đặt hàng. "
-        "Trả JSON với ba mảng chuỗi ngắn: needs, questions, handoff. "
-        "Không ghi thông tin liên hệ hay suy đoán danh tính. Hội thoại: "
-        + json.dumps([item for item in _safe_messages(snapshot, name) if item["role"] == "user"], ensure_ascii=False)
+        "Trả JSON gồm needs, questions, handoff (mảng chuỗi ngắn), và product_questions "
+        "(mảng đối tượng {user_turn: số, summary: câu ngắn mô tả điều khách hỏi}). "
+        "Với lượt đã gắn sản phẩm, chỉ viết vào product_questions; questions chỉ dành cho "
+        "lượt chưa gắn sản phẩm. Không tự thêm mã hoặc tên sản phẩm vào summary. "
+        "Không ghi thông tin liên hệ hay suy đoán danh tính. "
+        f"Lượt đã gắn sản phẩm: {sorted(bound_turns)}. Hội thoại: "
+        + json.dumps(user_messages, ensure_ascii=False)
     )
     try:
         client = genai.Client(api_key=settings.GEMINI_API_KEY)
@@ -121,14 +147,66 @@ def _llm_notes(snapshot: dict, name: str | None) -> dict:
             config=types.GenerateContentConfig(response_mime_type="application/json"),
         )
         parsed = json.loads(response.text or "{}")
-        return {
+        notes = {
             key: [str(value)[:250] for value in parsed.get(key, [])[:8] if isinstance(value, str)]
             for key in ("needs", "questions", "handoff")
             if isinstance(parsed.get(key), list)
         }
+        product_questions = parsed.get("product_questions")
+        if isinstance(product_questions, list):
+            notes["product_questions"] = {
+                item["user_turn"]: redact_pii_for_llm(item["summary"].strip())[:250]
+                for item in product_questions
+                if isinstance(item, dict)
+                and type(item.get("user_turn")) is int
+                and item["user_turn"] in bound_turns
+                and isinstance(item.get("summary"), str)
+                and item["summary"].strip()
+            }
+        return notes
     except Exception:
         logger.exception("[ConsultationExport:SummaryFallback]")
         return {}
+
+
+def _product_question_lines(snapshot: dict, notes: dict) -> tuple[list[str], set[int]]:
+    """Attach wording to backend-resolved catalog IDs, never to an LLM-supplied ID."""
+    lines = []
+    bound_turns = set()
+    seen = set()
+    wording = notes.get("product_questions") or {}
+    for event in snapshot.get("product_request_events", []):
+        if not isinstance(event, dict) or type(event.get("user_turn")) is not int:
+            continue
+        products = event.get("products") or []
+        if not isinstance(products, list) or not products:
+            continue
+        turn = event["user_turn"]
+        bound_turns.add(turn)
+        summary = wording.get(turn)
+        if not summary:
+            summary = {
+                "offer_visual_contact": "Khách muốn nhân viên tư vấn mẫu này",
+                "request_consultation": "Khách muốn nhân viên tư vấn mẫu này",
+            }.get(event.get("action_name"))
+        if not summary:
+            summary = (
+                "Khách hỏi giá thuê mẫu này"
+                if event.get("sub_intent") == "product_price"
+                else "Khách hỏi thêm thông tin về mẫu này"
+            )
+        for product in products:
+            if not isinstance(product, dict):
+                continue
+            product_id = str(product.get("product_id") or "").strip()
+            if not product_id:
+                continue
+            label = str(product.get("name") or product_id).strip()
+            unique = (product_id, summary)
+            if unique not in seen:
+                lines.append(f"- Mã {product_id} — {label}: {summary}")
+                seen.add(unique)
+    return lines, bound_turns
 
 
 def _render_txt(row: ConsultationExport) -> str:
@@ -170,15 +248,24 @@ def _render_txt(row: ConsultationExport) -> str:
     if additional:
         lines.extend(("", "MẪU KHÁC ĐÃ HIỂN THỊ TRONG CHAT (CHƯA CHẮC KHÁCH ĐÃ HỎI)"))
         lines.extend(f"- {item.get('name') or item.get('product_id')}" for item in additional)
+    product_questions, bound_turns = _product_question_lines(snapshot, notes)
     for title, key in (("NHU CẦU", "needs"), ("CÂU HỎI ĐÃ NÊU", "questions"), ("NHÂN VIÊN CẦN TIẾP TỤC", "handoff")):
         lines.extend(("", title))
-        for value in notes.get(key, []):
+        values = list(notes.get(key, []))
+        if key == "questions":
+            lines.extend(product_questions)
+            # A model may still repeat a bound question in the generic list.
+            user_turn_count = sum(msg.get("role") == "user" for msg in snapshot.get("messages", []))
+            if user_turn_count == len(bound_turns):
+                values = []
+        for value in values:
             lines.append(f"- {value}")
-        if not notes.get(key):
+        if not values and not (key == "questions" and product_questions):
             if key == "questions":
                 user_lines = [
-                    msg["content"] for msg in _safe_messages(snapshot, row.name)
-                    if msg.get("role") == "user"
+                    msg["content"] for index, msg in enumerate(
+                        (item for item in _safe_messages(snapshot, row.name) if item.get("role") == "user"), 1
+                    ) if index not in bound_turns
                 ]
                 lines.extend(f"- {line[:250]}" for line in user_lines[-8:] if line)
             else:
@@ -248,6 +335,7 @@ def process_pending() -> None:
             row.snapshot = None
             row.attempts = 0
             row.last_error = None
+            logger.info("[ConsultationExport:Synced] Session=%s Revision=%s", row.session_id, row.synced_revision)
         except Exception as exc:
             from google.auth.exceptions import RefreshError
             if isinstance(exc, RefreshError):

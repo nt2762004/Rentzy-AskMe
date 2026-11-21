@@ -96,7 +96,7 @@
      CSS INJECTION (LINK + INLINE CRITICAL FALLBACK)
      ============================================================ */
 
-  const cssHref = `${assetBaseUrl}/static/css/rentzy-widget.css?v=7.30`;
+  const cssHref = `${assetBaseUrl}/static/css/rentzy-widget.css?v=7.31`;
 
   if (!document.querySelector(`link[data-rentzy-widget-css="true"]`) && !document.querySelector(`link[href*="rentzy-widget.css"]`)) {
     const link = document.createElement("link");
@@ -1324,8 +1324,8 @@
       return html`
         <form class="rw-contact-card" id="rw-contact-form" aria-label="Để lại thông tin tư vấn">
           <div class="rw-contact-heading">
-            <div><strong>Để mình hỗ trợ tiếp nhé</strong>
-              <p>Để lại số điện thoại để nhân viên xem tóm tắt cuộc tư vấn và liên hệ khi cần. Bạn vẫn có thể tiếp tục chat.</p>
+            <div><strong>Để Rentzy hỗ trợ bạn tiếp nhé</strong>
+              <p>Để lại số điện thoại để bộ phận chăm sóc khách hàng xem nhu cầu bạn vừa trao đổi và liên hệ lại. Bạn vẫn có thể tiếp tục chat.</p>
             </div>
             <button type="button" class="rw-contact-dismiss" id="rw-contact-dismiss" aria-label="Bỏ qua lời mời">×</button>
           </div>
@@ -1541,7 +1541,6 @@
         if (data.chat_history && Array.isArray(data.chat_history) && data.chat_history.length > 0) {
           renderChatHistoryMessages(data.chat_history);
         }
-        if (data.contact_invited && !data.has_contact_info) showContactForm();
         historyLoaded = true;
         return true;
       })
@@ -2432,6 +2431,7 @@
       }
       appendBotResponse(data);
       if (data.identity_updated && widgetRoot()) widgetRoot().contactFormVisible = false;
+      else if (data.offer_contact) showContactForm();
     } catch (_) {
       appendBotResponse({
         reply_message:
@@ -2449,7 +2449,7 @@
 
   function showContactForm() {
     const root = widgetRoot();
-    if (!root || !SESSION_ID || localStorage.getItem("rentzy_contact_dismissed_session") === SESSION_ID) return;
+    if (!root || !SESSION_ID) return;
     root.contactFormVisible = true;
     root.updateComplete.then(scrollToBottom);
   }
@@ -2457,7 +2457,6 @@
   function dismissContactForm() {
     const root = widgetRoot();
     if (root) root.contactFormVisible = false;
-    if (SESSION_ID) localStorage.setItem("rentzy_contact_dismissed_session", SESSION_ID);
   }
 
   async function submitContactForm(form) {
@@ -2482,8 +2481,10 @@
           name: String(fields.get("name") || ""), email: String(fields.get("email") || "") })
       });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const result = await response.json();
+      if (!result.accepted) throw new Error("Contact was not accepted");
       root.contactFormVisible = false;
-      appendBotResponse({ reply_message: "Mình đã ghi nhận thông tin để nhân viên có thể tiếp tục hỗ trợ bạn. Bạn cứ hỏi thêm nhé!" });
+      appendBotResponse({ reply_message: result.reply_message || "Cảm ơn bạn. Thông tin của bạn đã được ghi nhận." });
     } catch (_) {
       root.contactError = "Chưa ghi nhận được thông tin. Bạn thử lại sau nhé.";
     } finally {
@@ -2503,6 +2504,8 @@
   async function sendVisualSearch(file, text, dataUrl) {
     if (!file || isSending) return;
 
+    const root = widgetRoot();
+    if (root) root.contactFormVisible = false;
     setSending(true);
     let baselineMessageCount = null;
     let timeoutId = null;
@@ -2544,7 +2547,6 @@
         localStorage.setItem(STORAGE_KEY_SESSION, SESSION_ID);
       }
       appendBotResponse(data);
-      if (data.offer_contact) showContactForm();
     } catch (err) {
       clearTimeout(timeoutId);
       console.warn("[RentzyWidget:VisualSearch] Primary response failed; checking session history.", err);

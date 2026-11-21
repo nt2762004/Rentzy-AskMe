@@ -19,7 +19,7 @@ from app.core.actions import ActionRequest
 from app.core.auth import issue_session_token, require_session_access, revoke_session_token, validate_session_token
 from app.core.config import settings
 from app.services.action_workflow import action_workflow_service
-from app.services.consultation_export import enqueue_contact, enqueue_update, has_visual_search, export_enabled
+from app.services.consultation_export import enqueue_contact, enqueue_update, has_visual_search
 from app.services.contact_capture import capture_contact
 from app.core.pii import (
     mask_phone,
@@ -32,6 +32,19 @@ import logging
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/chat", tags=["AskMe Conversation AI"])
+
+CONTACT_CONFIRMATION_MESSAGE = (
+    "Cảm ơn bạn đã cung cấp thông tin. Thông tin của bạn đã được ghi nhận. "
+    "Bộ phận chăm sóc khách hàng sẽ liên hệ lại với bạn sớm nhất có thể."
+)
+
+
+def _record_contact_confirmation(session_id: str) -> None:
+    """Keep the contact handoff visible when the website chat is restored."""
+    session_service.add_message(session_id, role="user", content="[Khách đã cung cấp thông tin liên hệ]")
+    session_service.add_message(
+        session_id, role="assistant", content=CONTACT_CONFIRMATION_MESSAGE, intent="contact_captured"
+    )
 
 
 def _create_session(*, profile=None, is_guest=True) -> ChatInitResponse:
@@ -147,8 +160,6 @@ def submit_visual_contact(
     require_session_access(req.session_id, x_rentzy_session_token)
     if not validate_session_token(req.session_id, x_rentzy_session_token):
         raise HTTPException(status_code=401, detail="Session token không hợp lệ hoặc đã hết hạn.")
-    if not export_enabled():
-        raise HTTPException(status_code=503, detail="Chức năng chuyển thông tin tư vấn chưa sẵn sàng.")
     if not has_visual_search(req.session_id):
         raise HTTPException(status_code=409, detail="Hãy gửi ảnh trang phục trước khi để lại thông tin.")
     current = session_service.get_session(req.session_id)
@@ -158,10 +169,15 @@ def submit_visual_contact(
     try:
         enqueue_contact(req.session_id, **profile)
         session_service.set_user_profile(req.session_id, profile, is_guest=False)
+        _record_contact_confirmation(req.session_id)
     except Exception:
         logger.exception("[ConsultationExport:ContactFailed] Session=%s", req.session_id)
         raise HTTPException(status_code=503, detail="Chưa thể ghi nhận thông tin. Vui lòng thử lại.")
-    return ChatContactResponse(masked_phone=mask_phone(req.phone))
+    try:
+        enqueue_update(req.session_id)
+    except Exception:
+        logger.exception("[ConsultationExport:ContactUpdateEnqueueFailed] Session=%s", req.session_id)
+    return ChatContactResponse(masked_phone=mask_phone(req.phone), reply_message=CONTACT_CONFIRMATION_MESSAGE)
 
 
 def _capture_offered_contact(session_id: str, message: str, token: str | None) -> bool:
@@ -177,8 +193,6 @@ def _capture_offered_contact(session_id: str, message: str, token: str | None) -
         return False
     captured = capture_contact(message)
     if not captured.profile.get("phone"):
-        return False
-    if not export_enabled():
         return False
     profile = captured.profile
     enqueue_contact(session_id, phone=profile["phone"], name=profile.get("name"), email=profile.get("email"))
@@ -248,12 +262,11 @@ def chat_with_askme(
 
         message = req.message or ""
         if _capture_offered_contact(active_session_id, message, x_rentzy_session_token):
-            session_service.add_message(active_session_id, role="user", content="[Khách đã cung cấp thông tin liên hệ]")
-            reply = "Rentzy đã ghi nhận số liên hệ để nhân viên tiếp tục hỗ trợ. Bạn vẫn có thể hỏi thêm nhé."
-            session_service.add_message(active_session_id, role="assistant", content=reply, intent="contact_captured")
+            _record_contact_confirmation(active_session_id)
             enqueue_update(active_session_id)
             return ChatResponse(session_id=active_session_id, intent="support", intent_title="Thông tin liên hệ",
-                                confidence=1.0, reply_message=reply, has_contact_info=True, identity_updated=True)
+                                confidence=1.0, reply_message=CONTACT_CONFIRMATION_MESSAGE,
+                                has_contact_info=True, identity_updated=True)
         identity_updated = False
         reply_prefix = ""
         message_for_agent = message
@@ -261,22 +274,29 @@ def chat_with_askme(
 
         # Backend owns all identity state. Client profile data is intentionally
         # ignored on normal chat requests and retained only for API compatibility.
-        identity_flow = customer_identity_service.process_message(active_session_id, message)
+        def queue_contact_before_confirmation(profile: dict) -> None:
+            if not (has_visual_search(active_session_id)
+                    and isinstance(x_rentzy_session_token, str)
+                    and validate_session_token(active_session_id, x_rentzy_session_token)):
+                return
+            try:
+                enqueue_contact(
+                    active_session_id, phone=profile["phone"],
+                    name=profile.get("name"), email=profile.get("email"),
+                )
+            except Exception as exc:
+                logger.exception("[ConsultationExport:IdentityEnqueueFailed] Session=%s", active_session_id)
+                raise HTTPException(status_code=503, detail="Chưa thể ghi nhận thông tin tư vấn. Vui lòng thử lại.") from exc
+
+        identity_flow = customer_identity_service.process_message(
+            active_session_id, message,
+            before_contact_confirmed=queue_contact_before_confirmation,
+        )
         identity_updated = identity_flow.identity_updated
         user_message_saved = identity_flow.message_saved
         if identity_flow.handled:
             current = session_service.get_session(active_session_id)
-            if (identity_flow.identity_updated and current.has_contact_info
-                    and has_visual_search(active_session_id)
-                    and isinstance(x_rentzy_session_token, str)
-                    and validate_session_token(active_session_id, x_rentzy_session_token)
-                    and export_enabled()):
-                try:
-                    profile = current.user_profile or {}
-                    enqueue_contact(active_session_id, phone=profile["phone"], name=profile.get("name"), email=profile.get("email"))
-                except Exception:
-                    logger.exception("[ConsultationExport:IdentityEnqueueFailed] Session=%s", active_session_id)
-            elif current.has_contact_info:
+            if current.has_contact_info:
                 try:
                     enqueue_update(active_session_id)
                 except Exception:
@@ -314,7 +334,12 @@ def chat_with_askme(
         }
         
         graph_output = dialogue_graph.invoke(state_input)
-        session_service.record_asked_products(active_session_id, graph_output.get("referenced_products") or [])
+        session_service.record_asked_products(
+            active_session_id,
+            graph_output.get("referenced_products") or [],
+            action_name=graph_output.get("action_name"),
+            sub_intent=graph_output.get("sub_intent"),
+        )
 
         intent_code = graph_output.get("intent", "out_of_scope")
         intent_info = INTENT_CATALOG.get(intent_code, {})
@@ -355,9 +380,12 @@ def chat_with_askme(
             require_contact_info=bool(graph_output.get("require_contact_info", False)),
             has_contact_info=session_service.get_session(active_session_id).has_contact_info,
             identity_updated=identity_updated,
+            offer_contact=bool(graph_output.get("offer_contact", False)),
         )
 
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Lỗi khi xử lý hội thoại chat: {e}", exc_info=True)
         raise HTTPException(

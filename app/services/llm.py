@@ -6,6 +6,8 @@ Tự động chuyển đổi mượt mà khi gặp lỗi 503 UNAVAILABLE, high d
 
 import logging
 import re
+import time
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 from typing import Any, List, Optional
 from google import genai
 from google.genai import types
@@ -70,7 +72,31 @@ class LLMService:
             or "not found" in err_str
             or "404" in err_str
             or "timeout" in err_str
+            or "timeout" in type(exc).__name__.lower()
         )
+
+    @staticmethod
+    def _config_with_timeout(
+        config: Optional[types.GenerateContentConfig], seconds: float, *, fallback: bool
+    ) -> types.GenerateContentConfig:
+        """Set an SDK HTTP timeout so timed-out worker threads also stop promptly."""
+        options = config.http_options if config is not None else None
+        updates: dict[str, Any] = {"timeout": max(1, int(seconds * 1000))}
+        if fallback:
+            updates["retry_options"] = types.HttpRetryOptions(attempts=1)
+        options = options.model_copy(update=updates) if options else types.HttpOptions(**updates)
+        return (config or types.GenerateContentConfig()).model_copy(
+            update={"http_options": options}
+        )
+
+    @staticmethod
+    def _run_bounded(call, seconds: float):
+        """Do not wait for a timed-out SDK call when moving to the next model."""
+        executor = ThreadPoolExecutor(max_workers=1)
+        try:
+            return executor.submit(call).result(timeout=seconds)
+        finally:
+            executor.shutdown(wait=False, cancel_futures=True)
 
     @staticmethod
     def _config_for_model(
@@ -99,14 +125,13 @@ class LLMService:
         fallback_models: Optional[List[str]] = None,
     ) -> Any:
         """
-        Gọi generate_content với cơ chế tự động chuyển đổi qua lại giữa các model và timeout bảo vệ 25s.
+        Gọi generate_content với timeout riêng cho model chính và từng model dự phòng.
         """
-        import concurrent.futures
-
         models = self.get_model_pool(primary_model, fallback_models)
         last_error = None
 
         for idx, model_name in enumerate(models):
+            attempt_timeout = timeout if idx == 0 else settings.LLM_FALLBACK_TIMEOUT_SECONDS
             try:
                 if idx > 0:
                     logger.warning(
@@ -114,23 +139,28 @@ class LLMService:
                         model_name,
                     )
 
-                with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-                    future = executor.submit(
-                        self.client.models.generate_content,
+                model_config = self._config_with_timeout(
+                    self._config_for_model(config, model_name),
+                    attempt_timeout,
+                    fallback=idx > 0,
+                )
+                response = self._run_bounded(
+                    lambda: self.client.models.generate_content(
                         model=model_name,
                         contents=contents,
-                        config=self._config_for_model(config, model_name),
-                    )
-                    response = future.result(timeout=timeout)
+                        config=model_config,
+                    ),
+                    attempt_timeout,
+                )
 
                 if idx > 0:
                     logger.info("  [LLMService:Failover] Model dự phòng [%s] phản hồi THÀNH CÔNG!", model_name)
 
                 return response
 
-            except concurrent.futures.TimeoutError:
-                last_error = TimeoutError(f"Model [{model_name}] vượt quá giới hạn timeout {timeout}s.")
-                logger.warning("  [LLMService:Timeout] Model [%s] phản hồi quá lâu (>%.1fs) -> Chuyển ngay model khác!", model_name, timeout)
+            except FutureTimeoutError:
+                last_error = TimeoutError(f"Model [{model_name}] vượt quá giới hạn timeout {attempt_timeout}s.")
+                logger.warning("  [LLMService:Timeout] Model [%s] phản hồi quá lâu (>%.1fs) -> Chuyển ngay model khác!", model_name, attempt_timeout)
                 continue
             except Exception as exc:
                 last_error = exc
@@ -171,6 +201,8 @@ class LLMService:
         last_error = None
 
         for idx, model_name in enumerate(models):
+            started = time.monotonic()
+            fallback_timeout = settings.LLM_FALLBACK_TIMEOUT_SECONDS if idx > 0 else None
             try:
                 if idx > 0:
                     logger.warning(
@@ -185,11 +217,23 @@ class LLMService:
                     else types.GenerateContentConfig(temperature=temperature)
                 )
 
+                chat_config = self._config_for_model(chat_config, model_name)
+                if fallback_timeout is not None:
+                    chat_config = self._config_with_timeout(
+                        chat_config, fallback_timeout, fallback=True
+                    )
                 chat = self.client.chats.create(
                     model=model_name,
-                    config=self._config_for_model(chat_config, model_name),
+                    config=chat_config,
                 )
-                res = chat.send_message(prompt)
+                remaining = (
+                    max(0.001, fallback_timeout - (time.monotonic() - started))
+                    if fallback_timeout is not None else None
+                )
+                res = (
+                    self._run_bounded(lambda: chat.send_message(prompt), remaining)
+                    if remaining is not None else chat.send_message(prompt)
+                )
                 if res and res.text:
                     if idx > 0:
                         logger.info("  [LLMService:ChatFailover] Model [%s] phản hồi THÀNH CÔNG!", model_name)
@@ -197,6 +241,13 @@ class LLMService:
 
             except Exception as exc:
                 last_error = exc
+                if fallback_timeout is not None and time.monotonic() - started >= fallback_timeout:
+                    logger.warning("  [LLMService:ChatTimeout] Model [%s] vượt quá %.1fs", model_name, fallback_timeout)
+                    if idx < len(models) - 1:
+                        continue
+                    raise LLMServiceUnavailableError(
+                        "Tất cả model LLM tạm thời không khả dụng.", cause=exc
+                    ) from exc
                 if self._is_recoverable_error(exc) and idx < len(models) - 1:
                     logger.warning(
                         "  [LLMService:ChatFailover] Model [%s] gặp sự cố (%s). Đang chuyển sang model tiếp theo...",
@@ -208,10 +259,17 @@ class LLMService:
                 # Nếu là model cuối cùng hoặc lỗi khác, thử cứu vãn bằng generate_content thuần
                 logger.warning("  [LLMService:ChatFailover] Chat thất bại với [%s], fallback sang generate_content...", model_name)
                 try:
+                    remaining = (
+                        max(0.0, fallback_timeout - (time.monotonic() - started))
+                        if fallback_timeout is not None else 25.0
+                    )
+                    if remaining <= 0:
+                        raise TimeoutError("Model fallback đã hết thời gian xử lý")
                     res = self.generate_content(
                         contents=prompt,
                         primary_model=model_name,
                         fallback_models=[],
+                        timeout=remaining,
                     )
                     if res and res.text:
                         return res.text.strip()

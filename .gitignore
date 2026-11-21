@@ -46,6 +46,12 @@ tmp/
 [Pp]rompts/
 scripts/
 docs/
+!docs/
+docs/*
+!docs/GOOGLE_DRIVE_PRODUCTION_SETUP.txt
+
+# Database backups
+/backups/
 
 # CodeGraph & Knowledge Graph Indexing
 .codegraph/

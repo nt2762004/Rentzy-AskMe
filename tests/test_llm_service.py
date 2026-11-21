@@ -3,6 +3,7 @@ Unit tests for the configured LLM model pool and failover.
 """
 
 from unittest.mock import MagicMock, patch
+import time
 import pytest
 
 from app.services.llm import LLMServiceUnavailableError, llm_service
@@ -187,3 +188,71 @@ def test_llm_service_chat_failover_on_429():
         reply = llm_service.send_chat_message("Test chat")
         assert reply == "Chat thành công từ model dự phòng"
         assert mock_client.chats.create.call_count == 2
+
+
+def test_each_generate_fallback_has_its_own_30_second_timeout():
+    mock_client = MagicMock()
+    mock_client.models.generate_content.side_effect = [
+        RuntimeError("503 UNAVAILABLE"),
+        MagicMock(text="fallback ok"),
+    ]
+    with patch.object(llm_service, "_client", mock_client), patch.object(
+        settings, "LLM_FALLBACK_TIMEOUT_SECONDS", 30.0
+    ):
+        assert llm_service.generate_content(
+            "hello", primary_model="primary", fallback_models=["fallback"]
+        ).text == "fallback ok"
+
+    primary, fallback = mock_client.models.generate_content.call_args_list
+    assert primary.kwargs["config"].http_options.timeout == 25_000
+    assert fallback.kwargs["config"].http_options.timeout == 30_000
+    assert fallback.kwargs["config"].http_options.retry_options.attempts == 1
+
+
+def test_slow_generate_fallback_moves_to_next_model_without_waiting_for_worker():
+    mock_client = MagicMock()
+
+    def generate(*, model, contents, config):
+        if model == "primary":
+            raise RuntimeError("503 UNAVAILABLE")
+        if model == "slow":
+            time.sleep(0.2)
+            return MagicMock(text="late")
+        return MagicMock(text="next model")
+
+    mock_client.models.generate_content.side_effect = generate
+    with patch.object(llm_service, "_client", mock_client), patch.object(
+        settings, "LLM_FALLBACK_TIMEOUT_SECONDS", 0.03
+    ):
+        started = time.monotonic()
+        response = llm_service.generate_content(
+            "hello", primary_model="primary", fallback_models=["slow", "next"]
+        )
+        elapsed = time.monotonic() - started
+
+    assert response.text == "next model"
+    assert elapsed < 0.18
+
+
+def test_chat_fallback_uses_30_second_http_timeout():
+    mock_client = MagicMock()
+    mock_chat = MagicMock()
+    mock_chat.send_message.return_value = MagicMock(text="chat ok")
+
+    def create(*, model, config):
+        if model == "primary":
+            raise RuntimeError("503 UNAVAILABLE")
+        return mock_chat
+
+    mock_client.chats.create.side_effect = create
+    with patch.object(llm_service, "_client", mock_client), patch.object(
+        settings, "LLM_FALLBACK_TIMEOUT_SECONDS", 30.0
+    ):
+        assert llm_service.send_chat_message(
+            "hello", primary_model="primary", fallback_models=["fallback"]
+        ) == "chat ok"
+
+    primary, fallback = mock_client.chats.create.call_args_list
+    assert primary.kwargs["config"].http_options is None
+    assert fallback.kwargs["config"].http_options.timeout == 30_000
+    assert fallback.kwargs["config"].http_options.retry_options.attempts == 1

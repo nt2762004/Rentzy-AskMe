@@ -19,8 +19,24 @@ from app.services.llm import LLMServiceUnavailableError, llm_service
 
 logger = logging.getLogger(__name__)
 
+# One shared vocabulary for Supervisor and all four domain agents.
+SUB_INTENTS = {
+    "overview": {"general", "brand_import_policy", "deposit_refund", "deposit_policy", "rental_pricing", "receive_and_return", "membership_info", "showroom_address", "hotline_contact", "business_model", "brand_intro"},
+    "product": {"general", "product_search", "product_price", "image_inquiry", "rent_vs_liquidation", "liquidation_items", "visual_search_guidance"},
+    "booking": {"rental_booking", "membership_enrollment"},
+    "support": {"general", "order_support", "complaint", "human_agent", "hotline_call"},
+    "fallback": {"general"},
+}
+
+
+def _validated_sub_intent(intent: str, value: Any) -> str:
+    allowed = SUB_INTENTS[intent]
+    default = "rental_booking" if intent == "booking" else "general"
+    return value if isinstance(value, str) and value in allowed else default
+
 class IntentClassificationResult(BaseModel):
     intent: str = Field(..., description="Mã Intent chuẩn (1 trong 5 mã: overview, product, booking, support, fallback)")
+    sub_intent: str = "general"
     secondary_intents: List[str] = Field(default_factory=list, description="Danh sách các Intent phụ nếu câu hỏi có nhiều ý định rõ ràng")
     is_compound: bool = Field(default=False, description="True nếu câu hỏi hỏi từ 2 ý định trở lên một cách rõ ràng")
     confidence: float = Field(..., description="Độ tin cậy từ 0.00 đến 1.00")
@@ -36,6 +52,7 @@ class IntentClassificationResult(BaseModel):
         "get_zalo_support",
         "get_showroom_address",
         "request_consultation",
+        "offer_visual_contact",
     ]] = None
     action_arguments: Dict[str, Any] = Field(default_factory=dict)
 
@@ -120,6 +137,13 @@ Nhiệm vụ của bạn là phân tích câu hỏi tự nhiên của khách hà
 {intent_descriptions}
 
 Quy tắc phân loại TOÀN CỤC:
+0. Trả về `sub_intent` phù hợp với `intent` từ bảng sau (không tự tạo nhãn mới):
+   - overview: {', '.join(sorted(SUB_INTENTS['overview']))}
+   - product: {', '.join(sorted(SUB_INTENTS['product']))}
+   - booking: {', '.join(sorted(SUB_INTENTS['booking']))}
+   - support: {', '.join(sorted(SUB_INTENTS['support']))}
+   - fallback: general.
+   Phân biệt câu hỏi về giá mẫu đã hiển thị (`product_price`) với chính sách giá chung (`overview/rental_pricing`); hỏi gói thành viên (`overview/membership_info`) với yêu cầu đăng ký (`booking/membership_enrollment`).
 1. Từ viết tắt & Thuật ngữ thời trang: Hiểu đúng 'cọc' = đặt cọc, 'tly' = thanh lý, 'sm' = showroom, 'pky' = phụ kiện.
 2. PHÂN BIỆT RẠCH RÒI: CÂU HỎI KÉP / PHỨC HỢP (COMPOUND QUERY) vs CÂU HỎI MƠ HỒ (AMBIGUOUS):
    - CÂU HỎI KÉP / PHỨC HỢP (`is_compound = true`):
@@ -133,7 +157,7 @@ Quy tắc phân loại TOÀN CỤC:
      => BẮT BUỘC ĐẶT `need_clarification = false` (Vì khách đã hỏi rất rõ ràng từng ý, bot sẽ trả lời gộp cả các ý, TUYỆT ĐỐI KHÔNG bắt khách chọn lại).
 
    - CÂU HỎI MƠ HỒ THỰC SỰ (`need_clarification = true`):
-     CHỈ KHI câu hỏi quá ngắn, thiếu chủ vị ngữ, cụt lủn không rõ ngữ cảnh (Ví dụ: 'giá', 'thuê', 'tư vấn', 'chính sách') hoặc phân vân giữa 2 nghiệp vụ hoàn toàn khác nhau (Ví dụ: 'tôi nên mua thanh lý hay thuê').
+     CHỈ KHI câu hỏi quá ngắn và không thể hiểu từ ngữ cảnh (Ví dụ: 'giá', 'thuê', 'tư vấn', 'chính sách').
      => Đặt `need_clarification = true`, `is_compound = false`, và cung cấp `suggested_options` để khách chọn.
 
 3. CÂU HỎI TRUY HỒI LỊCH SỬ / HỎI TIẾP NỐI:
@@ -149,6 +173,8 @@ Quy tắc phân loại TOÀN CỤC:
    - Nếu khách CHỈ hỏi địa chỉ showroom, showroom ở đâu hoặc cách chỉ đường đến Rentzy: `intent = "overview"`, `action_name = "get_showroom_address"`.
    - Nếu câu hỏi địa chỉ còn kèm giới thiệu, giờ mở cửa, thử đồ hoặc chính sách khác thì đây là câu hỏi phức hợp: giữ `action_name = null` để Overview Agent trả lời đầy đủ mọi ý.
    - Nếu khách muốn nhân viên/chuyên viên liên hệ, gọi lại hoặc tư vấn trực tiếp: `intent = "support"`, `action_name = "request_consultation"`.
+   - Nếu khách muốn nhân viên tư vấn về mẫu vừa tra bằng ảnh, kể cả nói ngắn "tư vấn đi" sau kết quả ảnh, hoặc chỉ bày tỏ quan tâm tới mẫu đó, không hỏi thêm giá/size/chi tiết: `intent = "product"`, `action_name = "offer_visual_contact"`. Chỉ chọn khi ngữ cảnh phiên có kết quả ảnh; backend kiểm tra mẫu và quyết định có mời để lại liên hệ hay không.
+   - Nếu khách vừa bày tỏ quan tâm vừa hỏi thông tin cụ thể về sản phẩm, ưu tiên trả lời câu hỏi: `action_name = null`. Không gọi `offer_visual_contact` cho câu hỏi thông thường.
    - `action_arguments` chỉ chứa tham số được khách nói rõ. Không suy đoán thông tin khách hàng hoặc dữ liệu sản phẩm.
    - Không biến yêu cầu này thành luồng chọn loại váy, phong cách hoặc ngân sách.
    - Với các yêu cầu khác, đặt `intent_detail = null`, `action_name = null`, `action_arguments = {{}}`.
@@ -158,13 +184,14 @@ Quy tắc phân loại TOÀN CỤC:
 BẮT BUỘC TRẢ VỀ DẠNG JSON SCHEMA CHÍNH XÁC:
 {{
   "intent": "mã_intent_chính",
+  "sub_intent": "mã_intent_con_trong_danh_sách",
   "secondary_intents": ["mã_intent_phụ_1"],
   "is_compound": true,
   "confidence": 0.95,
   "need_clarification": false,
   "suggested_options": null,
   "intent_detail": "visual_search_guidance hoặc null",
-  "action_name": "show_visual_search_guidance, get_support_hotline, get_zalo_support, get_showroom_address, request_consultation hoặc null",
+  "action_name": "show_visual_search_guidance, get_support_hotline, get_zalo_support, get_showroom_address, request_consultation, offer_visual_contact hoặc null",
   "action_arguments": {{}},
   "reasoning": "Lý do phân loại"
 }}
@@ -199,25 +226,33 @@ BẮT BUỘC TRẢ VỀ DẠNG JSON SCHEMA CHÍNH XÁC:
                 "get_zalo_support",
                 "get_showroom_address",
                 "request_consultation",
+                "offer_visual_contact",
             }
             action_name = result_dict.get("action_name")
             if action_name not in allowed_actions:
+                action_name = None
+            if is_compound:
+                # A single action cannot answer the other explicit requests.
                 action_name = None
             action_arguments = result_dict.get("action_arguments")
             if not isinstance(action_arguments, dict):
                 action_arguments = {}
             if (
                 action_name is None
+                and not is_compound
                 and intent_code == IntentEnum.PRODUCT.value
                 and result_dict.get("intent_detail") == "visual_search_guidance"
             ):
                 action_name = "show_visual_search_guidance"
-            if action_name == "show_visual_search_guidance":
+            if action_name in {"show_visual_search_guidance", "offer_visual_contact"}:
                 intent_code = IntentEnum.PRODUCT.value
             elif action_name in {"get_support_hotline", "get_zalo_support", "request_consultation"}:
                 intent_code = IntentEnum.SUPPORT.value
             elif action_name == "get_showroom_address":
                 intent_code = IntentEnum.OVERVIEW.value
+            sub_intent = _validated_sub_intent(intent_code, result_dict.get("sub_intent"))
+            if action_name == "show_visual_search_guidance":
+                sub_intent = "visual_search_guidance"
 
             # Nếu là câu hỏi phức hợp đã có các intent rõ ràng, cấm need_clarification
             need_clarification = bool(result_dict.get("need_clarification", False))
@@ -226,6 +261,7 @@ BẮT BUỘC TRẢ VỀ DẠNG JSON SCHEMA CHÍNH XÁC:
 
             return IntentClassificationResult(
                 intent=intent_code,
+                sub_intent=sub_intent,
                 secondary_intents=secondary_intents,
                 is_compound=is_compound,
                 confidence=float(result_dict.get("confidence", 0.85)),
@@ -233,7 +269,7 @@ BẮT BUỘC TRẢ VỀ DẠNG JSON SCHEMA CHÍNH XÁC:
                 suggested_options=result_dict.get("suggested_options") if need_clarification else None,
                 intent_detail=(
                     "visual_search_guidance"
-                    if intent_code == IntentEnum.PRODUCT.value
+                    if not is_compound and intent_code == IntentEnum.PRODUCT.value
                     and result_dict.get("intent_detail") == "visual_search_guidance"
                     else None
                 ),
@@ -252,6 +288,7 @@ BẮT BUỘC TRẢ VỀ DẠNG JSON SCHEMA CHÍNH XÁC:
                 }.get(safe_action, IntentEnum.SUPPORT.value)
                 return IntentClassificationResult(
                     intent=safe_intent,
+                    sub_intent="visual_search_guidance" if safe_action == "show_visual_search_guidance" else _validated_sub_intent(safe_intent, None),
                     confidence=0.85,
                     need_clarification=False,
                     intent_detail=(
@@ -263,30 +300,6 @@ BẮT BUỘC TRẢ VỀ DẠNG JSON SCHEMA CHÍNH XÁC:
                     failure_reason=type(e).__name__,
                     action_name=safe_action,
                 )
-            # Fallback heuristic: chọn intent có từ khóa khớp đặc thù nhất
-            matched_intents = []
-            for code, info in INTENT_CATALOG.items():
-                matched_kws = [kw for kw in info.get("keywords", []) if kw in normalized_msg]
-                if matched_kws:
-                    score = sum(len(kw) for kw in matched_kws)
-                    matched_intents.append((code, score))
-
-            if matched_intents:
-                matched_intents.sort(key=lambda x: x[1], reverse=True)
-                best_intent = matched_intents[0][0]
-                secondary = [it[0] for it in matched_intents[1:] if it[1] >= 4]
-                is_comp = len(secondary) > 0
-                return IntentClassificationResult(
-                    intent=best_intent,
-                    secondary_intents=secondary,
-                    is_compound=is_comp,
-                    confidence=0.75,
-                    need_clarification=False,
-                    reasoning="Fallback keyword match",
-                    classification_status="heuristic",
-                    failure_reason=type(e).__name__,
-                )
-
             return IntentClassificationResult(
                 intent=IntentEnum.FALLBACK.value,
                 confidence=0.0,

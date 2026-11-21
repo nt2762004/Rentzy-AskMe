@@ -12,7 +12,7 @@
   <link
     href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
     rel="stylesheet" />
-  <link rel="stylesheet" href="/static/css/admin.css?v=3.4" />
+  <link rel="stylesheet" href="/static/css/admin.css?v=3.5" />
 </head>
 
 <body>
@@ -23,23 +23,11 @@
         <span class="auth-brand-name">RENTZY<span>.</span></span>
         <span class="auth-portal-badge">Admin Portal</span>
       </div>
-      <h2 class="admin-auth-title" id="adminAuthTitle">Mở khu vực Admin</h2>
-      <p class="admin-auth-desc" id="adminAuthDescription">Nhập mật khẩu truy cập chung trước khi đăng nhập tài khoản cá nhân.</p>
-      <form id="adminGateForm">
+      <h2 class="admin-auth-title">Đăng nhập Admin</h2>
+      <p class="admin-auth-desc">Nhập mật khẩu Admin để truy cập trang quản trị Rentzy.</p>
+      <form id="adminLoginForm">
         <div class="admin-auth-field">
-          <label for="adminGatePassword" class="admin-auth-label">Mật khẩu truy cập Admin</label>
-          <input type="password" id="adminGatePassword" class="admin-auth-input" autocomplete="off" required />
-        </div>
-        <button type="submit" class="admin-auth-submit-btn" id="btnAdminGateSubmit">Tiếp tục</button>
-      </form>
-      
-      <form id="adminLoginForm" hidden>
-        <div class="admin-auth-field">
-          <label for="adminEmailInput" class="admin-auth-label">Email quản trị</label>
-          <input type="email" id="adminEmailInput" class="admin-auth-input" autocomplete="username" required />
-        </div>
-        <div class="admin-auth-field">
-          <label for="adminPasswordInput" class="admin-auth-label">Mật khẩu tài khoản</label>
+          <label for="adminPasswordInput" class="admin-auth-label">Mật khẩu Admin</label>
           <div class="admin-auth-input-wrap">
             <input
               type="password"
@@ -122,18 +110,8 @@
       </div>
       <p id="driveAccount" class="drive-account"></p>
       <p id="driveMessage" class="drive-message" aria-live="polite"></p>
-      <div id="driveOwnerActions" class="drive-actions" hidden>
+      <div id="driveConnectActions" class="drive-actions" hidden>
         <button type="button" id="driveConnectBtn" class="btn-nav btn-nav-sync">Kết nối Google Drive</button>
-        <button type="button" id="driveDisconnectBtn" class="btn-nav" hidden>Ngắt kết nối</button>
-      </div>
-      <div id="adminMembers" class="admin-members" hidden>
-        <h3>Tài khoản Admin</h3>
-        <form id="adminMemberForm" class="admin-member-form">
-          <label>Email của thành viên <input type="email" id="memberEmail" required autocomplete="off" /></label>
-          <label>Mật khẩu tạm (ít nhất 16 ký tự) <input type="password" id="memberPassword" required minlength="16" autocomplete="new-password" /></label>
-          <button type="submit" class="btn-nav btn-nav-sync">Tạo tài khoản</button>
-        </form>
-        <div id="adminMemberList" class="admin-member-list" aria-live="polite"></div>
       </div>
     </section>
 
@@ -586,7 +564,7 @@
     </section>
   </div>
   <div class="toast-container" id="toastContainer" aria-live="polite" aria-atomic="true"></div>
-  <script src="/static/js/admin.js?v=3.4"></script>
+  <script src="/static/js/admin.js?v=3.5"></script>
 </body>
 
 </html>
