@@ -32,8 +32,7 @@ class Settings(BaseSettings):
     REDIS_DB: int = 0
     REDIS_TTL: int = 86400
     ADMIN_TOKEN_TTL_SECONDS: int = 7 * 86400
-    # Rollout switch: issue capability tokens immediately, enforce them only
-    # after the updated widget has been verified in production.
+    # A production deployment must enforce per-session capability tokens.
     SESSION_AUTH_ENFORCED: bool = False
 
     # Gemini & Embedding Config
@@ -184,6 +183,8 @@ class Settings(BaseSettings):
                 raise ValueError("DEBUG must be false in production")
             if not self.cors_allowed_origins or "*" in self.cors_allowed_origins:
                 raise ValueError("CORS_ALLOWED_ORIGINS must be an explicit production allowlist")
+            if not self.SESSION_AUTH_ENFORCED:
+                raise ValueError("SESSION_AUTH_ENFORCED must be true in production")
         return self
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
