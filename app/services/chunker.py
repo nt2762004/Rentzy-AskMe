@@ -361,3 +361,21 @@ class HierarchicalChunker:
 TextChunker = HierarchicalChunker
 text_chunker = HierarchicalChunker()
 hierarchical_chunker = text_chunker
+
+
+def infer_stored_chunk_metadata(content: str) -> Dict[str, str]:
+    """Recover section metadata from the context line saved with older chunks.
+
+    Flat chunks have no context line, so their type cannot be determined here.
+    """
+    first_line, _, body = content.partition("\n")
+    match = re.fullmatch(r"\[Bối cảnh:\s*(.+?)\]", first_line.strip(), re.IGNORECASE)
+    if not match:
+        return {}
+    breadcrumb = match.group(1).strip()
+    section_title = breadcrumb.split(" > ")[-1]
+    return {
+        "breadcrumb": breadcrumb,
+        "section_title": section_title,
+        "content_type": text_chunker._detect_content_type(breadcrumb, section_title, body),
+    }

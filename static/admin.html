@@ -5,14 +5,14 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="theme-color" content="#f7f8fa" />
-  <title>Rentzy | Knowledge Base Admin</title>
+  <title>Rentzy | Admin</title>
   <meta name="description" content="Quản lý tri thức, tài liệu và kiểm thử truy xuất RAG của Rentzy." />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
     href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
     rel="stylesheet" />
-  <link rel="stylesheet" href="/static/css/admin.css?v=3.6" />
+  <link rel="stylesheet" href="/static/css/admin.css?v=3.8" />
 </head>
 
 <body>
@@ -67,14 +67,9 @@
       <a href="/" class="brand-logo" aria-label="Rentzy trang chủ">RENTZY<span>.</span></a>
       <div class="header-title">
         <span class="eyebrow">AI PLATFORM</span>
-        <span class="header-page-title">Knowledge Base</span>
+        <span class="header-page-title">Quản trị</span>
       </div>
       <div class="header-meta">
-        <div class="cloud-pill" id="qdrantPill" title="Tên collection vector đang sử dụng">
-          <span class="status-dot" aria-hidden="true"></span>
-          <span><strong id="qdrantColName">rentzy_knowledge</strong><small>Vector collection</small></span>
-        </div>
-        <button type="button" class="btn-nav btn-nav-sync" id="btnSyncBrands" title="Đồng bộ danh mục thương hiệu mới từ Rentzy">Đồng bộ thương hiệu</button>
         <a href="/" class="btn-nav btn-nav-secondary">← Cửa hàng</a>
         <button type="button" class="btn-nav btn-nav-logout" id="btnAdminLogout" title="Đăng xuất khỏi trang quản trị" style="display: none;">
           <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right: 4px; vertical-align: -2px;">
@@ -88,17 +83,45 @@
     </div>
   </header>
 
-  <main class="admin-main">
+  <div class="admin-shell" inert>
+    <button type="button" class="sidebar-backdrop" id="sidebarBackdrop" aria-label="Đóng menu quản trị" hidden></button>
+    <aside class="admin-sidebar" id="adminSidebar" aria-label="Điều hướng quản trị">
+      <div class="sidebar-header">
+        <button type="button" class="sidebar-close" id="sidebarClose" aria-label="Đóng menu">×</button>
+      </div>
+      <nav class="sidebar-nav" aria-label="Chức năng quản trị">
+        <a class="sidebar-link" href="#overview" data-admin-group="overview">Tổng quan</a>
+        <a class="sidebar-link" href="#documents" data-admin-group="documents">Tài liệu &amp; tri thức</a>
+        <a class="sidebar-link" href="#catalog-images" data-admin-group="catalog-images">Catalog</a>
+        <a class="sidebar-link" href="#integrations" data-admin-group="integrations">Tích hợp</a>
+      </nav>
+    </aside>
+    <main class="admin-main" id="adminMain">
     <section class="page-intro">
       <div>
-        <div class="eyebrow">KNOWLEDGE OPERATIONS</div>
-        <h1>Quản lý kho tri thức</h1>
-        <p>Quản lý tài liệu nguồn, kiểm tra chất lượng truy xuất và giữ dữ liệu AI luôn cập nhật.</p>
+        <div class="eyebrow" id="adminViewGroup">TỔNG QUAN</div>
+        <h1 id="adminViewTitle" tabindex="-1">Tổng quan kho tri thức</h1>
+        <p id="adminViewDescription">Theo dõi tài liệu và trạng thái dữ liệu AI.</p>
       </div>
-      <button type="button" class="btn-refresh intro-refresh" id="btnRefreshDocs"><span aria-hidden="true">↻</span> Làm
+      <div class="intro-actions"><button type="button" class="sidebar-toggle btn-nav" id="sidebarToggle" aria-controls="adminSidebar" aria-expanded="false">☰ Menu</button>
+      <button type="button" class="btn-refresh intro-refresh" id="btnRefreshDocs" hidden><span aria-hidden="true">↻</span> Làm
         mới dữ liệu</button>
+      </div>
     </section>
 
+    <nav class="admin-subnav" data-admin-subnav="documents" aria-label="Chức năng tài liệu và tri thức" hidden>
+      <a class="subnav-link" href="#documents" data-admin-view="documents">Thư viện tài liệu</a>
+      <a class="subnav-link" href="#upload" data-admin-view="upload">Nạp tài liệu</a>
+      <a class="subnav-link" href="#rag" data-admin-view="rag">Kiểm thử RAG</a>
+    </nav>
+    <nav class="admin-subnav" data-admin-subnav="catalog-images" aria-label="Chức năng Catalog" hidden>
+      <a class="subnav-link" href="#catalog-images" data-admin-view="catalog-images">Catalog hình ảnh</a>
+      <a class="subnav-link" href="#visual-retrieval" data-admin-view="visual-retrieval">Visual retrieval</a>
+      <a class="subnav-link" href="#visual-benchmark" data-admin-view="visual-benchmark">Visual benchmark</a>
+      <a class="subnav-link" href="#brands" data-admin-view="brands">Đồng bộ thương hiệu</a>
+    </nav>
+
+    <div class="admin-screen" data-admin-screen="integrations" hidden>
     <section class="drive-admin-card" aria-labelledby="driveAdminTitle">
       <div class="drive-admin-heading">
         <div>
@@ -113,7 +136,13 @@
         <button type="button" id="driveConnectBtn" class="btn-nav btn-nav-sync">Kết nối Google Drive</button>
       </div>
     </section>
+    </div>
 
+    <div class="admin-screen" data-admin-screen="overview">
+    <div class="overview-status"><div class="cloud-pill" id="qdrantPill" title="Tên collection vector đang sử dụng">
+      <span class="status-dot" aria-hidden="true"></span>
+      <span><strong id="qdrantColName">--</strong><small>Vector collection</small></span>
+    </div></div>
     <section class="stats-grid" aria-label="Tổng quan kho tri thức">
       <article class="stat-card">
         <div class="stat-top"><span class="stat-label">Tổng tài liệu</span><span
@@ -140,7 +169,9 @@
         <div class="stat-sub" id="statQdrantSub">Số vector trong Qdrant Cloud</div>
       </article>
     </section>
+    </div>
 
+    <div class="admin-screen" data-admin-screen="catalog-images" hidden>
     <section class="catalog-sync-card" aria-labelledby="catalogSyncTitle">
       <div class="catalog-sync-header">
         <div class="catalog-sync-heading">
@@ -192,6 +223,8 @@
       </div>
     </section>
 
+    </div>
+    <div class="admin-screen" data-admin-screen="visual-retrieval" hidden>
     <section class="catalog-sync-card" aria-labelledby="catalogVisualSyncTitle">
       <div class="catalog-sync-header">
         <div class="catalog-sync-heading">
@@ -236,6 +269,8 @@
       </div>
     </section>
 
+    </div>
+    <div class="admin-screen" data-admin-screen="visual-benchmark" hidden>
     <section class="catalog-sync-card" aria-labelledby="visualBenchmarkTitle">
       <div class="catalog-sync-header">
         <div class="catalog-sync-heading">
@@ -333,7 +368,22 @@
       </div>
     </section>
 
-    <section class="workspace-grid">
+    </div>
+    <div class="admin-screen" data-admin-screen="brands" hidden>
+      <section class="catalog-sync-card brand-sync-card" aria-labelledby="brandSyncTitle">
+        <div class="catalog-sync-header">
+          <div class="catalog-sync-heading"><div class="section-icon icon-violet" aria-hidden="true">↻</div><div>
+            <h2 id="brandSyncTitle">Đồng bộ thương hiệu</h2>
+            <p>Cập nhật danh mục thương hiệu từ Rentzy để dữ liệu tư vấn luôn chính xác.</p>
+          </div></div>
+          <div class="catalog-sync-actions"><button type="button" class="btn-catalog btn-catalog-primary" id="btnSyncBrands">Đồng bộ thương hiệu</button></div>
+        </div>
+        <p class="brand-sync-summary" id="brandSyncSummary" role="status">Đăng nhập để kiểm tra trạng thái đồng bộ.</p>
+      </section>
+    </div>
+
+    <div class="admin-screen" data-admin-screen="upload" hidden>
+    <section class="workspace-grid workspace-single">
       <article class="panel-card upload-panel">
         <div class="panel-heading">
           <div class="section-icon icon-coral">↑</div>
@@ -404,6 +454,11 @@
         </form>
       </article>
 
+    </section>
+    </div>
+
+    <div class="admin-screen" data-admin-screen="rag" hidden>
+    <section class="workspace-grid workspace-single">
       <article class="panel-card search-panel">
         <div class="panel-heading">
           <div class="section-icon icon-blue">⌕</div>
@@ -430,7 +485,9 @@
         </div>
       </article>
     </section>
+    </div>
 
+    <div class="admin-screen" data-admin-screen="documents" hidden>
     <section class="doc-explorer-card">
       <div class="table-toolbar">
         <div class="table-heading">
@@ -503,7 +560,9 @@
       </div>
       <div class="table-footer"><span>Gợi ý: tạm ngưng tài liệu để loại khỏi truy xuất mà không cần xóa.</span></div>
     </section>
-  </main>
+    </div>
+    </main>
+  </div>
 
   <div class="modal-backdrop" id="inspectModal" role="dialog" aria-modal="true" aria-labelledby="inspectDocTitle">
     <section class="modal-container">
@@ -563,7 +622,7 @@
     </section>
   </div>
   <div class="toast-container" id="toastContainer" aria-live="polite" aria-atomic="true"></div>
-  <script src="/static/js/admin.js?v=3.6"></script>
+  <script src="/static/js/admin.js?v=4.0"></script>
 </body>
 
 </html>

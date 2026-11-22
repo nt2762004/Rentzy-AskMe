@@ -1,13 +1,15 @@
 import asyncio
+import json
 from io import BytesIO
 from types import SimpleNamespace
 
 import pytest
 from fastapi import UploadFile
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import sessionmaker
 
-from app.api.v1.knowledge import upload_docx_batch
+from app.api.v1.knowledge import get_document_details, upload_docx_batch
+from app.db.postgres import _ensure_chunk_metadata_column
 from app.models.document import Base, Document, DocumentChunk
 from app.services.embedding_errors import EmbeddingQuotaExhausted
 from app.services.ingestion import IngestionService
@@ -144,6 +146,9 @@ def test_successful_replacement_removes_old_points_after_commit(monkeypatch, db_
     assert db_session.query(Document).one().title == "Document version 2"
     assert old_points.isdisjoint(set(qdrant.points))
     assert any(old_points.issubset(set(batch)) for batch in qdrant.deleted_batches)
+    stored_chunk = db_session.query(DocumentChunk).filter_by(document_id=new_doc.id).one()
+    assert stored_chunk.metadata_json
+    assert '"content_type": "policy_rule"' in stored_chunk.metadata_json
 
 
 def test_batch_quota_marks_current_and_remaining_files_pending(monkeypatch):
@@ -184,3 +189,87 @@ def test_batch_quota_marks_current_and_remaining_files_pending(monkeypatch):
     assert [item["filename"] for item in result["pending"]] == ["1.docx", "2.docx"]
     assert result["stopped_reason"] == "embedding_quota_exhausted"
     assert fake_db.rollback_calls == 1
+
+
+class MissingPointsQdrant:
+    def retrieve(self, **_kwargs):
+        return []
+
+
+class FailingQdrant:
+    def retrieve(self, **_kwargs):
+        raise RuntimeError("qdrant unavailable")
+
+
+def _details_for_chunk(monkeypatch, content, metadata_json=None, client=None):
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    db = sessionmaker(bind=engine)()
+    db.add(Document(
+        id="doc-1", title="Rental policy", content=content,
+        topic="policy", source_url="https://example.com/policy",
+        updated_at="2026-11-22", approver="QA", status="active",
+    ))
+    db.add(DocumentChunk(
+        id="chunk-1", document_id="doc-1", chunk_index=0,
+        content=content, qdrant_point_id="point-1", metadata_json=metadata_json,
+    ))
+    db.commit()
+    monkeypatch.setattr(
+        "app.api.v1.knowledge.ingestion_service._client",
+        client or MissingPointsQdrant(),
+    )
+    try:
+        return get_document_details("doc-1", db=db)["chunks"][0]
+    finally:
+        db.close()
+        engine.dispose()
+
+
+def test_old_hierarchical_chunk_recovers_summary_when_point_is_missing(monkeypatch):
+    chunk = _details_for_chunk(
+        monkeypatch,
+        "[Bối cảnh: Rental policy > 1. Tóm tắt nội dung chính]\nRental terms.",
+    )
+    assert chunk["content_type"] == "summary"
+    assert chunk["breadcrumb"] == "Rental policy > 1. Tóm tắt nội dung chính"
+    assert chunk["qdrant_status"] == "missing"
+
+
+def test_stored_metadata_survives_qdrant_failure(monkeypatch):
+    chunk = _details_for_chunk(
+        monkeypatch,
+        "Plain chunk content",
+        metadata_json=json.dumps({"content_type": "faq", "breadcrumb": "FAQ"}),
+        client=FailingQdrant(),
+    )
+    assert chunk["content_type"] == "faq"
+    assert chunk["breadcrumb"] == "FAQ"
+    assert chunk["qdrant_status"] == "unavailable"
+
+
+def test_flat_chunk_without_metadata_is_not_mislabeled(monkeypatch):
+    chunk = _details_for_chunk(monkeypatch, "Plain chunk content")
+    assert chunk["content_type"] == "unknown"
+    assert chunk["qdrant_status"] == "missing"
+
+
+def test_metadata_column_migration_keeps_existing_rows():
+    engine = create_engine("sqlite:///:memory:")
+    with engine.begin() as connection:
+        connection.execute(text(
+            "CREATE TABLE document_chunks (id TEXT PRIMARY KEY, content TEXT NOT NULL)"
+        ))
+        connection.execute(text(
+            "INSERT INTO document_chunks (id, content) VALUES ('old', 'existing')"
+        ))
+    _ensure_chunk_metadata_column(engine)
+    _ensure_chunk_metadata_column(engine)
+    assert "metadata_json" in {
+        column["name"] for column in inspect(engine).get_columns("document_chunks")
+    }
+    with engine.connect() as connection:
+        assert connection.execute(text(
+            "SELECT content FROM document_chunks WHERE id = 'old'"
+        )).scalar_one() == "existing"
+    engine.dispose()
