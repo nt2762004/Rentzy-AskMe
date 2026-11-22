@@ -2,6 +2,8 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status, 
 from sqlalchemy.orm import Session, selectinload
 from typing import List, Optional, Dict, Any
 from datetime import datetime, timedelta, timezone
+import json
+import logging
 from app.core.config import settings
 from app.db.postgres import get_db
 from app.models.document import Document, DocumentChunk
@@ -12,6 +14,7 @@ from app.schemas.knowledge import (
 from app.services.extractor import excel_extractor
 from app.services.docx_extractor import docx_extractor
 from app.services.ingestion import ingestion_service
+from app.services.chunker import infer_stored_chunk_metadata
 from app.services.embedding_errors import EmbeddingQuotaExhausted
 from app.services.search import search_service
 from app.core.auth import verify_admin_access
@@ -21,6 +24,7 @@ router = APIRouter(
     tags=["Knowledge Base"],
     dependencies=[Depends(verify_admin_access)],
 )
+logger = logging.getLogger(__name__)
 
 
 @router.post("/upload-docx", summary="Tải lên và nạp tự động file Word (.docx) vào Knowledge Base")
@@ -337,6 +341,7 @@ def get_document_details(doc_id: str, db: Session = Depends(get_db)):
     # Lấy thêm metadata phong phú từ Qdrant nếu có
     point_ids = [c.qdrant_point_id for c in chunks]
     payload_map: Dict[str, Any] = {}
+    qdrant_available = True
     if point_ids:
         try:
             points_data = ingestion_service.client.retrieve(
@@ -348,27 +353,56 @@ def get_document_details(doc_id: str, db: Session = Depends(get_db)):
             for p in points_data:
                 payload_map[str(p.id)] = p.payload or {}
         except Exception:
-            pass
+            qdrant_available = False
+            logger.exception("[KnowledgeDetails:QdrantUnavailable] Document=%s", doc_id)
+
+    if qdrant_available:
+        missing_count = sum(point_id not in payload_map for point_id in point_ids)
+        if missing_count:
+            logger.warning(
+                "[KnowledgeDetails:MissingPoints] Document=%s Missing=%d Total=%d Collection=%s",
+                doc_id, missing_count, len(point_ids), settings.QDRANT_COLLECTION_NAME,
+            )
 
     chunk_items = []
     for c in chunks:
         p_data = payload_map.get(c.qdrant_point_id, {})
+        stored_metadata: Dict[str, Any] = {}
+        if c.metadata_json:
+            try:
+                stored_metadata = json.loads(c.metadata_json)
+                if not isinstance(stored_metadata, dict):
+                    stored_metadata = {}
+            except (TypeError, ValueError):
+                logger.warning("[KnowledgeDetails:InvalidMetadata] Chunk=%s", c.id)
+        inferred_metadata = infer_stored_chunk_metadata(c.content)
+
+        def detail_value(field: str, default=None):
+            for source in (stored_metadata, p_data, inferred_metadata):
+                value = source.get(field)
+                if value is not None and value != "":
+                    return value
+            return default
+
         chunk_items.append({
             "id": c.id,
             "chunk_index": c.chunk_index,
             "content": c.content,
             "qdrant_point_id": c.qdrant_point_id,
-            "chunk_id": p_data.get("chunk_id", f"chk_{doc.id[:8]}_{c.chunk_index:03d}"),
-            "breadcrumb": p_data.get("breadcrumb", f"[{doc.title}]"),
-            "section_title": p_data.get("section_title"),
-            "parent_section": p_data.get("parent_section"),
-            "heading_level": p_data.get("heading_level"),
-            "content_type": p_data.get("content_type", "policy_rule"),
-            "key_terms": p_data.get("key_terms", []),
-            "target_audience": p_data.get("target_audience"),
-            "total_chunks": p_data.get("total_chunks", len(chunks)),
-            "prev_chunk_id": p_data.get("prev_chunk_id"),
-            "next_chunk_id": p_data.get("next_chunk_id"),
+            "chunk_id": detail_value("chunk_id", f"chk_{doc.id[:8]}_{c.chunk_index:03d}"),
+            "breadcrumb": detail_value("breadcrumb", f"[{doc.title}]"),
+            "section_title": detail_value("section_title"),
+            "parent_section": detail_value("parent_section"),
+            "heading_level": detail_value("heading_level"),
+            "content_type": detail_value("content_type", "unknown"),
+            "key_terms": detail_value("key_terms", []),
+            "target_audience": detail_value("target_audience"),
+            "total_chunks": detail_value("total_chunks", len(chunks)),
+            "prev_chunk_id": detail_value("prev_chunk_id"),
+            "next_chunk_id": detail_value("next_chunk_id"),
+            "qdrant_status": "unavailable" if not qdrant_available else (
+                "present" if c.qdrant_point_id in payload_map else "missing"
+            ),
         })
 
     return {

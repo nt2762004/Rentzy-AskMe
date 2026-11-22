@@ -11,6 +11,7 @@ from app.core.config import settings
 from app.services.vector_cleanup import vector_cleanup_service
 from typing import List, Dict, Any, Optional
 from dataclasses import dataclass
+import json
 import uuid
 import logging
 import time
@@ -124,15 +125,14 @@ class IngestionService:
         db_chunks: List[DocumentChunk] = []
         qdrant_points: List[models.PointStruct] = []
         for chk, vector in zip(chunks, vectors):
-            db_chunks.append(
-                DocumentChunk(
-                    id=str(uuid.uuid4()),
-                    document_id=doc_id,
-                    chunk_index=chk["chunk_index"],
-                    content=chk["content"],
-                    qdrant_point_id=chk["point_id"],
-                )
+            db_chunk = DocumentChunk(
+                id=str(uuid.uuid4()),
+                document_id=doc_id,
+                chunk_index=chk["chunk_index"],
+                content=chk["content"],
+                qdrant_point_id=chk["point_id"],
             )
+            db_chunks.append(db_chunk)
             m = chk["metadata"]
             clean_content = chk.get("clean_content") or chk["content"]
             payload = {
@@ -163,6 +163,15 @@ class IngestionService:
                 "question": m.question,
                 "answer": m.answer,
             }
+            detail_fields = (
+                "chunk_id", "breadcrumb", "section_title", "parent_section",
+                "heading_level", "content_type", "key_terms", "target_audience",
+                "total_chunks", "prev_chunk_id", "next_chunk_id",
+            )
+            db_chunk.metadata_json = json.dumps(
+                {field: payload[field] for field in detail_fields},
+                ensure_ascii=False,
+            )
 
             qdrant_points.append(models.PointStruct(
                 id=chk["point_id"],

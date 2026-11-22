@@ -1,4 +1,5 @@
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker, Session
 from app.core.config import settings
 from app.models.document import Base
@@ -91,6 +92,30 @@ def init_postgres_db() -> None:
             raise
         logger.warning(f"Check schema warning: {e}")
     Base.metadata.create_all(bind=engine)
+    _ensure_chunk_metadata_column(engine)
+
+
+def _ensure_chunk_metadata_column(db_engine) -> None:
+    """Add the nullable chunk metadata column to databases created before it existed."""
+    inspector = inspect(db_engine)
+    if not inspector.has_table("document_chunks"):
+        return
+    columns = {column["name"] for column in inspector.get_columns("document_chunks")}
+    if "metadata_json" not in columns:
+        statement = (
+            "ALTER TABLE document_chunks ADD COLUMN IF NOT EXISTS metadata_json TEXT"
+            if db_engine.dialect.name == "postgresql"
+            else "ALTER TABLE document_chunks ADD COLUMN metadata_json TEXT"
+        )
+        try:
+            with db_engine.begin() as connection:
+                connection.execute(text(statement))
+        except OperationalError:
+            # Another startup process may have added the column after inspection.
+            if "metadata_json" not in {
+                column["name"] for column in inspect(db_engine).get_columns("document_chunks")
+            }:
+                raise
 
 # Auto-ensure tables exist on module load
 if not settings.is_production:

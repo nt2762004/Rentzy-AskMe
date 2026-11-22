@@ -9,11 +9,130 @@ const VISUAL_EVAL_API_BASE = "/api/v1/visual-evaluation";
 
 // State
 let allDocuments = [];
+let documentsCacheReady = false;
+let documentsLoadGeneration = 0;
 let selectedFiles = [];
 let selectedDocIds = new Set();
 let catalogSyncPollTimer = null;
 let catalogVisualSyncPollTimer = null;
 let visualBenchmarkPollTimer = null;
+let adminAuthenticated = false;
+let activeAdminView = "overview";
+
+const ADMIN_VIEWS = {
+  overview: ["TỔNG QUAN", "Tổng quan kho tri thức", "Theo dõi tài liệu và trạng thái dữ liệu AI.", "overview"],
+  documents: ["TÀI LIỆU & TRI THỨC", "Thư viện tài liệu", "Tra cứu, lọc và quản lý tài liệu trong kho tri thức.", "documents"],
+  upload: ["TÀI LIỆU & TRI THỨC", "Nạp tài liệu", "Thêm tài liệu Word vào kho tri thức.", "documents"],
+  rag: ["TÀI LIỆU & TRI THỨC", "Kiểm thử RAG", "Kiểm tra kết quả truy xuất cho câu hỏi của khách hàng.", "documents"],
+  "catalog-images": ["CATALOG", "Catalog hình ảnh", "Đồng bộ sản phẩm và fingerprint ảnh.", "catalog-images"],
+  "visual-retrieval": ["CATALOG", "Visual retrieval", "Đồng bộ embedding ảnh cho truy xuất sản phẩm.", "catalog-images"],
+  "visual-benchmark": ["CATALOG", "Visual benchmark", "Đo chất lượng truy xuất hình ảnh trên các case có nhãn.", "catalog-images"],
+  brands: ["CATALOG", "Đồng bộ thương hiệu", "Cập nhật danh mục thương hiệu từ Rentzy.", "catalog-images"],
+  integrations: ["TÍCH HỢP", "Google Drive xuất tư vấn", "Theo dõi kết nối và trạng thái xuất file tư vấn.", "integrations"]
+};
+
+function isAdminViewActive(view) {
+  return adminAuthenticated && activeAdminView === view;
+}
+
+function stopAdminPolling() {
+  stopBrandSyncPolling();
+  stopCatalogSyncPolling();
+  stopCatalogVisualSyncPolling();
+  stopVisualBenchmarkPolling();
+}
+
+function closeAdminSidebar({ restoreFocus = false } = {}) {
+  const sidebar = document.getElementById("adminSidebar");
+  const wasOpen = sidebar.classList.contains("is-open");
+  sidebar.classList.remove("is-open");
+  sidebar.inert = window.matchMedia("(max-width: 900px)").matches;
+  document.getElementById("sidebarBackdrop").hidden = true;
+  document.getElementById("sidebarToggle").setAttribute("aria-expanded", "false");
+  if (wasOpen && restoreFocus) document.getElementById("sidebarToggle").focus();
+}
+
+function loadActiveAdminView() {
+  if (!adminAuthenticated) return;
+  const loaders = {
+    overview: loadStats,
+    documents: loadDocuments,
+    "catalog-images": loadCatalogSyncStatus,
+    "visual-retrieval": loadCatalogVisualSyncStatus,
+    "visual-benchmark": loadVisualBenchmark,
+    brands: loadBrandSyncStatus,
+    integrations: loadDriveStatus
+  };
+  loaders[activeAdminView]?.();
+}
+
+function activateAdminView() {
+  const requested = window.location.hash.slice(1);
+  const nextView = Object.hasOwn(ADMIN_VIEWS, requested) ? requested : "overview";
+  if (nextView !== activeAdminView) stopAdminPolling();
+  activeAdminView = nextView;
+  document.querySelectorAll("[data-admin-screen]").forEach(screen => {
+    screen.hidden = screen.dataset.adminScreen !== nextView;
+  });
+  const [group, title, description, sidebarGroup] = ADMIN_VIEWS[nextView];
+  document.querySelectorAll("[data-admin-group]").forEach(link => {
+    if (link.dataset.adminGroup === sidebarGroup) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  });
+  document.querySelectorAll("[data-admin-subnav]").forEach(nav => {
+    nav.hidden = nav.dataset.adminSubnav !== sidebarGroup;
+  });
+  document.querySelectorAll("[data-admin-view]").forEach(link => {
+    if (link.dataset.adminView === nextView) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  });
+  document.getElementById("adminViewGroup").textContent = group;
+  document.getElementById("adminViewTitle").textContent = title;
+  document.getElementById("adminViewDescription").textContent = description;
+  document.getElementById("btnRefreshDocs").hidden = nextView !== "documents";
+  closeAdminSidebar();
+  loadActiveAdminView();
+}
+
+function initAdminNavigation() {
+  const sidebar = document.getElementById("adminSidebar");
+  const toggle = document.getElementById("sidebarToggle");
+  toggle.addEventListener("click", () => {
+    const open = !sidebar.classList.contains("is-open");
+    sidebar.classList.toggle("is-open", open);
+    sidebar.inert = !open;
+    document.getElementById("sidebarBackdrop").hidden = !open;
+    toggle.setAttribute("aria-expanded", String(open));
+    if (open) sidebar.querySelector('[aria-current="page"]')?.focus();
+  });
+  document.getElementById("sidebarClose").addEventListener("click", () => closeAdminSidebar({ restoreFocus: true }));
+  document.getElementById("sidebarBackdrop").addEventListener("click", () => closeAdminSidebar({ restoreFocus: true }));
+  sidebar.addEventListener("keydown", event => {
+    if (event.key === "Escape") closeAdminSidebar({ restoreFocus: true });
+    if (event.key === "Tab" && sidebar.classList.contains("is-open")) {
+      const items = Array.from(sidebar.querySelectorAll("button, a"));
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+    }
+  });
+  sidebar.querySelectorAll("[data-admin-group]").forEach(link => {
+    link.addEventListener("click", () => {
+      closeAdminSidebar();
+      if (window.location.hash === link.getAttribute("href")) {
+        activateAdminView();
+        document.getElementById("adminViewTitle").focus();
+      }
+    });
+  });
+  window.addEventListener("hashchange", () => {
+    activateAdminView();
+    document.getElementById("adminViewTitle").focus();
+  });
+  window.matchMedia("(max-width: 900px)").addEventListener("change", () => closeAdminSidebar());
+  activateAdminView();
+}
 
 /* ============================================================
    ADMIN AUTHENTICATION & SECURE ACCESS CONTROLLER
@@ -49,6 +168,15 @@ function removeAdminToken() {
 }
 
 function showAdminAuthOverlay() {
+  adminAuthenticated = false;
+  documentsCacheReady = false;
+  documentsLoadGeneration += 1;
+  allDocuments = [];
+  selectedDocIds.clear();
+  document.getElementById("documentsTableBody")?.replaceChildren();
+  stopAdminPolling();
+  closeAdminSidebar();
+  document.querySelector(".admin-shell").inert = true;
   const overlay = document.getElementById("adminAuthOverlay");
   const logoutBtn = document.getElementById("btnAdminLogout");
   const pwdInput = document.getElementById("adminPasswordInput");
@@ -64,6 +192,8 @@ function showAdminAuthOverlay() {
 }
 
 function hideAdminAuthOverlay() {
+  adminAuthenticated = true;
+  document.querySelector(".admin-shell").inert = false;
   const overlay = document.getElementById("adminAuthOverlay");
   const logoutBtn = document.getElementById("btnAdminLogout");
   if (overlay) overlay.classList.add("auth-hidden");
@@ -101,7 +231,6 @@ async function checkAdminAuth() {
     const data = await res.json();
     if (data.valid) {
       hideAdminAuthOverlay();
-      loadDriveStatus();
       return true;
     } else {
       removeAdminToken();
@@ -154,13 +283,7 @@ async function handleAdminLogin() {
     setAdminToken(data.token);
     if (pwdInput) pwdInput.value = "";
     hideAdminAuthOverlay();
-    loadDriveStatus();
-
-    // Tải dữ liệu ban đầu
-    loadStats();
-    loadDocuments();
-    loadBrandSyncStatus();
-    loadCatalogSyncStatus();
+    loadActiveAdminView();
   } catch (err) {
     showError("Không thể kết nối đến máy chủ xác thực. Vui lòng thử lại!");
   } finally {
@@ -176,9 +299,6 @@ async function handleAdminLogout() {
     await authFetch("/api/v1/auth/admin-logout", { method: "POST" });
   } catch (_) {}
   removeAdminToken();
-  stopCatalogSyncPolling();
-  stopCatalogVisualSyncPolling();
-  stopVisualBenchmarkPolling();
   showAdminAuthOverlay();
 }
 
@@ -269,7 +389,7 @@ function initDriveAdmin() {
   const result = new URLSearchParams(window.location.search).get("drive");
   if (result === "connected" || result === "error") {
     driveRedirectOutcome = result;
-    window.history.replaceState({}, "", "/admin");
+    window.history.replaceState({}, "", "/admin#integrations");
   }
 }
 
@@ -302,6 +422,9 @@ function renderBrandSyncStatus(status) {
   syncBtn.title = running
     ? `${phaseLabel}: ${processed.toLocaleString("vi-VN")}/${total.toLocaleString("vi-VN")} thương hiệu`
     : `${phaseLabel}. Registry hiện có ${Number(status.registry_brands_total || 0).toLocaleString("vi-VN")} thương hiệu.`;
+  document.getElementById("brandSyncSummary").textContent = running
+    ? `${phaseLabel}: ${processed.toLocaleString("vi-VN")}/${total.toLocaleString("vi-VN")} thương hiệu (${percent}%).`
+    : `${phaseLabel}. Registry hiện có ${Number(status.registry_brands_total || 0).toLocaleString("vi-VN")} thương hiệu.`;
 
   if (brandSyncWasRunning && !running) {
     if (status.status === "complete") {
@@ -320,20 +443,26 @@ function renderBrandSyncStatus(status) {
 }
 
 async function loadBrandSyncStatus({ silent = false } = {}) {
+  if (!isAdminViewActive("brands")) return null;
   try {
     const res = await authFetch("/api/v1/knowledge/sync-brands/status");
     if (!res.ok) throw new Error("Không thể tải trạng thái đồng bộ thương hiệu");
     const status = renderBrandSyncStatus(await res.json());
-    if (brandSyncPollTimer) window.clearTimeout(brandSyncPollTimer);
-    brandSyncPollTimer = window.setTimeout(
-      () => loadBrandSyncStatus({ silent: true }),
-      status.running ? 2000 : 15000
-    );
+    stopBrandSyncPolling();
+    if (isAdminViewActive("brands") && status.running) {
+      brandSyncPollTimer = window.setTimeout(() => loadBrandSyncStatus({ silent: true }), 2000);
+    }
     return status;
   } catch (err) {
     if (!silent) showToast(err.message || String(err), "error");
     return null;
   }
+}
+
+function stopBrandSyncPolling() {
+  if (!brandSyncPollTimer) return;
+  window.clearTimeout(brandSyncPollTimer);
+  brandSyncPollTimer = null;
 }
 
 function initBrandSyncListener() {
@@ -503,6 +632,7 @@ function renderCatalogSyncStatus(status) {
 }
 
 async function loadCatalogSyncStatus({ silent = false } = {}) {
+  if (!isAdminViewActive("catalog-images")) return null;
   try {
     const res = await authFetch(`${PRODUCT_API_BASE}/catalog-sync-status`);
     const data = await res.json();
@@ -517,6 +647,7 @@ async function loadCatalogSyncStatus({ silent = false } = {}) {
 }
 
 function startCatalogSyncPolling() {
+  if (!isAdminViewActive("catalog-images")) return;
   if (catalogSyncPollTimer) return;
   catalogSyncPollTimer = window.setInterval(() => {
     loadCatalogSyncStatus({ silent: true });
@@ -674,6 +805,7 @@ function renderCatalogVisualSyncStatus(status) {
 }
 
 async function loadCatalogVisualSyncStatus({ silent = false } = {}) {
+  if (!isAdminViewActive("visual-retrieval")) return null;
   try {
     const res = await authFetch(`${PRODUCT_API_BASE}/catalog-visual-sync-status`);
     const data = await res.json();
@@ -688,6 +820,7 @@ async function loadCatalogVisualSyncStatus({ silent = false } = {}) {
 }
 
 function startCatalogVisualSyncPolling() {
+  if (!isAdminViewActive("visual-retrieval")) return;
   if (catalogVisualSyncPollTimer) return;
   catalogVisualSyncPollTimer = window.setInterval(() => loadCatalogVisualSyncStatus({ silent: true }), 5000);
 }
@@ -816,6 +949,7 @@ function renderVisualBenchmarkCases(cases) {
 }
 
 async function loadVisualBenchmark({ silent = false } = {}) {
+  if (!isAdminViewActive("visual-benchmark")) return null;
   try {
     const [summaryRes, statusRes, casesRes] = await Promise.all([
       authFetch(`${VISUAL_EVAL_API_BASE}/summary`),
@@ -838,6 +972,7 @@ async function loadVisualBenchmark({ silent = false } = {}) {
 }
 
 function startVisualBenchmarkPolling() {
+  if (!isAdminViewActive("visual-benchmark")) return;
   if (visualBenchmarkPollTimer) return;
   visualBenchmarkPollTimer = window.setInterval(() => loadVisualBenchmark({ silent: true }), 2500);
 }
@@ -946,8 +1081,9 @@ function initVisualBenchmarkListeners() {
 
 // Initialize on DOM load
 document.addEventListener("DOMContentLoaded", async () => {
-  initAdminAuthListeners();
   initDriveAdmin();
+  initAdminNavigation();
+  initAdminAuthListeners();
   initBrandSyncListener();
   initCatalogSyncListeners();
   initCatalogVisualSyncListeners();
@@ -962,14 +1098,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   // Kiểm tra xác thực trước khi tải dữ liệu
   const isAuthed = await checkAdminAuth();
-  if (isAuthed) {
-    loadStats();
-    loadDocuments();
-    loadBrandSyncStatus();
-    loadCatalogSyncStatus();
-    loadCatalogVisualSyncStatus();
-    loadVisualBenchmark();
-  }
+  if (isAuthed) loadActiveAdminView();
 });
 
 /* ============================================================
@@ -977,6 +1106,7 @@ document.addEventListener("DOMContentLoaded", async () => {
    ============================================================ */
 
 async function loadStats() {
+  if (!isAdminViewActive("overview")) return;
   try {
     const res = await authFetch(`${API_BASE}/stats`);
     if (!res.ok) throw new Error("Không thể tải thống kê");
@@ -999,31 +1129,36 @@ async function loadStats() {
    DOCUMENTS TABLE
    ============================================================ */
 
-async function loadDocuments(silent = false) {
+async function loadDocuments({ silent = false, force = false } = {}) {
+  if (force) {
+    documentsCacheReady = false;
+    documentsLoadGeneration += 1;
+  }
+  if (!isAdminViewActive("documents")) return;
+  if (documentsCacheReady) {
+    renderDocumentsTable(allDocuments);
+    return;
+  }
+  const generation = ++documentsLoadGeneration;
   const tbody = document.getElementById("documentsTableBody");
   if (!silent) {
     tbody.innerHTML = `
       <tr>
         <td colspan="8" style="text-align: center; padding: 40px; color: var(--text-muted);">
           <div class="spinner" style="border-top-color: var(--primary); margin-bottom: 8px;"></div>
-          <div>Đang đồng bộ dữ liệu với máy chủ...</div>
+          <div>Đang tải danh sách tài liệu...</div>
         </td>
       </tr>
     `;
   }
 
   try {
-    const topic = document.getElementById("topicFilter").value;
-    const status = document.getElementById("statusFilter").value;
-
-    const params = new URLSearchParams();
-    if (topic) params.append("topic", topic);
-    if (status) params.append("status", status);
-
-    const res = await authFetch(`${API_BASE}/documents?${params.toString()}`);
+    const res = await authFetch(`${API_BASE}/documents`);
     if (!res.ok) throw new Error("Lỗi khi tải danh sách tài liệu");
-
-    allDocuments = await res.json();
+    const documents = await res.json();
+    if (generation !== documentsLoadGeneration || !adminAuthenticated) return;
+    allDocuments = documents;
+    documentsCacheReady = true;
     
     // Đồng bộ lại danh sách ID đang chọn, bỏ qua ID không còn tồn tại
     const currentIds = new Set(allDocuments.map(d => d.id));
@@ -1035,6 +1170,7 @@ async function loadDocuments(silent = false) {
     populateTopicFilterOptions(allDocuments);
     renderDocumentsTable(allDocuments);
   } catch (err) {
+    if (generation !== documentsLoadGeneration || !adminAuthenticated) return;
     if (!silent) {
       tbody.innerHTML = `
         <tr>
@@ -1077,8 +1213,12 @@ function populateTopicFilterOptions(docs) {
 function renderDocumentsTable(docs) {
   const tbody = document.getElementById("documentsTableBody");
   const query = (document.getElementById("tableSearchInput").value || "").trim().toLowerCase();
+  const topic = document.getElementById("topicFilter").value;
+  const status = document.getElementById("statusFilter").value;
 
   const filtered = docs.filter(d => {
+    if (topic && d.topic !== topic) return false;
+    if (status && d.status !== status) return false;
     if (!query) return true;
     return (
       (d.title && d.title.toLowerCase().includes(query)) ||
@@ -1195,7 +1335,7 @@ async function toggleDocumentStatus(docId, newStatus, btnEl) {
 
     showToast(`Đã chuyển trạng thái sang "${newStatus}"`, "success");
     loadStats();
-    await loadDocuments(true);
+    await loadDocuments({ silent: true, force: true });
   } catch (err) {
     showToast(`Lỗi: ${err.message}`, "error");
     if (btnEl) {
@@ -1241,13 +1381,12 @@ async function deleteDocument(docId, docTitle, btnEl) {
         selectedDocIds.delete(docId);
         syncSelectAllState();
         updateBulkActionBar();
-        const countLabel = document.getElementById("documentCountLabel");
-        if (countLabel) countLabel.textContent = `${allDocuments.length} tài liệu`;
+        renderDocumentsTable(allDocuments);
       }, 250);
     }
 
     loadStats();
-    loadDocuments(true);
+    loadDocuments({ silent: true, force: true });
   } catch (err) {
     showToast(`Lỗi: ${err.message}`, "error");
     if (row) {
@@ -1407,7 +1546,7 @@ async function deleteSelectedDocuments() {
 
     // Cập nhật thống kê và load ngầm bảng
     loadStats();
-    await loadDocuments(true);
+    await loadDocuments({ silent: true, force: true });
   } catch (err) {
     showToast(`Lỗi: ${err.message}`, "error");
     checkedBoxes.forEach(cb => {
@@ -1462,7 +1601,15 @@ async function inspectDocument(docId) {
     modalBody.innerHTML = `
       <div class="chunks-list-container">
         ${doc.chunks.map(chk => {
-          const cType = chk.content_type || "policy_rule";
+          const cType = chk.content_type || "unknown";
+          const typeClass = ["summary", "policy_rule", "faq", "table", "contact", "unknown"].includes(cType)
+            ? cType : "unknown";
+          const typeLabel = cType === "unknown" ? "Chưa xác định" : cType;
+          const qdrantNote = chk.qdrant_status === "missing"
+            ? "Point không có trong Qdrant; cần đồng bộ lại vector."
+            : chk.qdrant_status === "unavailable"
+              ? "Không đọc được Qdrant; metadata đang lấy từ dữ liệu đã lưu."
+              : "";
           const keyTerms = chk.key_terms || [];
 
           return `
@@ -1470,7 +1617,7 @@ async function inspectDocument(docId) {
               <div class="chunk-top-meta">
                 <div style="display: flex; align-items: center; gap: 8px;">
                   <span class="chunk-index-badge">Chunk #${chk.chunk_index + 1} / ${chk.total_chunks || doc.total_chunks}</span>
-                  <span class="chunk-type-badge ${cType}">${cType}</span>
+                  <span class="chunk-type-badge ${typeClass}">${escapeHtml(typeLabel)}</span>
                 </div>
                 <span style="font-size: 11px; color: var(--text-muted); font-family: monospace;">${escapeHtml(chk.chunk_id || "")}</span>
               </div>
@@ -1486,6 +1633,7 @@ async function inspectDocument(docId) {
               ` : ""}
 
               <div class="chunk-point-id">Point ID: ${escapeHtml(chk.qdrant_point_id || "")}</div>
+              ${qdrantNote ? `<div class="chunk-qdrant-note" role="status">${qdrantNote}</div>` : ""}
             </div>
           `;
         }).join("")}
@@ -1570,7 +1718,7 @@ async function saveEditDoc() {
     closeModal("editModal");
 
     loadStats();
-    loadDocuments(true);
+    loadDocuments({ silent: true, force: true });
   } catch (err) {
     showToast(`Lỗi cập nhật: ${err.message}`, "error");
   } finally {
@@ -1891,7 +2039,7 @@ function initUploadForm() {
 
     // Cập nhật bảng và thống kê trong nền
     loadStats();
-    loadDocuments(true);
+    loadDocuments({ silent: true, force: true });
 
     // Nếu toàn bộ thành công, tự động dọn form sau 3 giây
     if (!quotaPause && failCount === 0) {
@@ -2022,9 +2170,7 @@ function initFilters() {
   const refreshBtn = document.getElementById("btnRefreshDocs");
   if (refreshBtn) {
     refreshBtn.addEventListener("click", () => {
-      loadStats();
-      loadDocuments();
-      showToast("Đã làm mới dữ liệu!", "info");
+      loadDocuments({ force: true });
     });
   }
 
@@ -2042,24 +2188,30 @@ function initFilters() {
     }
   }
 
+  function applyDocumentFilters() {
+    selectedDocIds.clear();
+    updateBulkActionBar();
+    if (documentsCacheReady) renderDocumentsTable(allDocuments);
+  }
+
   if (topicFilter) {
     topicFilter.addEventListener("change", () => {
       updateFilterBadge(topicFilter);
-      loadDocuments();
+      applyDocumentFilters();
     });
   }
 
   if (statusFilter) {
     statusFilter.addEventListener("change", () => {
       updateFilterBadge(statusFilter);
-      loadDocuments();
+      applyDocumentFilters();
     });
   }
 
   const searchInput = document.getElementById("tableSearchInput");
   if (searchInput) {
     searchInput.addEventListener("input", () => {
-      renderDocumentsTable(allDocuments);
+      applyDocumentFilters();
     });
   }
 }

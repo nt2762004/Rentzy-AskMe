@@ -38,6 +38,7 @@ class DocumentChunk(Base):
     chunk_index = Column(Integer, nullable=False)
     content = Column(Text, nullable=False)
     qdrant_point_id = Column(String(100), nullable=False, unique=True, index=True)
+    metadata_json = Column(Text, nullable=True)
 
     document = relationship("Document", back_populates="chunks")
 
