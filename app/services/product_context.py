@@ -14,6 +14,7 @@ GENERIC_PRODUCT_WORDS = {
 }
 
 ORDINAL_WORDS = {
+    "dau": 1,
     "dau tien": 1,
     "thu nhat": 1,
     "thu hai": 2,
@@ -41,7 +42,7 @@ PREVIOUS_GROUP_MARKERS = (
 
 
 def normalize_text(value: Any) -> str:
-    raw = unicodedata.normalize("NFD", str(value or "").lower())
+    raw = unicodedata.normalize("NFD", str(value or "").lower().replace("đ", "d"))
     without_marks = "".join(char for char in raw if unicodedata.category(char) != "Mn")
     return " ".join(re.sub(r"[^a-z0-9]+", " ", without_marks).split())
 
@@ -65,6 +66,20 @@ def catalog_size_sub_intent(message: str) -> Optional[str]:
         return None
     wants_price = bool(re.search(r"\b(?:gia|tien|chi phi)\b", text))
     return "product_price_size" if wants_price else "product_size"
+
+
+def catalog_price_sub_intent(message: str) -> Optional[str]:
+    """Recognize a direct rental-price fact question, excluding price filters."""
+    text = normalize_text(message)
+    if not re.search(r"\b(?:gia|tien|chi phi)\b", text):
+        return None
+    if re.search(r"\b(?:tim|kiem|goi y|loc|duoi|tren|khoang|ngan sach|toi da)\b", text):
+        return None
+    if re.search(r"\b(?:bao nhieu|nhieu|nao|gi|may|vua)\b", text) or re.search(
+        r"\b(?:gia|tien|chi phi)\s+(?:thue\s+)?\d+\s+(?:mau|san pham|vay|dam)\b", text
+    ):
+        return "product_price"
+    return None
 
 
 def normalize_product(product: Dict[str, Any], *, position: int) -> Dict[str, Any]:
@@ -107,6 +122,7 @@ def _all_products(contexts: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
         for position, product in enumerate(context.get("products") or [], start=1):
             item = normalize_product(product, position=int(product.get("result_position") or position))
             item["context_index"] = group_index
+            item["displayed_at"] = context.get("created_at")
             flattened.append(item)
     return flattened
 
@@ -118,6 +134,7 @@ def _latest_products(contexts: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]
     result = [normalize_product(product, position=index) for index, product in enumerate(products, start=1)]
     for item in result:
         item["context_index"] = len(contexts) - 1
+        item["displayed_at"] = contexts[-1].get("created_at")
     return result
 
 
@@ -125,7 +142,7 @@ def _unique_products(products: Iterable[Dict[str, Any]]) -> Tuple[Dict[str, Any]
     result: List[Dict[str, Any]] = []
     seen = set()
     for product in products:
-        identity = str(product.get("product_id") or product.get("name") or id(product))
+        identity = (product.get("context_index"), product.get("result_position"))
         if identity in seen:
             continue
         seen.add(identity)
@@ -135,7 +152,7 @@ def _unique_products(products: Iterable[Dict[str, Any]]) -> Tuple[Dict[str, Any]
 
 def _ordinal_positions(message: str) -> List[int]:
     positions: List[int] = []
-    for match in re.finditer(r"(?:mau|san pham|cai|chiec|vay|dam|anh|hinh|lan gui anh|lan tra anh)\s*(?:so|thu)?\s*(\d+)", message):
+    for match in re.finditer(r"(?:mau|san pham|cai|chiec|vay|dam)\s*(?:so|thu)?\s*(\d+)", message):
         positions.append(int(match.group(1)))
     for phrase, position in ORDINAL_WORDS.items():
         if re.search(rf"\b{re.escape(phrase)}\b", message):
@@ -143,72 +160,65 @@ def _ordinal_positions(message: str) -> List[int]:
     return list(dict.fromkeys(positions))
 
 
+def requested_product_count(message: str) -> Optional[int]:
+    """A count such as 'giá 2 mẫu' is distinct from 'mẫu thứ 2'."""
+    match = re.search(r"\b(\d+)\s+(?:mau|san pham|vay|dam)\b", normalize_text(message))
+    return int(match.group(1)) if match else None
+
+
+def is_product_history_request(message: str) -> bool:
+    text = normalize_text(message)
+    return bool(
+        re.search(r"\b(?:cac|nhung)\s+(?:mau|san pham|vay|dam)\b", text)
+        and re.search(r"\b(?:vua|da)\s+(?:tra|tim|xem|gui)\b", text)
+    )
+
+
 def _same_display(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
-    if a.get("product_id") and a.get("product_id") == b.get("product_id"):
-        return True
     return (a.get("context_index"), a.get("result_position")) == (
         b.get("context_index"), b.get("result_position"))
+
+
+def _visual_turn_number(message: str) -> Optional[int]:
+    match = re.search(r"\b(?:anh|hinh|lan gui anh|lan tra anh)\s*(?:so|thu)?\s*(\d+)\b", message)
+    if match:
+        return int(match.group(1))
+    for phrase, position in ORDINAL_WORDS.items():
+        if re.search(rf"\b(?:anh|hinh|lan gui anh|lan tra anh)\s+{re.escape(phrase)}\b", message):
+            return position
+    return None
 
 
 def _ordinal_resolution(
     message: str, contexts: Sequence[Dict[str, Any]], positions: List[int],
 ) -> ProductReferenceResolution:
-    latest = _latest_products(contexts)
     all_products = _all_products(contexts)
     visual_groups = [
         (index, context) for index, context in enumerate(contexts)
         if str(context.get("source") or "").startswith("visual_") and context.get("products")
     ]
     selected: List[Dict[str, Any]] = []
-    ambiguous: List[Dict[str, Any]] = []
     explicit_latest = any(marker in message for marker in LATEST_GROUP_MARKERS)
-    explicit_visual_turn = any(marker in message for marker in VISUAL_TURN_MARKERS)
+    visual_turn = _visual_turn_number(message)
+    if visual_turn is not None:
+        turn_index = len(visual_groups) - 1 if visual_turn == -1 else visual_turn - 1
+        if not 0 <= turn_index < len(visual_groups):
+            return ProductReferenceResolution(reason="unresolved_ordinal")
+        group_index, context = visual_groups[turn_index]
+        scope = [
+            {**normalize_product(item, position=offset), "context_index": group_index}
+            for offset, item in enumerate(context["products"], 1)
+        ]
+    elif explicit_latest:
+        scope = _latest_products(contexts)
+    else:
+        scope = all_products
 
     for position in positions:
-        index = len(latest) - 1 if position == -1 else position - 1
-        candidates: List[Dict[str, Any]] = []
-        if explicit_visual_turn:
-            turn_index = len(visual_groups) - 1 if position == -1 else position - 1
-            if 0 <= turn_index < len(visual_groups):
-                group_index, context = visual_groups[turn_index]
-                candidates = [
-                    {**normalize_product(item, position=offset), "context_index": group_index}
-                    for offset, item in enumerate(context["products"], 1)
-                ]
-        elif explicit_latest:
-            if 0 <= index < len(latest):
-                candidates = [latest[index]]
-        else:
-            if 0 <= index < len(latest):
-                candidates.append(latest[index])
-            # A plain "second model" can also mean the second displayed model
-            # across several search turns, or the second image search itself.
-            all_index = len(all_products) - 1 if position == -1 else position - 1
-            if 0 <= all_index < len(all_products):
-                candidates.append(all_products[all_index])
-            visual_index = len(visual_groups) - 1 if position == -1 else position - 1
-            if 0 <= visual_index < len(visual_groups):
-                group_index, context = visual_groups[visual_index]
-                if len(context["products"]) == 1:
-                    candidates.append({
-                        **normalize_product(context["products"][0], position=1),
-                        "context_index": group_index,
-                    })
-        distinct = []
-        for candidate in candidates:
-            if not any(_same_display(candidate, prior) for prior in distinct):
-                distinct.append(candidate)
-        if len(distinct) == 1:
-            selected.extend(distinct)
-        elif distinct:
-            ambiguous.extend(distinct)
-        else:
-            ambiguous.extend(latest or all_products[-3:])
-
-    if ambiguous:
-        return ProductReferenceResolution(
-            ambiguous_products=tuple(ambiguous), reason="ambiguous_ordinal"
-        )
+        index = len(scope) - 1 if position == -1 else position - 1
+        if not 0 <= index < len(scope):
+            return ProductReferenceResolution(reason="unresolved_ordinal")
+        selected.append(scope[index])
     if selected:
         return ProductReferenceResolution(_unique_products(selected), reason="ordinal")
     return ProductReferenceResolution(reason="unresolved_ordinal")
@@ -262,9 +272,44 @@ def resolve_product_references(
             return ProductReferenceResolution(best, reason="catalog_identity")
         return ProductReferenceResolution(ambiguous_products=best, reason="ambiguous_catalog_identity")
 
+    # A customer can correct a model code by typing only its prefix. Restrict
+    # the lookup to codes of products already displayed in this session.
+    code_hint = re.search(r"\b(?:ma|code|id)\s+(?:la\s+)?([a-z0-9]{3,})\b", normalized_message)
+    if code_hint:
+        prefix = code_hint.group(1)
+        matches = []
+        for product in all_products:
+            codes = [token for token in normalize_text(product.get("name")).split()
+                     if any(char.isdigit() for char in token)]
+            if any(code.startswith(prefix) for code in codes):
+                matches.append(product)
+        if len(matches) == 1:
+            return ProductReferenceResolution((matches[0],), reason="catalog_code_prefix")
+        if matches:
+            return ProductReferenceResolution(ambiguous_products=tuple(matches), reason="ambiguous_code_prefix")
+        return ProductReferenceResolution(reason="unresolved_code_prefix")
+
     positions = _ordinal_positions(normalized_message)
     if positions and contexts:
         return _ordinal_resolution(normalized_message, contexts, positions)
+
+    visual_turn = _visual_turn_number(normalized_message)
+    if visual_turn is not None:
+        visual_groups = [
+            (index, context) for index, context in enumerate(contexts)
+            if str(context.get("source") or "").startswith("visual_") and context.get("products")
+        ]
+        index = len(visual_groups) - 1 if visual_turn == -1 else visual_turn - 1
+        if not 0 <= index < len(visual_groups):
+            return ProductReferenceResolution(reason="unresolved_visual_turn")
+        group_index, context = visual_groups[index]
+        candidates = tuple(
+            {**normalize_product(item, position=position), "context_index": group_index}
+            for position, item in enumerate(context["products"], 1)
+        )
+        if len(candidates) == 1:
+            return ProductReferenceResolution(candidates, reason="visual_turn")
+        return ProductReferenceResolution(ambiguous_products=candidates, reason="ambiguous_visual_turn")
 
     if any(marker in normalized_message for marker in PREVIOUS_GROUP_MARKERS):
         visual_only = "anh truoc" in normalized_message or "hinh truoc" in normalized_message

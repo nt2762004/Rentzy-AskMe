@@ -68,6 +68,8 @@ def run(state: Dict[str, Any]) -> Dict[str, Any]:
         "actions": [],
         "visual_result_type": state.get("visual_result_type"),
         "recommendation_products": state.get("recommendation_products") or [],
+        "product_contexts": state.get("product_contexts") or [],
+        "reference_reason": state.get("reference_reason"),
     }
 
     result = product_graph.invoke(sub_state)

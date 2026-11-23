@@ -63,6 +63,7 @@ class SessionService:
                     asked_products = json.loads(asked_raw) if asked_raw else []
                     request_events_raw = hash_data.get("product_request_events")
                     product_request_events = json.loads(request_events_raw) if request_events_raw else []
+                    last_fact_raw = hash_data.get("last_product_fact_request")
                     profile_raw = hash_data.get("user_profile")
                     user_profile = json.loads(profile_raw) if profile_raw else None
                     capture_raw = hash_data.get("contact_capture")
@@ -84,6 +85,7 @@ class SessionService:
                         pending_visual_selection=json.loads(pending_visual_raw) if pending_visual_raw else [],
                         asked_products=asked_products,
                         product_request_events=product_request_events,
+                        last_product_fact_request=json.loads(last_fact_raw) if last_fact_raw else None,
                         user_profile=user_profile,
                         contact_capture=contact_capture,
                         is_guest=is_guest,
@@ -154,6 +156,7 @@ class SessionService:
             "pending_visual_selection": json.dumps(session.pending_visual_selection),
             "asked_products": json.dumps(session.asked_products, ensure_ascii=False),
             "product_request_events": json.dumps(session.product_request_events, ensure_ascii=False),
+            "last_product_fact_request": json.dumps(session.last_product_fact_request, ensure_ascii=False) if session.last_product_fact_request else "",
             "user_profile": json.dumps(session.user_profile, ensure_ascii=False) if session.user_profile else "",
             "contact_capture": json.dumps(session.contact_capture, ensure_ascii=False),
             "profile_update": json.dumps(session.profile_update, ensure_ascii=False),
@@ -211,16 +214,12 @@ class SessionService:
     ) -> SessionState:
         session = self.get_session(session_id)
         session.pending_visual_selection = []
+        session.last_product_fact_request = None
         session.visual_searches.append({
             "result_type": result_type,
-            "products": [
-                {key: item.get(key) for key in ("product_id", "name", "rental_price", "available_sizes")}
-                for item in products
-            ],
-            "recommendations": [
-                {key: item.get(key) for key in ("product_id", "name", "rental_price", "available_sizes")}
-                for item in recommendations
-            ],
+            "created_at": datetime.now().isoformat(),
+            "products": [dict(item) for item in products],
+            "recommendations": [dict(item) for item in recommendations],
         })
         self.save_session(session)
         return session
@@ -289,6 +288,11 @@ class SessionService:
         session = self.get_session(session_id)
         return session.focused_product
 
+    def set_last_product_fact_request(self, session_id: str, sub_intent: str) -> None:
+        session = self.get_session(session_id)
+        session.last_product_fact_request = {"sub_intent": sub_intent}
+        self.save_session(session)
+
     def add_product_context(
         self,
         session_id: str,
@@ -312,6 +316,7 @@ class SessionService:
             # A new result group is visible, but the customer has not selected
             # a product from it yet. Old focus must not leak into its follow-ups.
             session.focused_product = None
+            session.last_product_fact_request = None
             self.save_session(session)
         return session
 

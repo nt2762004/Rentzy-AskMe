@@ -3,11 +3,11 @@ Rentzy Multi-Agent System Package (4-Core Architecture)
 =======================================================
 Hệ thống Multi-Agent của Rentzy được tổ chức thành 4 Core Sub-Agents chuyên trách:
 
-1. `overview`: Đại sứ Tri thức toàn diện (Universal Knowledge Agent)
-   - Truy xuất toàn bộ tri thức của Rentzy trên Qdrant & DB (Giới thiệu, Showroom, Chính sách cọc, Hoàn cọc, Giá thuê, Giao nhận, Hàng nhập mới từ hãng, Gói Membership).
+1. `overview`: Thông tin Rentzy và chính sách dịch vụ
+   - Chỉ tra cứu Qdrant cho câu hỏi chính sách; thông tin liên hệ và giới thiệu đi theo dữ liệu backend.
 
 2. `product`: Chuyên gia Sản phẩm & Stylist (Product & Stylist Agent)
-   - Tìm kiếm trang phục theo màu sắc, kích cỡ, dịp tiệc, ngân sách và tư vấn qua hình ảnh (Gemini Multimodal Vision).
+   - Tìm kiếm sản phẩm trong catalog Rentzy và session, không tra cứu Qdrant.
 
 3. `booking`: Đặt lịch & Đăng ký gói (Booking & Membership Agent - Upcoming)
    - Tiếp nhận các yêu cầu giữ đồ, đặt thuê theo ngày hoặc kích hoạt gói Membership.

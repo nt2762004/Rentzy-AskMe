@@ -93,6 +93,7 @@ class SessionState(BaseModel):
         default_factory=list,
         description="Liên kết lượt hỏi của khách với các sản phẩm đã được backend xác định",
     )
+    last_product_fact_request: Optional[Dict[str, Any]] = None
     contact_invited: bool = False
     user_profile: Optional[Dict[str, Any]] = None
     contact_capture: Dict[str, Any] = Field(

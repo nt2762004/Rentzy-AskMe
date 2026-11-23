@@ -1,6 +1,6 @@
 """
-Execution nodes for Overview Agent (Universal Knowledge Agent).
-Phụ trách giải đáp toàn bộ thông tin/chính sách/quy chế/membership của Rentzy qua Qdrant Vector Store.
+Execution nodes for Overview Agent.
+Qdrant supplies policy context only; other overview answers use backend context.
 """
 
 import logging
@@ -12,6 +12,7 @@ from typing import Any, Dict, List
 from google import genai
 
 from app.core.config import settings
+from app.core.intents import is_policy_question
 from app.core.greetings import strip_opening_greeting
 from app.schemas.knowledge import SearchRequest, SearchFilter
 from app.services.search import search_service
@@ -85,17 +86,20 @@ def analyze_overview_query_node(state: OverviewAgentState) -> Dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# Node 2: Retrieve Knowledge — Qdrant Universal Search (Không giới hạn Topic)
+# Node 2: Retrieve policy knowledge from Qdrant
 # ---------------------------------------------------------------------------
 def retrieve_overview_knowledge_node(state: OverviewAgentState) -> Dict[str, Any]:
     """
-    Truy xuất toàn bộ tri thức của Rentzy từ Qdrant (Universal Search: topic=None, status=active).
+    Truy xuất tri thức chính sách từ Qdrant (topic=None, status=active).
     Nâng top_k linh hoạt:
     - Đối với câu hỏi về Membership hoặc câu hỏi diện rộng (toàn bộ, tất cả, bao nhiêu, dưới/trên X triệu): top_k = 12.
     - Mặc định các câu hỏi chính sách/thương hiệu khác: top_k = 8.
     """
     sub_intent = state.get("sub_intent", "general")
     msg = state["message"].lower()
+    if not is_policy_question(state["message"], sub_intent):
+        logger.info("  └── [OverviewAgent:Knowledge] Non-policy question -> skip Qdrant")
+        return {"retrieved_chunks": [], "sources": []}
 
     # Nâng top_k cho câu hỏi membership hoặc câu hỏi diện rộng để bao quát toàn bộ tài liệu các gói
     is_broad_query = any(kw in msg for kw in ["toàn bộ", "tất cả", "bao nhiêu", "danh sách", "liệt kê", "dưới", "trên", "từ"])

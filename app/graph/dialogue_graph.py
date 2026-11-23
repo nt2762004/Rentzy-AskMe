@@ -8,7 +8,7 @@ from google import genai
 from google.genai import types
 
 from app.core.config import settings
-from app.core.intents import INTENT_CATALOG, IntentEnum, INTENT_TO_TOPIC_MAP
+from app.core.intents import INTENT_CATALOG, IntentEnum, INTENT_TO_TOPIC_MAP, is_policy_question
 from app.core.contact_policy import is_direct_support_request
 from app.core.greetings import (
     is_simple_greeting,
@@ -28,7 +28,7 @@ from app.schemas.knowledge import SearchRequest, SearchFilter
 
 # Sub-agents (4-Core Architecture)
 from app.agents import overview, product, booking, support
-from app.services.product_context import catalog_size_sub_intent, resolve_product_references
+from app.services.product_context import catalog_size_sub_intent, catalog_price_sub_intent, resolve_product_references, requested_product_count, is_product_history_request, normalize_text, _all_products
 
 logger = logging.getLogger(__name__)
 
@@ -70,6 +70,9 @@ class AgentState(TypedDict):
     clarification_prompt: Optional[str]
     visual_result_type: Optional[str]
     recommendation_products: Optional[List[Dict[str, Any]]]
+    reference_reason: Optional[str]
+    fact_followup_sub_intent: Optional[str]
+    product_history_request: Optional[bool]
 
 
 # ---------------------------------------------------------------------------
@@ -100,12 +103,45 @@ def preprocess_input_node(state: AgentState) -> Dict[str, Any]:
     )
     referenced_products = list(resolution.referenced_products)
     ambiguous_products = list(resolution.ambiguous_products)
+    count = requested_product_count(state["message"])
+    history_request = is_product_history_request(state["message"])
+    if history_request:
+        referenced_products = _all_products(session.product_contexts)
+        ambiguous_products = []
+        resolution_reason = "displayed_history"
+    elif count is not None and not referenced_products and not ambiguous_products:
+        displayed = _all_products(session.product_contexts)
+        if count == len(displayed):
+            referenced_products = displayed
+            resolution_reason = "displayed_count"
+        else:
+            resolution_reason = "unresolved_count"
+    else:
+        resolution_reason = resolution.reason
+    if resolution_reason.startswith("unresolved_"):
+        focused_product = None
+    normalized_message = normalize_text(state["message"])
+    last_fact = session.last_product_fact_request or {}
+    correction = (
+        bool(referenced_products or ambiguous_products)
+        and bool(last_fact.get("sub_intent"))
+        and not catalog_size_sub_intent(state["message"])
+        and not is_policy_question(state["message"])
+        and not any(token in normalized_message.split() for token in ("gia", "tien", "thue", "dat", "muon", "tu", "van"))
+        and (
+            normalized_message.endswith(" co")
+            or "khong phai" in normalized_message
+            or "y toi" in normalized_message
+            or "nham" in normalized_message
+            or bool(re.match(r"^(?:mau|vay|dam|san pham)\s+(?:dau|thu|so|co ma|ma)\b", normalized_message))
+        )
+    )
     if referenced_products:
         focused_product = referenced_products[0]
         logger.info(
             "[ProductContext:Resolved] Products=%s Reason=%s",
             [item.get("product_id") or item.get("name") for item in referenced_products],
-            resolution.reason,
+            resolution_reason,
         )
     elif ambiguous_products:
         logger.info(
@@ -130,6 +166,9 @@ def preprocess_input_node(state: AgentState) -> Dict[str, Any]:
         "product_contexts": session.product_contexts,
         "referenced_products": referenced_products,
         "ambiguous_products": ambiguous_products,
+        "reference_reason": resolution_reason,
+        "fact_followup_sub_intent": last_fact.get("sub_intent") if correction else None,
+        "product_history_request": history_request,
     }
 
 
@@ -185,16 +224,18 @@ def classify_intent_node(state: AgentState) -> Dict[str, Any]:
         "content": str(classifier_context),
     }]
     guarded_size_intent = catalog_size_sub_intent(state["message"])
-    if guarded_size_intent:
+    guarded_price_intent = catalog_price_sub_intent(state["message"]) if session.product_contexts else None
+    inherited_fact_intent = state.get("fact_followup_sub_intent")
+    if guarded_size_intent or guarded_price_intent or inherited_fact_intent or state.get("product_history_request"):
         result = IntentClassificationResult(
             intent="product",
-            sub_intent=guarded_size_intent,
+            sub_intent=("product_history" if state.get("product_history_request") else guarded_size_intent or guarded_price_intent or inherited_fact_intent),
             confidence=1.0,
             need_clarification=False,
             classification_status="heuristic",
             reasoning="Explicit catalog size question with displayed product context",
         )
-        logger.info("[Supervisor:CatalogFactGuard] SubIntent=%s Session=%s", guarded_size_intent, state["session_id"])
+        logger.info("[Supervisor:CatalogFactGuard] SubIntent=%s Session=%s", result.sub_intent, state["session_id"])
     else:
         result = intent_classifier.classify(state["message"], chat_history=classifier_history)
     intent_info = INTENT_CATALOG.get(result.intent, {})
@@ -229,29 +270,32 @@ def classify_intent_node(state: AgentState) -> Dict[str, Any]:
 
     action_name = result.action_name
     action_arguments = result.action_arguments
-    size_intent = result.intent == "product" and result.sub_intent in {"product_size", "product_price_size"}
-    size_references = list(state.get("referenced_products") or [])
-    size_ambiguous = list(state.get("ambiguous_products") or [])
-    if size_intent:
+    catalog_fact_intent = result.intent == "product" and result.sub_intent in {
+        "product_size", "product_price_size", "product_price",
+    }
+    fact_references = list(state.get("referenced_products") or [])
+    fact_ambiguous = list(state.get("ambiguous_products") or [])
+    if catalog_fact_intent:
         # The LLM identifies the question; the backend resolves only products
         # already displayed in this session, never a name or ID invented by it.
         action_name = None
         result.need_clarification = False
-        if not size_references and not size_ambiguous:
+        if not fact_references and not fact_ambiguous and not str(state.get("reference_reason") or "").startswith("unresolved_"):
             if session.focused_product:
-                size_references = [session.focused_product]
+                fact_references = [session.focused_product]
             elif session.product_contexts:
                 latest = list(session.product_contexts[-1].get("products") or [])
                 if len(latest) == 1:
-                    size_references = latest
+                    fact_references = latest
                 elif latest:
-                    size_ambiguous = latest
+                    fact_ambiguous = latest
+        session_service.set_last_product_fact_request(state["session_id"], result.sub_intent)
     pending_ids = set(session.pending_visual_selection)
     resolved_ids = {
         str(item.get("product_id") or item.get("id") or "")
         for item in state.get("referenced_products") or []
     }
-    if (not size_intent and pending_ids and len(resolved_ids) == 1 and resolved_ids <= pending_ids
+    if (not catalog_fact_intent and pending_ids and len(resolved_ids) == 1 and resolved_ids <= pending_ids
             and not is_product_detail_request(state["message"])
             and result.classification_status == "success"):
         # The previous turn already established the consultation intent. A
@@ -322,8 +366,9 @@ def classify_intent_node(state: AgentState) -> Dict[str, Any]:
         "action_name": action_name,
         "action_arguments": action_arguments,
         "clarification_prompt": clarification_prompt,
-        "referenced_products": size_references if size_intent else state.get("referenced_products") or [],
-        "ambiguous_products": size_ambiguous if size_intent else state.get("ambiguous_products") or [],
+        "referenced_products": fact_references if catalog_fact_intent else state.get("referenced_products") or [],
+        "ambiguous_products": fact_ambiguous if catalog_fact_intent else state.get("ambiguous_products") or [],
+        "reference_reason": state.get("reference_reason"),
     }
 
 
@@ -442,8 +487,19 @@ def support_agent_node(state: AgentState) -> Dict[str, Any]:
 # Node 2b: Retrieve Knowledge (generic — cho các intent active khác)
 # ---------------------------------------------------------------------------
 def retrieve_knowledge_node(state: AgentState) -> Dict[str, Any]:
-    """Lấy tri thức từ Qdrant và tổng hợp câu trả lời bằng Gemini."""
+    """Use the knowledge index only for policy questions."""
     session_service.reset_fallback_count(state["session_id"])
+
+    all_intents = [state["intent"]] + (state.get("secondary_intents") or [])
+    if IntentEnum.PRODUCT.value in all_intents or not is_policy_question(
+        state["message"], state.get("sub_intent"),
+    ):
+        logger.warning("[Supervisor:Knowledge] Non-policy/product query reached policy node; skip Qdrant")
+        return {
+            "reply_message": "Mình chưa có thông tin xác thực để trả lời chính xác câu hỏi này ạ.",
+            "sources": [], "fallback_count": 0, "suggest_sales": False,
+            "suggested_options": None, "handled_by": "supervisor_no_data",
+        }
 
     is_compound = state.get("is_compound", False)
     topic_filter = None if is_compound else INTENT_TO_TOPIC_MAP.get(state["intent"], state["intent"])
@@ -726,12 +782,19 @@ def route_next_step(state: AgentState) -> str:
     elif state.get("is_compound", False):
         all_intents = [state["intent"]] + (state.get("secondary_intents") or [])
         agents = {DOMAIN_AGENT_MAP.get(it) for it in all_intents if DOMAIN_AGENT_MAP.get(it)}
-        if len(agents) == 1:
+        if "product_agent" in agents:
+            # Product facts must stay on the catalog/session path, including
+            # multi-intent messages; the general knowledge node uses Qdrant.
+            target = "product_agent"
+            logger.info("[Supervisor:Router] Compound query with product -> [product_agent]")
+        elif len(agents) == 1:
             target = list(agents)[0]
             logger.info("[Supervisor:Router] Compound Query (Cùng Domain Agent) -> [%s]", target)
-        else:
+        elif is_policy_question(state["message"], state.get("sub_intent")):
             logger.info("[Supervisor:Router] Compound Query (Đa Domain Agent: %s) -> [retrieve_knowledge]", agents)
             target = "retrieve_knowledge"
+        else:
+            target = DOMAIN_AGENT_MAP.get(state["intent"], "overview_agent")
     # 3. Điều hướng đơn lẻ thông thường theo Domain Map
     else:
         target = DOMAIN_AGENT_MAP.get(state["intent"], "overview_agent")

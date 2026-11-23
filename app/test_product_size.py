@@ -6,7 +6,7 @@ from app.agents.product import nodes
 from app.graph import dialogue_graph as graph
 from app.services import rentzy_catalog
 from app.services.classifier import IntentClassificationResult, SUB_INTENTS
-from app.services.product_context import catalog_size_sub_intent
+from app.services.product_context import catalog_size_sub_intent, catalog_price_sub_intent
 from app.services.session import SessionService
 
 
@@ -166,6 +166,9 @@ def test_catalog_fact_guard_is_not_general_size_search_classifier():
     assert catalog_size_sub_intent("mẫu này giá và size gì") == "product_price_size"
     assert catalog_size_sub_intent("tìm đầm size M") is None
     assert catalog_size_sub_intent("tôi mặc size M") is None
+    assert catalog_price_sub_intent("mẫu 3 giá bao nhiêu") == "product_price"
+    assert catalog_price_sub_intent("giá thuê 2 mẫu") == "product_price"
+    assert catalog_price_sub_intent("tìm váy giá dưới 1 triệu") is None
 
 
 def test_displayed_size_survives_session_reload(monkeypatch):
@@ -194,3 +197,33 @@ def test_displayed_size_survives_session_reload(monkeypatch):
     reader = SessionService()
     reader._redis_client = store
     assert reader.get_session("chat-size-reload").product_contexts[0]["products"][0]["available_sizes"] == ["M"]
+
+
+def test_current_and_displayed_price_size_are_both_reported(monkeypatch):
+    monkeypatch.setattr(nodes.rentzy_catalog_service, "get_product_by_id", lambda _: _detail(
+        "9049", ["M"], 1250000,
+    ))
+    reply = nodes.generate_product_response_node({
+        "message": "mẫu đầu giá thuê và size như nào", "sub_intent": "product_price_size",
+        "referenced_products": [{
+            "product_id": "9049", "name": "MONT25", "rental_price": 3000000,
+            "available_sizes": ["S+"], "displayed_at": "2026-11-23T20:14:00",
+        }],
+    })["reply_message"]
+    assert "1.250.000đ" in reply and "3.000.000đ" in reply
+    assert "**M**" in reply and "**S+**" in reply
+    assert "2026-11-23T20:14:00" in reply
+    assert "hiện có sẵn tại kho" not in reply and "chính sách" not in reply.lower()
+
+
+def test_unavailable_catalog_labels_displayed_snapshot(monkeypatch):
+    monkeypatch.setattr(nodes.rentzy_catalog_service, "get_product_by_id", lambda _: None)
+    reply = nodes.generate_product_response_node({
+        "message": "giá và size", "sub_intent": "product_price_size",
+        "referenced_products": [{
+            "product_id": "9049", "name": "MONT25", "rental_price": 3000000,
+            "available_sizes": ["S+"],
+        }],
+    })["reply_message"]
+    assert "3.000.000đ" in reply and "S+" in reply
+    assert reply.count("chưa xác minh") == 2

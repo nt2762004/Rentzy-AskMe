@@ -36,7 +36,7 @@ def test_second_model_within_one_result_group():
     assert _ids(result.referenced_products) == ["5313"]
 
 
-def test_ambiguous_ordinal_does_not_guess_a_product():
+def test_ordinals_use_display_order_and_explicit_visual_scope():
     contexts = [
         _group("visual_search",
             {"product_id": "1001", "name": "First dress"},
@@ -44,14 +44,37 @@ def test_ambiguous_ordinal_does_not_guess_a_product():
         _group("visual_search", {"product_id": "5313", "name": "Third dress"}, turn=2),
     ]
 
-    ambiguous = resolve_product_references("mẫu thứ 2", contexts)
+    second = resolve_product_references("mẫu thứ 2", contexts)
     latest = resolve_product_references("mẫu thứ 1 trong ảnh vừa gửi", contexts)
     visual_turn = resolve_product_references("ảnh thứ 2", contexts)
 
-    assert not ambiguous.referenced_products
-    assert set(_ids(ambiguous.ambiguous_products)) == {"1002", "5313"}
+    assert _ids(second.referenced_products) == ["1002"]
     assert _ids(latest.referenced_products) == ["5313"]
     assert _ids(visual_turn.referenced_products) == ["5313"]
+
+
+def test_four_positions_and_duplicate_product_displays():
+    contexts = [
+        _group("visual_search", {"product_id": "1", "name": "A"}, {"product_id": "2", "name": "B"}, turn=1),
+        _group("visual_search", {"product_id": "1", "name": "A"}, {"product_id": "4", "name": "D"}, turn=2),
+    ]
+    assert _ids(resolve_product_references("mẫu đầu", contexts).referenced_products) == ["1"]
+    assert _ids(resolve_product_references("mẫu 2", contexts).referenced_products) == ["2"]
+    assert _ids(resolve_product_references("mẫu 3", contexts).referenced_products) == ["1"]
+    assert _ids(resolve_product_references("mẫu 4", contexts).referenced_products) == ["4"]
+    assert _ids(resolve_product_references("mẫu thứ 2 trong ảnh thứ 2", contexts).referenced_products) == ["4"]
+    assert len(resolve_product_references("ảnh thứ 2", contexts).ambiguous_products) == 2
+    assert resolve_product_references("mẫu 5", contexts).reason == "unresolved_ordinal"
+
+
+def test_unique_code_prefix_and_ambiguous_prefix():
+    contexts = [
+        _group("visual_search", {"product_id": "9049", "name": "MONT25 - Nude"}, turn=1),
+        _group("visual_search", {"product_id": "8517", "name": "DATT63 - Yellow"}, turn=2),
+    ]
+    assert _ids(resolve_product_references("mẫu có mã là mon cơ", contexts).referenced_products) == ["9049"]
+    contexts.append(_group("visual_search", {"product_id": "99", "name": "MONT30 - Blue"}, turn=3))
+    assert len(resolve_product_references("mã mon", contexts).ambiguous_products) == 2
 
 
 def test_name_and_latest_reference_use_displayed_catalog_only():
@@ -175,6 +198,113 @@ def test_displayed_groups_survive_session_reload(monkeypatch):
     assert _ids(resolve_product_references("mẫu thứ 2", restored.product_contexts).referenced_products) == ["5313"]
 
 
+def test_full_visual_cards_survive_session_reload(monkeypatch):
+    monkeypatch.setattr(SessionService, "_init_redis", lambda self: None)
+    class HashStore:
+        def __init__(self):
+            self.data = {}
+        def hgetall(self, key):
+            return self.data.get(key, {})
+        def hset(self, key, mapping):
+            self.data[key] = dict(mapping)
+        def expire(self, key, seconds):
+            return True
+    store = HashStore()
+    writer = SessionService()
+    writer._redis_client = store
+    card = {
+        "product_id": "9049", "name": "MONT25", "brand_name": "MONTSAND",
+        "rental_price": 3000000, "available_sizes": ["S+"],
+        "description": "Nude dress", "similarity_score": 0.9,
+        "product_detail_url": "https://rentzy.vn/product/9049",
+    }
+    writer.add_product_context("chat-full-card", [{**card, "display_kind": "matched"}], source="visual_search")
+    writer.record_visual_search("chat-full-card", "similar_match", [card], [])
+    reader = SessionService()
+    reader._redis_client = store
+    restored = reader.get_session("chat-full-card")
+    assert restored.product_contexts[0]["products"][0]["description"] == "Nude dress"
+    assert restored.visual_searches[0]["products"][0] == card
+
+
+def test_corrected_code_keeps_previous_price_and_size_request(monkeypatch):
+    from app.graph import dialogue_graph as graph
+    from app.agents.product import nodes
+    monkeypatch.setattr(SessionService, "_init_redis", lambda self: None)
+    service = SessionService()
+    monkeypatch.setattr(graph, "session_service", service)
+    monkeypatch.setattr(nodes.rentzy_catalog_service, "get_product_by_id", lambda _: None)
+    monkeypatch.setattr(nodes.llm_service, "generate_content", lambda **_: (_ for _ in ()).throw(AssertionError("no LLM")))
+    session_id = "chat-corrected-product"
+    service.add_product_context(session_id, [{
+        "product_id": "9049", "name": "MONT25", "rental_price": 3000000,
+        "available_sizes": ["S+"],
+    }], source="visual_search")
+    service.add_product_context(session_id, [{
+        "product_id": "8517", "name": "DATT63", "rental_price": 1480000,
+        "available_sizes": ["S+"],
+    }], source="visual_search")
+    first = "mẫu đầu giá thuê và size như nào vậy"
+    prepared = graph.preprocess_input_node({"session_id": session_id, "message": first})
+    classified = graph.classify_intent_node({**prepared, "session_id": session_id, "message": first})
+    assert _ids(classified["referenced_products"]) == ["9049"]
+    assert classified["sub_intent"] == "product_price_size"
+    correction = "mẫu có mã là mon cơ"
+    prepared = graph.preprocess_input_node({"session_id": session_id, "message": correction})
+    classified = graph.classify_intent_node({**prepared, "session_id": session_id, "message": correction})
+    assert classified["sub_intent"] == "product_price_size"
+    analyzed = nodes.analyze_product_query_node({**classified, "message": correction})
+    reply = nodes.generate_product_response_node({**classified, **analyzed, "message": correction})["reply_message"]
+    assert "MONT25" in reply and "3.000.000đ" in reply and "S+" in reply
+    assert "DATT63" not in reply and "chính sách" not in reply.lower()
+
+
+def test_price_of_two_displayed_models(monkeypatch):
+    from app.graph import dialogue_graph as graph
+    from app.agents.product import nodes
+    from app.services.classifier import IntentClassificationResult
+    monkeypatch.setattr(SessionService, "_init_redis", lambda self: None)
+    service = SessionService()
+    monkeypatch.setattr(graph, "session_service", service)
+    monkeypatch.setattr(graph.intent_classifier, "classify", lambda *_, **__: IntentClassificationResult(
+        intent="product", sub_intent="product_price", confidence=1.0,
+        need_clarification=False, classification_status="success",
+    ))
+    monkeypatch.setattr(nodes.rentzy_catalog_service, "get_product_by_id", lambda _: None)
+    for product_id, name, price in (("9049", "MONT25", 3000000), ("8517", "DATT63", 1480000)):
+        service.add_product_context("chat-two-prices", [{"product_id": product_id, "name": name, "rental_price": price}], source="visual_search")
+    message = "giá thuê 2 mẫu"
+    prepared = graph.preprocess_input_node({"session_id": "chat-two-prices", "message": message})
+    classified = graph.classify_intent_node({**prepared, "session_id": "chat-two-prices", "message": message})
+    analyzed = nodes.analyze_product_query_node({**classified, "message": message})
+    reply = nodes.generate_product_response_node({**classified, **analyzed, "message": message})["reply_message"]
+    assert "3.000.000đ" in reply and "1.480.000đ" in reply
+    assert "Voucher" not in reply
+
+
+def test_history_list_is_grounded_and_out_of_range_does_not_reuse_focus(monkeypatch):
+    from app.graph import dialogue_graph as graph
+    from app.agents.product import nodes
+    monkeypatch.setattr(SessionService, "_init_redis", lambda self: None)
+    service = SessionService()
+    monkeypatch.setattr(graph, "session_service", service)
+    service.add_product_context("chat-history-list", [{"product_id": "1", "name": "First"}], source="visual_search")
+    service.add_product_context("chat-history-list", [{"product_id": "2", "name": "Second"}], source="visual_search")
+    service.set_focused_product("chat-history-list", {"product_id": "2"})
+    message = "các mẫu tôi vừa tra là gì"
+    prepared = graph.preprocess_input_node({"session_id": "chat-history-list", "message": message})
+    classified = graph.classify_intent_node({**prepared, "session_id": "chat-history-list", "message": message})
+    reply = nodes.generate_product_response_node({**classified, "message": message})["reply_message"]
+    assert "1. **First**" in reply and "2. **Second**" in reply
+    invalid = graph.preprocess_input_node({"session_id": "chat-history-list", "message": "mẫu 9 giá bao nhiêu"})
+    assert invalid["focused_product"] is None
+    assert invalid["reference_reason"] == "unresolved_ordinal"
+    service.add_product_context("chat-history-list", [{"product_id": "3", "name": "Third"}], source="visual_search")
+    partial_count = graph.preprocess_input_node({"session_id": "chat-history-list", "message": "giá 2 mẫu"})
+    assert partial_count["reference_reason"] == "unresolved_count"
+    assert not partial_count["referenced_products"]
+
+
 def test_grounded_price_uses_catalog_value_without_llm_or_generic_range(monkeypatch):
     from app.agents.product.nodes import generate_product_response_node, retrieve_product_knowledge_node
     from app.services.llm import llm_service
@@ -190,3 +320,98 @@ def test_grounded_price_uses_catalog_value_without_llm_or_generic_range(monkeypa
     assert "2.190.000đ" in reply
     assert "200k" not in reply
     assert "gửi" not in reply.lower()
+
+
+def test_short_price_followup_uses_only_displayed_visual_card(monkeypatch):
+    from app.agents.product import nodes
+    from app.graph import dialogue_graph as graph
+    from app.services.classifier import IntentClassificationResult
+
+    monkeypatch.setattr(SessionService, "_init_redis", lambda self: None)
+    service = SessionService()
+    monkeypatch.setattr(graph, "session_service", service)
+    monkeypatch.setattr(graph.intent_classifier, "classify", lambda *_, **__: IntentClassificationResult(
+        intent="product", sub_intent="product_price", confidence=1.0,
+        need_clarification=False, classification_status="success",
+    ))
+    monkeypatch.setattr(nodes.llm_service, "generate_content", lambda **_: (_ for _ in ()).throw(AssertionError("no LLM")))
+    from app.services.search import search_service
+    monkeypatch.setattr(search_service, "search_knowledge", lambda _: (_ for _ in ()).throw(AssertionError("no Qdrant")))
+    session_id = "chat-visual-price"
+    service.add_product_context(session_id, [{
+        "product_id": "5313", "name": "AZURE1", "rental_price": 150000,
+    }], source="visual_search")
+
+    prepared = graph.preprocess_input_node({"session_id": session_id, "message": "giá thuê nhiu"})
+    classified = graph.classify_intent_node({**prepared, "session_id": session_id, "message": "giá thuê nhiu"})
+    analyzed = nodes.analyze_product_query_node({**classified, "message": "giá thuê nhiu"})
+    state = {**classified, **analyzed, "message": "giá thuê nhiu"}
+    assert nodes.retrieve_product_knowledge_node(state)["retrieved_chunks"] == []
+    assert "150.000đ" in nodes.generate_product_response_node(state)["reply_message"]
+
+
+def test_price_followup_asks_when_multiple_cards_or_price_missing(monkeypatch):
+    from app.agents.product import nodes
+    from app.graph import dialogue_graph as graph
+    from app.services.classifier import IntentClassificationResult
+
+    monkeypatch.setattr(SessionService, "_init_redis", lambda self: None)
+    service = SessionService()
+    monkeypatch.setattr(graph, "session_service", service)
+    monkeypatch.setattr(graph.intent_classifier, "classify", lambda *_, **__: IntentClassificationResult(
+        intent="product", sub_intent="product_price", confidence=1.0,
+        need_clarification=False, classification_status="success",
+    ))
+    monkeypatch.setattr(nodes.llm_service, "generate_content", lambda **_: (_ for _ in ()).throw(AssertionError("no LLM")))
+    session_id = "chat-multiple-prices"
+    service.add_product_context(session_id, [
+        {"product_id": "1", "name": "First", "rental_price": 150000},
+        {"product_id": "2", "name": "Second", "rental_price": 350000},
+    ], source="visual_search")
+
+    prepared = graph.preprocess_input_node({"session_id": session_id, "message": "giá thuê nhiu"})
+    classified = graph.classify_intent_node({**prepared, "session_id": session_id, "message": "giá thuê nhiu"})
+    state = {**classified, "message": "giá thuê nhiu"}
+    analyzed = nodes.analyze_product_query_node(state)
+    assert len(classified["ambiguous_products"]) == 2
+    assert analyzed["sub_intent"] == "product_reference_ambiguous"
+    assert "mẫu nào" in nodes.generate_product_response_node({**state, **analyzed})["reply_message"]
+
+    unknown = {"message": "giá thuê nhiu", "sub_intent": "product_price", "referenced_products": [
+        {"product_id": "3", "name": "Third"},
+    ]}
+    assert "chưa xác minh" in nodes.generate_product_response_node(unknown)["reply_message"]
+
+
+def test_all_product_sub_intents_skip_qdrant(monkeypatch):
+    from app.agents.product import nodes
+    from app.services.search import search_service
+
+    monkeypatch.setattr(search_service, "search_knowledge", lambda _: (_ for _ in ()).throw(AssertionError("no Qdrant")))
+    monkeypatch.setattr(nodes.settings, "ENABLE_PRODUCT_RECOMMENDATIONS", False)
+    for sub_intent in (
+        "product_search", "product_price", "product_size", "product_price_size",
+        "image_inquiry", "image_consultation", "visual_search_guidance",
+        "product_reference_ambiguous", "rent_vs_liquidation", "liquidation_items", "general",
+    ):
+        result = nodes.retrieve_product_knowledge_node({
+            "message": "giá nhiu", "sub_intent": sub_intent,
+        })
+        assert result == {"retrieved_chunks": [], "sources": [], "products": []}
+
+
+def test_compound_product_question_stays_on_product_agent():
+    from app.graph.dialogue_graph import route_next_step
+
+    assert route_next_step({
+        "intent": "product",
+        "secondary_intents": ["booking"],
+        "is_compound": True,
+        "confidence": 1.0,
+    }) == "product_agent"
+    assert route_next_step({
+        "intent": "booking",
+        "secondary_intents": ["product"],
+        "is_compound": True,
+        "confidence": 1.0,
+    }) == "product_agent"

@@ -172,6 +172,22 @@ async def visual_product_search(
             agent_output.get("recommendation_products") or []
         )[:max_results]
         visual_result_type = agent_output.get("visual_result_type")
+        response = VisualSearchResponse(
+            session_id=session_id,
+            intent="product_search",
+            intent_title="Tư vấn Trang phục bằng Hình ảnh",
+            reply_message=reply_message,
+            visual_result_type=visual_result_type,
+            total_found=len(products),
+            products=products,
+            recommendation_products=recommendation_products,
+            suggested_options=suggested_options,
+            image_url=image_url,
+            handled_by="catalog_agent",
+            offer_contact=False,
+        )
+        products = [card.model_dump(mode="json") for card in response.products]
+        recommendation_products = [card.model_dump(mode="json") for card in response.recommendation_products]
 
         # 7. Ghi tin nhắn assistant vào Session Store
         session_service.add_message(
@@ -225,20 +241,7 @@ async def visual_product_search(
             elapsed_total_ms,
         )
 
-        return VisualSearchResponse(
-            session_id=session_id,
-            intent="product_search",
-            intent_title="Tư vấn Trang phục bằng Hình ảnh",
-            reply_message=reply_message,
-            visual_result_type=visual_result_type,
-            total_found=len(products),
-            products=products,
-            recommendation_products=recommendation_products,
-            suggested_options=suggested_options,
-            image_url=image_url,
-            handled_by="catalog_agent",
-            offer_contact=False,
-        )
+        return response
 
     except HTTPException:
         raise

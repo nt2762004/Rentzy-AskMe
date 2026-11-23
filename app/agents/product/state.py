@@ -30,3 +30,5 @@ class ProductAgentState(TypedDict):
     actions: List[Dict[str, str]]
     visual_result_type: Optional[str]
     recommendation_products: List[Dict[str, Any]]
+    product_contexts: List[Dict[str, Any]]
+    reference_reason: Optional[str]

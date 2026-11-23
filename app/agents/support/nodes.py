@@ -12,8 +12,6 @@ from google import genai
 from app.core.config import settings
 from app.core.greetings import strip_opening_greeting
 from app.agents.support.contact import SUPPORT_PHONE, build_call_support_action
-from app.schemas.knowledge import SearchRequest, SearchFilter
-from app.services.search import search_service
 from app.services.llm import llm_service
 from app.agents.support.state import SupportAgentState
 from app.agents.support.prompts import (
@@ -52,42 +50,12 @@ def analyze_support_query_node(state: SupportAgentState) -> Dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# Node 2: Retrieve Knowledge — Qdrant search với topic=contact_support / order_support
+# Node 2: Support uses backend actions and configured contact details
 # ---------------------------------------------------------------------------
 def retrieve_support_knowledge_node(state: SupportAgentState) -> Dict[str, Any]:
-    """
-    Truy xuất knowledge từ Qdrant với filter topic=contact_support hoặc order_support, top_k=3.
-    Nếu không có kết quả sẽ fallback sang free search.
-    """
-    topic = "order_support" if state.get("sub_intent") == "order_support" else "contact_support"
-
-    search_req = SearchRequest(
-        query=state["message"],
-        top_k=3,
-        filter=SearchFilter(status="active", topic=topic),
-    )
-    search_res = search_service.search_knowledge(search_req)
-
-    if search_res.total_results == 0:
-        logger.warning("  └── [SupportAgent:Knowledge] Khong tim thay topic=%s, fallback free search.", topic)
-        search_req.filter.topic = None
-        search_res = search_service.search_knowledge(search_req)
-
-    chunks: List[str] = []
-    sources: List[Dict[str, Any]] = []
-
-    for item in search_res.results:
-        chunks.append(f"- {item.content}")
-        sources.append({
-            "chunk_id": item.chunk_id,
-            "document_id": item.metadata.document_id,
-            "record_id": item.metadata.record_id,
-            "score": item.score,
-            "source_url": item.metadata.source_url,
-        })
-
-    logger.info("  └── [SupportAgent:Knowledge] Qdrant: %d chunks retrieved (filter=%s)", len(chunks), topic)
-    return {"retrieved_chunks": chunks, "sources": sources}
+    """Customer support does not retrieve product or order facts from Qdrant."""
+    logger.info("  └── [SupportAgent:Knowledge] Backend support path -> skip Qdrant")
+    return {"retrieved_chunks": [], "sources": []}
 
 
 # ---------------------------------------------------------------------------

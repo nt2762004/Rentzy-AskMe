@@ -46,6 +46,8 @@ def test_visual_search_records_products_without_opening_contact_form(monkeypatch
     assert session.contact_invited is False
     assert search().offer_contact is False
     assert len(session.visual_searches) == 2
+    assert session.visual_searches[0]["products"][0]["similarity_score"] == 1.0
+    assert session.product_contexts[0]["products"][0]["match_type"] is None
 
     result_type = "no_confident_match"
     assert search().offer_contact is False
