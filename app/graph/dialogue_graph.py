@@ -1,4 +1,5 @@
 import logging
+import re
 import warnings
 warnings.filterwarnings("ignore")
 
@@ -28,7 +29,16 @@ from app.schemas.knowledge import SearchRequest, SearchFilter
 
 # Sub-agents (4-Core Architecture)
 from app.agents import overview, product, booking, support
-from app.services.product_context import catalog_size_sub_intent, catalog_price_sub_intent, resolve_product_references, requested_product_count, is_product_history_request, normalize_text, _all_products
+from app.services.product_context import (
+    _all_products,
+    catalog_price_sub_intent,
+    catalog_size_sub_intent,
+    is_product_history_request,
+    is_product_image_request,
+    normalize_text,
+    requested_product_count,
+    resolve_product_references,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -125,6 +135,7 @@ def preprocess_input_node(state: AgentState) -> Dict[str, Any]:
     correction = (
         bool(referenced_products or ambiguous_products)
         and bool(last_fact.get("sub_intent"))
+        and not is_product_image_request(state["message"])
         and not catalog_size_sub_intent(state["message"])
         and not is_policy_question(state["message"])
         and not any(token in normalized_message.split() for token in ("gia", "tien", "thue", "dat", "muon", "tu", "van"))
@@ -225,15 +236,21 @@ def classify_intent_node(state: AgentState) -> Dict[str, Any]:
     }]
     guarded_size_intent = catalog_size_sub_intent(state["message"])
     guarded_price_intent = catalog_price_sub_intent(state["message"]) if session.product_contexts else None
+    image_request = is_product_image_request(state["message"]) and bool(session.product_contexts)
     inherited_fact_intent = state.get("fact_followup_sub_intent")
-    if guarded_size_intent or guarded_price_intent or inherited_fact_intent or state.get("product_history_request"):
+    if image_request or guarded_size_intent or guarded_price_intent or inherited_fact_intent or state.get("product_history_request"):
+        selected_sub_intent = (
+            "product_image" if image_request else
+            "product_history" if state.get("product_history_request") else
+            guarded_size_intent or guarded_price_intent or inherited_fact_intent
+        )
         result = IntentClassificationResult(
             intent="product",
-            sub_intent=("product_history" if state.get("product_history_request") else guarded_size_intent or guarded_price_intent or inherited_fact_intent),
+            sub_intent=selected_sub_intent,
             confidence=1.0,
             need_clarification=False,
             classification_status="heuristic",
-            reasoning="Explicit catalog size question with displayed product context",
+            reasoning="Backend recognized a question about displayed products",
         )
         logger.info("[Supervisor:CatalogFactGuard] SubIntent=%s Session=%s", result.sub_intent, state["session_id"])
     else:
@@ -290,6 +307,15 @@ def classify_intent_node(state: AgentState) -> Dict[str, Any]:
                 elif latest:
                     fact_ambiguous = latest
         session_service.set_last_product_fact_request(state["session_id"], result.sub_intent)
+    image_references = list(state.get("referenced_products") or [])
+    image_ambiguous = list(state.get("ambiguous_products") or [])
+    if image_request and not image_references and not image_ambiguous:
+        if not str(state.get("reference_reason") or "").startswith("unresolved_"):
+            displayed = _all_products(session.product_contexts)
+            if len(displayed) == 1:
+                image_references = displayed
+            elif displayed:
+                image_ambiguous = displayed
     pending_ids = set(session.pending_visual_selection)
     resolved_ids = {
         str(item.get("product_id") or item.get("id") or "")
@@ -366,8 +392,8 @@ def classify_intent_node(state: AgentState) -> Dict[str, Any]:
         "action_name": action_name,
         "action_arguments": action_arguments,
         "clarification_prompt": clarification_prompt,
-        "referenced_products": fact_references if catalog_fact_intent else state.get("referenced_products") or [],
-        "ambiguous_products": fact_ambiguous if catalog_fact_intent else state.get("ambiguous_products") or [],
+        "referenced_products": fact_references if catalog_fact_intent else image_references,
+        "ambiguous_products": fact_ambiguous if catalog_fact_intent else image_ambiguous,
         "reference_reason": state.get("reference_reason"),
     }
 
@@ -440,7 +466,7 @@ def product_agent_node(state: AgentState) -> Dict[str, Any]:
         [{**item, "display_kind": "matched"} for item in output.get("products") or []]
         + [{**item, "display_kind": "recommendation"} for item in output.get("recommendation_products") or []]
     )
-    if contextual_products and not state.get("ambiguous_products"):
+    if contextual_products and not state.get("ambiguous_products") and state.get("sub_intent") != "product_image":
         session_service.add_product_context(
             state["session_id"],
             contextual_products,

@@ -6,6 +6,7 @@ import logging
 import re
 import warnings
 from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import urlsplit
 warnings.filterwarnings("ignore")
 
 from typing import Any, Dict, List, Optional
@@ -69,6 +70,46 @@ def _hydrate_display_sizes(*groups: List[Dict[str, Any]]) -> None:
 
 def _product_size_reply(state: ProductAgentState) -> Dict[str, Any]:
     return _product_fact_reply(state)
+
+
+def _displayable_url(value: Any) -> Optional[str]:
+    if not isinstance(value, str):
+        return None
+    url = value.strip()
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return None
+    return url if parsed.scheme in {"http", "https"} and parsed.hostname else None
+
+
+def _product_image_reply(state: ProductAgentState) -> Dict[str, Any]:
+    selected = state.get("referenced_products") or []
+    if len(selected) != 1:
+        reply = "Nàng muốn xem ảnh của mẫu nào ạ? Nàng cho mình tên, mã hoặc số thứ tự mẫu nhé."
+        cards = []
+    else:
+        card = dict(selected[0])
+        name = card.get("name") or "mẫu Nàng chọn"
+        image_url = _displayable_url(card.get("primary_image_url"))
+        if not image_url:
+            detail = _catalog_product_detail(card.get("product_id"))
+            image_url = _displayable_url((detail or {}).get("primary_image_url"))
+        if image_url:
+            card["primary_image_url"] = image_url
+            cards = [card]
+            reply = f"Đây là ảnh của **{name}** Nàng đã xem:"
+        else:
+            cards = []
+            detail_url = _displayable_url(card.get("product_detail_url") or card.get("detail_url"))
+            reply = f"Mình chưa có ảnh để hiển thị cho **{name}** lúc này."
+            if detail_url:
+                reply += f" Nàng có thể xem trang sản phẩm: {detail_url}"
+    return {
+        "reply_message": reply, "products": cards, "sources": [], "actions": [],
+        "suggest_sales": False, "suggested_options": None,
+        "need_clarification": len(selected) != 1, "handled_by": "product_agent",
+    }
 
 
 def _valid_price(value: Any) -> Optional[int]:
@@ -314,6 +355,9 @@ def analyze_product_query_node(state: ProductAgentState) -> Dict[str, Any]:
             "suggested_options": None,
         }
 
+    if state.get("sub_intent") == "product_image":
+        return {"sub_intent": "product_image", "need_clarification": False, "suggested_options": None}
+
     if state.get("sub_intent") == "product_history":
         return {"sub_intent": "product_history", "need_clarification": False, "suggested_options": None}
 
@@ -530,6 +574,9 @@ def generate_product_response_node(state: ProductAgentState) -> Dict[str, Any]:
             "need_clarification": False,
             "handled_by": "product_agent",
         }
+
+    if state.get("sub_intent") == "product_image":
+        return _product_image_reply(state)
 
     if state.get("sub_intent") == "product_history":
         products = state.get("referenced_products") or []

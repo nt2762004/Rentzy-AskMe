@@ -174,6 +174,20 @@ def is_product_history_request(message: str) -> bool:
     )
 
 
+def is_product_image_request(message: str) -> bool:
+    """Recognize a request to see a previously displayed product's photo."""
+    text = normalize_text(message)
+    if not re.search(r"\b(?:anh|hinh|photo)\b", text):
+        return False
+    if re.search(r"\b(?:tim|kiem|tra)\b.*\b(?:bang|qua|tu)\s+(?:anh|hinh)\b", text):
+        return False
+    asks_to_show = bool(re.search(r"\b(?:xem|hien|show)\b", text) or "gui lai" in text)
+    product_reference = bool(re.search(
+        r"\b(?:mau|san pham|vay|dam|ao|bo|cai|chiec|do|nay)\b", text,
+    ))
+    return asks_to_show and product_reference
+
+
 def _same_display(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
     return (a.get("context_index"), a.get("result_position")) == (
         b.get("context_index"), b.get("result_position"))

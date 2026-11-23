@@ -1,6 +1,6 @@
 """Displayed catalog products stay separate from the customer's selected product."""
 
-from app.services.product_context import build_product_context, resolve_product_references
+from app.services.product_context import build_product_context, resolve_product_references, is_product_image_request
 from app.services.session import SessionService
 
 
@@ -75,6 +75,121 @@ def test_unique_code_prefix_and_ambiguous_prefix():
     assert _ids(resolve_product_references("mẫu có mã là mon cơ", contexts).referenced_products) == ["9049"]
     contexts.append(_group("visual_search", {"product_id": "99", "name": "MONT30 - Blue"}, turn=3))
     assert len(resolve_product_references("mã mon", contexts).ambiguous_products) == 2
+
+
+def test_product_code_correction_preprocess_does_not_crash(monkeypatch):
+    from app.graph import dialogue_graph as graph
+    monkeypatch.setattr(SessionService, "_init_redis", lambda self: None)
+    service = SessionService()
+    monkeypatch.setattr(graph, "session_service", service)
+    service.add_product_context("chat-code-correction", [
+        {"product_id": "9049", "name": "MONT25"},
+    ], source="visual_search")
+    service.set_last_product_fact_request("chat-code-correction", "product_price_size")
+    prepared = graph.preprocess_input_node({
+        "session_id": "chat-code-correction", "message": "mẫu có mã là mon cơ",
+    })
+    assert _ids(prepared["referenced_products"]) == ["9049"]
+    assert prepared["fact_followup_sub_intent"] == "product_price_size"
+
+
+def test_image_followup_replays_displayed_card_without_new_context(monkeypatch):
+    from app.graph import dialogue_graph as graph
+    from app.agents.product import nodes
+    monkeypatch.setattr(SessionService, "_init_redis", lambda self: None)
+    service = SessionService()
+    monkeypatch.setattr(graph, "session_service", service)
+    monkeypatch.setattr(nodes.llm_service, "generate_content", lambda **_: (_ for _ in ()).throw(AssertionError("no LLM")))
+    card = {
+        "product_id": "9049", "name": "MONT25", "rental_price": 3000000,
+        "primary_image_url": "https://img.rentzy.vn/mont25.jpg",
+        "product_detail_url": "https://rentzy.vn/mont25",
+    }
+    service.add_product_context("chat-show-image", [card], source="visual_search")
+    assert is_product_image_request("cho tôi xem hình mẫu đó")
+    assert not is_product_image_request("tìm mẫu bằng ảnh")
+    output = graph.dialogue_graph.invoke({
+        "session_id": "chat-show-image", "message": "cho tôi xem hình mẫu đó",
+    })
+    assert output["sub_intent"] == "product_image"
+    assert _ids(output["products"]) == ["9049"]
+    assert output["products"][0]["primary_image_url"] == card["primary_image_url"]
+    assert len(service.get_session("chat-show-image").product_contexts) == 1
+
+
+def test_chat_api_returns_replayed_image_card(monkeypatch):
+    from types import SimpleNamespace
+    from app.api.v1 import chat as chat_api
+    from app.graph import dialogue_graph as graph
+    monkeypatch.setattr(SessionService, "_init_redis", lambda self: None)
+    service = SessionService()
+    monkeypatch.setattr(graph, "session_service", service)
+    monkeypatch.setattr(chat_api, "session_service", service)
+    monkeypatch.setattr(chat_api, "require_session_access", lambda *_: None)
+    monkeypatch.setattr(chat_api, "enqueue_update", lambda *_: None)
+    monkeypatch.setattr(chat_api.customer_identity_service, "process_message", lambda *_, **__: SimpleNamespace(
+        handled=False, identity_updated=False, message_saved=False, resume_request=None,
+        confirmation_prefix="",
+    ))
+    service.add_product_context("chat-api-image", [{
+        "product_id": "9049", "name": "MONT25",
+        "primary_image_url": "https://img.rentzy.vn/mont25.jpg",
+    }], source="visual_search")
+    response = chat_api.chat_with_askme(chat_api.ChatRequest(
+        session_id="chat-api-image", message="cho tôi xem hình mẫu đó",
+    ), None)
+    assert response.products[0]["product_id"] == "9049"
+    assert response.products[0]["primary_image_url"] == "https://img.rentzy.vn/mont25.jpg"
+    assert len(service.get_session("chat-api-image").product_contexts) == 1
+
+
+def test_image_followup_asks_when_displayed_cards_are_ambiguous(monkeypatch):
+    from app.graph import dialogue_graph as graph
+    monkeypatch.setattr(SessionService, "_init_redis", lambda self: None)
+    service = SessionService()
+    monkeypatch.setattr(graph, "session_service", service)
+    service.add_product_context("chat-image-ambiguous", [
+        {"product_id": "1", "name": "First", "primary_image_url": "https://img.rentzy.vn/1.jpg"},
+        {"product_id": "2", "name": "Second", "primary_image_url": "https://img.rentzy.vn/2.jpg"},
+    ], source="visual_search")
+    output = graph.dialogue_graph.invoke({
+        "session_id": "chat-image-ambiguous", "message": "cho tôi xem hình mẫu đó",
+    })
+    assert output["need_clarification"] is True
+    assert not output.get("products")
+    assert len(service.get_session("chat-image-ambiguous").product_contexts) == 1
+
+
+def test_image_followup_selects_an_explicit_display_position(monkeypatch):
+    from app.graph import dialogue_graph as graph
+    monkeypatch.setattr(SessionService, "_init_redis", lambda self: None)
+    service = SessionService()
+    monkeypatch.setattr(graph, "session_service", service)
+    service.add_product_context("chat-image-position", [
+        {"product_id": "1", "name": "First", "primary_image_url": "https://img.rentzy.vn/1.jpg"},
+        {"product_id": "2", "name": "Second", "primary_image_url": "https://img.rentzy.vn/2.jpg"},
+    ], source="visual_search")
+    output = graph.dialogue_graph.invoke({
+        "session_id": "chat-image-position", "message": "cho tôi xem hình mẫu thứ 2",
+    })
+    assert _ids(output["products"]) == ["2"]
+    assert len(service.get_session("chat-image-position").product_contexts) == 1
+
+
+def test_image_followup_uses_catalog_only_when_snapshot_has_no_image(monkeypatch):
+    from app.agents.product import nodes
+    card = {"product_id": "9049", "name": "MONT25", "product_detail_url": "https://rentzy.vn/mont25"}
+    state = {"sub_intent": "product_image", "referenced_products": [card]}
+    monkeypatch.setattr(nodes.rentzy_catalog_service, "get_product_by_id", lambda _: {
+        "product_id": "9049", "primary_image_url": "https://img.rentzy.vn/current.jpg",
+    })
+    available = nodes.generate_product_response_node(state)
+    assert available["products"][0]["primary_image_url"] == "https://img.rentzy.vn/current.jpg"
+    monkeypatch.setattr(nodes.rentzy_catalog_service, "get_product_by_id", lambda _: (_ for _ in ()).throw(RuntimeError("catalog unavailable")))
+    unavailable = nodes.generate_product_response_node(state)
+    assert unavailable["products"] == []
+    assert "chưa có ảnh" in unavailable["reply_message"]
+    assert "https://rentzy.vn/mont25" in unavailable["reply_message"]
 
 
 def test_name_and_latest_reference_use_displayed_catalog_only():
