@@ -200,6 +200,7 @@ def test_displayed_size_survives_session_reload(monkeypatch):
 
 
 def test_current_and_displayed_price_size_are_both_reported(monkeypatch):
+    monkeypatch.setattr(nodes.llm_service, "generate_content", lambda **_: (_ for _ in ()).throw(TimeoutError("LLM unavailable")))
     monkeypatch.setattr(nodes.rentzy_catalog_service, "get_product_by_id", lambda _: _detail(
         "9049", ["M"], 1250000,
     ))
@@ -212,7 +213,7 @@ def test_current_and_displayed_price_size_are_both_reported(monkeypatch):
     })["reply_message"]
     assert "1.250.000đ" in reply and "3.000.000đ" in reply
     assert "**M**" in reply and "**S+**" in reply
-    assert "2026-11-23T20:14:00" in reply
+    assert "23/11/2026 20:14" in reply
     assert "hiện có sẵn tại kho" not in reply and "chính sách" not in reply.lower()
 
 

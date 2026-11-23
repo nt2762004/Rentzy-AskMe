@@ -6,6 +6,7 @@ import logging
 import re
 import warnings
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from urllib.parse import urlsplit
 warnings.filterwarnings("ignore")
 
@@ -34,6 +35,7 @@ from app.agents.product.constraints import parse_user_constraints
 from app.agents.product.vision import product_vision_analyzer
 from app.services.rentzy_catalog import rentzy_catalog_service
 from app.services.product_context import catalog_size_sub_intent
+from app.services.product_fact_response import build_product_facts, write_verified_product_reply
 
 logger = logging.getLogger(__name__)
 
@@ -127,7 +129,11 @@ def _price_text(value: int) -> str:
 def _fact_line(product: Dict[str, Any], detail: Optional[Dict[str, Any]], field: str, message: str) -> str:
     name = product.get("name") or "mẫu Nàng chọn"
     displayed_at = product.get("displayed_at")
-    time_note = f" lúc {displayed_at}" if displayed_at else " trong phiên này"
+    try:
+        display_time = datetime.fromisoformat(str(displayed_at)).strftime("%d/%m/%Y %H:%M")
+    except (TypeError, ValueError):
+        display_time = None
+    time_note = f" lúc {display_time}" if display_time else " trong phiên này"
     if field == "price":
         old = _valid_price(product.get("rental_price"))
         current = _valid_price(detail.get("rental_price")) if detail else None
@@ -148,13 +154,19 @@ def _fact_line(product: Dict[str, Any], detail: Optional[Dict[str, Any]], field:
         if requested:
             wanted = requested.group(1).upper().replace(" ", "")
             available = {size.upper().replace(" ", "") for size in current_sizes}
-            line = (
-                f"Theo catalog hiện tại, **{name}** có size **{wanted}**. Các size được liệt kê: **{size_text}**."
-                if wanted in available else
-                f"Theo catalog hiện tại, **{name}** không liệt kê size **{wanted}**; size được liệt kê là **{size_text}**."
-            )
+            only_question = bool(re.search(r"\b(?:có mỗi|chỉ có)\s+size\b", message, re.IGNORECASE))
+            if only_question and available == {wanted}:
+                line = f"Dạ đúng rồi, theo catalog hiện tại **{name}** chỉ được liệt kê size **{wanted}** thôi ạ."
+            elif only_question:
+                line = f"Dạ không ạ, theo catalog hiện tại **{name}** được liệt kê các size **{size_text}**."
+            else:
+                line = (
+                    f"Theo catalog hiện tại, **{name}** có size **{wanted}**. Các size được liệt kê: **{size_text}**."
+                    if wanted in available else
+                    f"Theo catalog hiện tại, **{name}** không liệt kê size **{wanted}**; size được liệt kê là **{size_text}**."
+                )
         else:
-            line = f"Size hiện tại của **{name}**: **{size_text}**."
+            line = f"Theo catalog hiện tại, **{name}** được liệt kê size **{size_text}**."
         if old_sizes and old_sizes != current_sizes:
             line += f" Thẻ đã hiển thị{time_note}: **{', '.join(old_sizes)}**."
         return line
@@ -181,7 +193,11 @@ def _product_fact_reply(state: ProductAgentState) -> Dict[str, Any]:
             detail = details.get(str(product.get("product_id")))
             lines = [_fact_line(product, detail, field, state.get("message") or "") for field in fields]
             blocks.append((f"{index}. " if len(referenced) > 1 else "") + " ".join(lines))
-        reply = "\n".join(blocks)
+        fallback = "\n".join(blocks)
+        facts = build_product_facts(referenced, details, fields)
+        reply = write_verified_product_reply(
+            state.get("message") or "", facts, fallback, llm_service.generate_content,
+        )
     return {
         "reply_message": reply,
         "sources": [], "products": [], "actions": [],
