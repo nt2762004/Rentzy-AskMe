@@ -10,6 +10,7 @@ warnings.filterwarnings("ignore")
 
 from typing import Any, Dict, List
 from google import genai
+from google.genai import types
 
 from app.core.config import settings
 from app.core.intents import is_policy_question
@@ -17,6 +18,8 @@ from app.core.greetings import strip_opening_greeting
 from app.schemas.knowledge import SearchRequest, SearchFilter
 from app.services.search import search_service
 from app.services.llm import llm_service
+from app.services.agent_instructions import OVERVIEW_SYSTEM_INSTRUCTION
+from app.services.llm_prompt import reply_rejection_reason, trusted_product_urls
 from app.agents.overview.state import OverviewAgentState
 from app.agents.overview.prompts import (
     OVERVIEW_FALLBACK_REPLY,
@@ -81,7 +84,7 @@ def analyze_overview_query_node(state: OverviewAgentState) -> Dict[str, Any]:
     elif any(kw in msg for kw in ["rentzy là gì", "giới thiệu", "rentzy là ai", "rentzy là"]):
         sub_intent = "brand_intro"
 
-    logger.info("  └── [OverviewAgent:SubIntent] Sub-intent detected: '%s' (message='%s')", sub_intent, state["message"])
+    logger.info("[OverviewAgent:SubIntent] sub_intent=%s", sub_intent)
     return {"sub_intent": sub_intent}
 
 
@@ -308,14 +311,26 @@ def generate_overview_response_node(state: OverviewAgentState) -> Dict[str, Any]
         is_first_turn=is_first_turn,
         focused_product=state.get("focused_product"),
         chat_history=state.get("chat_history"),
+        contact_verified=bool(state.get("contact_verified")),
     )
 
     logger.info("  └── [OverviewAgent:LLM] Generating response via Gemini...")
     try:
-        res = llm_service.generate_content(contents=prompt)
+        res = llm_service.generate_content(
+            contents=prompt,
+            config=types.GenerateContentConfig(system_instruction=OVERVIEW_SYSTEM_INSTRUCTION),
+        )
         reply = res.text.strip()
     except Exception as exc:
-        logger.error("  └── [OverviewAgent:LLM] Loi Gemini generate: %s", exc)
+        logger.error("[OverviewAgent:LLM] generate_error type=%s", type(exc).__name__)
+        reply = OVERVIEW_FALLBACK_REPLY
+
+    rejection = reply_rejection_reason(
+        reply,
+        allowed_urls=trusted_product_urls([state["focused_product"]] if state.get("focused_product") else []),
+    )
+    if rejection:
+        logger.warning("[OverviewAgent:LLM] fallback=%s", rejection)
         reply = OVERVIEW_FALLBACK_REPLY
 
     # Chuyển đổi bảng Markdown sang Card List và xử lý ngắt dòng/lặp bảng

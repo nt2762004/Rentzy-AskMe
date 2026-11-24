@@ -122,7 +122,7 @@ class ProductVisionAnalyzer:
         try:
             fingerprint_match = catalog_fingerprint_service.match_image(clean_bytes)
         except Exception as exc:
-            logger.warning("  ├── [CatalogRetrieval:FingerprintUnavailable] %s", exc)
+            logger.warning("[CatalogRetrieval:FingerprintUnavailable] type=%s", type(exc).__name__)
             fingerprint_match = None
 
         if fingerprint_match:
@@ -181,8 +181,8 @@ class ProductVisionAnalyzer:
                 top_k=max(5, int(settings.CATALOG_RETRIEVAL_TOP_K)),
             )
         except Exception as exc:
-            logger.warning("  ├── [CatalogRetrieval:SearchUnavailable] %s", exc)
-            return self._build_fallback_response(str(exc))
+            logger.warning("[CatalogRetrieval:SearchUnavailable] type=%s", type(exc).__name__)
+            return self._build_fallback_response(type(exc).__name__)
 
         if candidates:
             top_score = float(candidates[0].score)
@@ -309,7 +309,7 @@ class ProductVisionAnalyzer:
                     image_url=image_url,
                 ) or {}
             except Exception as exc:
-                logger.warning("  ├── [GoogleLens:FallbackUnavailable] %s", exc)
+                logger.warning("[GoogleLens:FallbackUnavailable] type=%s", type(exc).__name__)
 
         lens_brand = lens_data.get("brand")
         if is_invalid_brand_name(lens_brand):

@@ -1,6 +1,7 @@
 """Natural product wording must stay inside backend-verified facts."""
 
 import json
+import logging
 from types import SimpleNamespace
 
 import pytest
@@ -41,6 +42,135 @@ def test_llm_writes_natural_single_size_confirmation(monkeypatch):
     assert len(prompts) == 1
     assert "AZURE1" in prompts[0]
     assert "product_contexts" not in prompts[0]
+
+
+def test_direct_assistant_wording_is_accepted_without_catalog_preamble(monkeypatch):
+    monkeypatch.setattr(nodes.rentzy_catalog_service, "get_product_by_id", lambda _: {
+        "product_id": "5313", "available_sizes": ["S"], "rental_price": 150000,
+    })
+    captured = []
+
+    def generate_content(**kwargs):
+        captured.append(kwargs)
+        return _model_reply("Dạ đúng rồi, mẫu này chỉ được ghi size S thôi ạ.")
+
+    monkeypatch.setattr(nodes.llm_service, "generate_content", generate_content)
+    reply = nodes.generate_product_response_node(_state())["reply_message"]
+    assert reply == "Dạ đúng rồi, mẫu này chỉ được ghi size S thôi ạ."
+    assert "không mở đầu bằng 'theo catalog'" in captured[0]["config"].system_instruction
+    assert "Dữ kiện:" in captured[0]["contents"]
+
+
+def test_direct_price_reply_uses_verified_amount(monkeypatch):
+    monkeypatch.setattr(nodes.rentzy_catalog_service, "get_product_by_id", lambda _: {
+        "product_id": "5313", "available_sizes": ["S"], "rental_price": 150000,
+    })
+    monkeypatch.setattr(nodes.llm_service, "generate_content", lambda **_: _model_reply(
+        "Dạ, mẫu này thuê 150.000đ ạ."
+    ))
+    assert nodes.generate_product_response_node(_state(
+        "mẫu này giá thuê nhiêu vậy", "product_price",
+    ))["reply_message"] == "Dạ, mẫu này thuê 150.000đ ạ."
+
+
+def test_product_reply_uses_provider_compatible_deadline_and_safe_error_log(monkeypatch, caplog):
+    class BadRequest(Exception):
+        status = "INVALID_ARGUMENT"
+        message = "Manually set deadline 6s is too short. Minimum allowed deadline is 10s. secret-example"
+
+    monkeypatch.setattr(nodes.rentzy_catalog_service, "get_product_by_id", lambda _: {
+        "product_id": "5313", "available_sizes": ["M"], "rental_price": 150000,
+    })
+    observed = []
+
+    def generate_content(**kwargs):
+        observed.append(kwargs)
+        raise BadRequest("customer@example.com secret-example")
+
+    monkeypatch.setattr(nodes.llm_service, "generate_content", generate_content)
+    with caplog.at_level(logging.WARNING):
+        reply = nodes.generate_product_response_node(_state("còn size nào"))["reply_message"]
+    assert "size **M**" in reply
+    assert observed[0]["timeout"] >= 10
+    assert "status=INVALID_ARGUMENT reason=deadline_below_provider_minimum" in caplog.text
+    assert "customer@example.com" not in caplog.text
+    assert "secret-example" not in caplog.text
+
+
+def test_auth_error_uses_fallback_without_logging_credentials(monkeypatch, caplog):
+    class AuthenticationError(Exception):
+        status = "UNAUTHENTICATED"
+        message = "API key not valid: secret-example"
+
+    monkeypatch.setattr(nodes.rentzy_catalog_service, "get_product_by_id", lambda _: {
+        "product_id": "5313", "available_sizes": ["M"], "rental_price": 150000,
+    })
+    monkeypatch.setattr(nodes.llm_service, "generate_content", lambda **_: (_ for _ in ()).throw(
+        AuthenticationError("secret-example")
+    ))
+    with caplog.at_level(logging.WARNING):
+        reply = nodes.generate_product_response_node(_state("còn size nào"))["reply_message"]
+    assert "size **M**" in reply
+    assert "status=UNAUTHENTICATED reason=api_key_rejected" in caplog.text
+    assert "secret-example" not in caplog.text
+
+
+def test_llm_can_answer_other_sizes_using_previous_user_size(monkeypatch):
+    monkeypatch.setattr(nodes.rentzy_catalog_service, "get_product_by_id", lambda _: {
+        "product_id": "5313", "available_sizes": ["M", "S"], "rental_price": 150000,
+    })
+    natural = "Dạ, ngoài size M, catalog hiện tại còn liệt kê size S cho AZURE1 ạ."
+    prompts = []
+
+    def generate_content(**kwargs):
+        prompts.append(kwargs["contents"])
+        return _model_reply(natural)
+
+    monkeypatch.setattr(nodes.llm_service, "generate_content", generate_content)
+    state = _state("còn size nào khác không")
+    state["referenced_products"][0]["available_sizes"] = ["M", "S"]
+    state["chat_history"] = [
+        {"role": "user", "content": "có mỗi size M hả"},
+        {"role": "assistant", "content": "Theo catalog hiện tại size M và S."},
+        {"role": "user", "content": "còn size nào khác không"},
+    ]
+    assert nodes.generate_product_response_node(state)["reply_message"] == natural
+    assert '"compared_size": "M"' in prompts[0]
+    assert "Theo catalog hiện tại size M và S." not in prompts[0]
+
+
+def test_natural_catalog_wording_is_accepted_but_stock_wording_is_rejected():
+    product = {"product_id": "5313", "name": "AZURE1", "available_sizes": ["M"]}
+    facts = build_product_facts([product], {"5313": product}, ["size"])
+    question = "còn size nào khác không"
+    assert validate_product_fact_reply(
+        "Sản phẩm AZURE1 hiện chỉ được liệt kê size M.", facts, question,
+    )
+    assert not validate_product_fact_reply(
+        "Sản phẩm AZURE1 hiện chỉ còn size M.", facts, question,
+    )
+
+
+def test_direct_size_wording_still_rejects_false_exclusivity_and_negation():
+    product = {"product_id": "5313", "name": "AZURE1", "available_sizes": ["M", "S"]}
+    facts = build_product_facts([product], {"5313": product}, ["size"])
+    assert not validate_product_fact_reply(
+        "Dạ, mẫu này chỉ được ghi size M thôi ạ, size S được ghi.", facts, "có mỗi size M hả",
+    )
+    assert not validate_product_fact_reply(
+        "Dạ, mẫu này không ghi size M ạ, mẫu được ghi size S.", facts, "có size M không",
+    )
+
+
+def test_size_confirmation_requires_an_explicit_yes_or_no():
+    product = {"product_id": "5313", "name": "AZURE1", "available_sizes": ["M"]}
+    facts = build_product_facts([product], {"5313": product}, ["size"])
+    assert not validate_product_fact_reply(
+        "Dạ, mẫu này chỉ được ghi size M thôi ạ.", facts, "có mỗi size M hả",
+    )
+    assert validate_product_fact_reply(
+        "Dạ đúng rồi, mẫu này chỉ được ghi size M thôi ạ.", facts, "có mỗi size M hả",
+    )
 
 
 def test_backend_fallback_corrects_single_size_question(monkeypatch):

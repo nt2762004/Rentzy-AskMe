@@ -34,7 +34,7 @@ def run(state: Dict[str, Any]) -> Dict[str, Any]:
     """
     Entry point thực thi Booking Agent từ Main Dialogue Graph (Supervisor).
     """
-    logger.info("  ┌── [BookingAgent:Start] Nhận việc từ Supervisor: '%s'", state.get("message"))
+    logger.info("[BookingAgent:Start] message_length=%d", len(state.get("message") or ""))
 
     sub_state: BookingAgentState = {
         "session_id": state["session_id"],

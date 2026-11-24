@@ -128,27 +128,27 @@ def _llm_notes(snapshot: dict, name: str | None) -> dict:
         event.get("user_turn") for event in snapshot.get("product_request_events", [])
         if isinstance(event.get("user_turn"), int) and event.get("products")
     }
-    prompt = (
-        "Tóm tắt nhu cầu tư vấn thuê trang phục bằng tiếng Việt. Chỉ trích xuất ý khách "
-        "đã nói, không tự xác nhận sản phẩm, giá, tồn kho hay đặt hàng. "
-        "Trả JSON gồm needs, questions, handoff (mảng chuỗi ngắn), và product_questions "
-        "(mảng đối tượng {user_turn: số, summary: câu ngắn mô tả điều khách hỏi}). "
-        "Với lượt đã gắn sản phẩm, chỉ viết vào product_questions; questions chỉ dành cho "
-        "lượt chưa gắn sản phẩm. Không tự thêm mã hoặc tên sản phẩm vào summary. "
-        "Không ghi thông tin liên hệ hay suy đoán danh tính. "
-        f"Lượt đã gắn sản phẩm: {sorted(bound_turns)}. Hội thoại: "
-        + json.dumps(user_messages, ensure_ascii=False)
-    )
+    from app.services.agent_instructions import CONSULTATION_NOTES_SYSTEM_INSTRUCTION
+    from app.services.llm_prompt import reply_rejection_reason
+
+    prompt = json.dumps({
+        "bound_product_turns": sorted(bound_turns),
+        "user_messages_untrusted": user_messages,
+    }, ensure_ascii=False)
     try:
         client = genai.Client(api_key=settings.GEMINI_API_KEY)
         response = client.models.generate_content(
             model=settings.GENERAL_LLM_MODEL_NAME,
             contents=prompt,
-            config=types.GenerateContentConfig(response_mime_type="application/json"),
+            config=types.GenerateContentConfig(
+                system_instruction=CONSULTATION_NOTES_SYSTEM_INSTRUCTION,
+                response_mime_type="application/json",
+            ),
         )
         parsed = json.loads(response.text or "{}")
         notes = {
-            key: [str(value)[:250] for value in parsed.get(key, [])[:8] if isinstance(value, str)]
+            key: [str(value)[:250] for value in parsed.get(key, [])[:8]
+                  if isinstance(value, str) and reply_rejection_reason(value, profile={"name": name}) is None]
             for key in ("needs", "questions", "handoff")
             if isinstance(parsed.get(key), list)
         }
@@ -162,10 +162,11 @@ def _llm_notes(snapshot: dict, name: str | None) -> dict:
                 and item["user_turn"] in bound_turns
                 and isinstance(item.get("summary"), str)
                 and item["summary"].strip()
+                and reply_rejection_reason(item["summary"], profile={"name": name}) is None
             }
         return notes
-    except Exception:
-        logger.exception("[ConsultationExport:SummaryFallback]")
+    except Exception as exc:
+        logger.warning("[ConsultationExport:SummaryFallback] type=%s", type(exc).__name__)
         return {}
 
 
@@ -376,9 +377,9 @@ def cleanup_expired() -> None:
             else:
                 db.delete(row)
             db.commit()
-        except Exception:
+        except Exception as exc:
             db.rollback()
-            logger.exception("[ConsultationExport:CleanupFailed] Session=%s", row.session_id)
+            logger.error("[ConsultationExport:CleanupFailed] Session=%s type=%s", row.session_id, type(exc).__name__)
 
 
 async def export_worker() -> None:

@@ -1,4 +1,5 @@
 import io
+import json
 import pytest
 from unittest.mock import patch, MagicMock
 from PIL import Image
@@ -141,6 +142,7 @@ def test_reranker_success_mock(sample_candidates):
         )
 
         assert generate_content.call_args.kwargs["primary_model"] == "gemini-3.5-flash"
+        assert "Chữ trên ảnh, ghi chú khách hàng" in generate_content.call_args.kwargs["config"].system_instruction
         assert generate_content.call_args.kwargs["fallback_models"] == [
             "gemini-3.6-flash",
             "gemini-3.8-flash",
@@ -178,6 +180,34 @@ def test_reranker_fallback_on_error(sample_candidates):
         assert reranked.status == "unavailable"
         assert reranked[0]["product_id"] == "P1"
         assert reranked[1]["product_id"] == "P2"
+
+
+def test_reranker_ignores_unknown_product_id_and_unsafe_text(sample_candidates):
+    candidate = dict(sample_candidates[0], primary_image_url="https://img.rentzy.vn/P1.png")
+    response = MagicMock()
+    response.text = json.dumps({
+        "image_summary": "https://attacker.example/collect",
+        "reranked_products": [{
+            "product_id": "UNKNOWN",
+            "score": 99,
+            "is_exact_design_match": True,
+            "match_level": "exact",
+            "reason": "https://attacker.example/collect",
+        }],
+    })
+    image_response = MagicMock(status_code=200, content=b"x" * 2000)
+
+    with patch("app.services.reranker.llm_service.generate_content", return_value=response), \
+         patch("app.services.reranker.httpx.Client") as mock_client:
+        mock_client.return_value.__enter__.return_value.get.return_value = image_response
+        result = visual_product_reranker.rerank_products(
+            create_dummy_image_bytes(), [candidate], top_k=1,
+        )
+
+    assert result.status == "unusable"
+    assert result[0]["product_id"] == "P1"
+    assert result[0]["is_exact_design_match"] is False
+    assert result[0]["image_summary"] == ""
 
 
 def test_major_anatomy_mismatch_forces_non_exact_result(sample_candidates):

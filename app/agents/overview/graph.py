@@ -44,7 +44,7 @@ def run(state: Dict[str, Any]) -> Dict[str, Any]:
     Public entry point called by the main supervisor/dialogue graph.
     Nhận AgentState từ graph chính, invoke sub-graph, trả về output fields.
     """
-    logger.info("  ┌── [OverviewAgent:Start] Nhận việc từ Supervisor: '%s'", state.get("message"))
+    logger.info("[OverviewAgent:Start] message_length=%d", len(state.get("message") or ""))
 
     sub_input: OverviewAgentState = {
         "session_id": state.get("session_id", ""),

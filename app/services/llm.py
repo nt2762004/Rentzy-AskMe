@@ -169,7 +169,7 @@ class LLMService:
                         logger.warning(
                             "  [LLMService:Failover] Model [%s] gặp sự cố (%s). Chuẩn bị thử model tiếp theo...",
                             model_name,
-                            str(exc).split("\n")[0][:120],
+                            type(exc).__name__,
                         )
                         continue
                     raise LLMServiceUnavailableError(
@@ -193,6 +193,7 @@ class LLMService:
         temperature: float = 0.2,
         primary_model: Optional[str] = None,
         fallback_models: Optional[List[str]] = None,
+        system_instruction: Optional[str] = None,
     ) -> Optional[str]:
         """
         Gửi tin nhắn chat kèm Agentic Tool Calling (AFC) với pool model theo tác vụ.
@@ -211,10 +212,10 @@ class LLMService:
                         bool(tools),
                     )
 
-                chat_config = (
-                    types.GenerateContentConfig(tools=tools, temperature=temperature)
-                    if tools
-                    else types.GenerateContentConfig(temperature=temperature)
+                chat_config = types.GenerateContentConfig(
+                    tools=tools or None,
+                    temperature=temperature,
+                    system_instruction=system_instruction,
                 )
 
                 chat_config = self._config_for_model(chat_config, model_name)
@@ -252,7 +253,7 @@ class LLMService:
                     logger.warning(
                         "  [LLMService:ChatFailover] Model [%s] gặp sự cố (%s). Đang chuyển sang model tiếp theo...",
                         model_name,
-                        str(exc).split("\n")[0][:120],
+                        type(exc).__name__,
                     )
                     continue
 
@@ -267,6 +268,7 @@ class LLMService:
                         raise TimeoutError("Model fallback đã hết thời gian xử lý")
                     res = self.generate_content(
                         contents=prompt,
+                        config=types.GenerateContentConfig(system_instruction=system_instruction),
                         primary_model=model_name,
                         fallback_models=[],
                         timeout=remaining,

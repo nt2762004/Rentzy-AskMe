@@ -344,9 +344,9 @@ class ActionWorkflowService:
             if pending:
                 pending.status = "failed"
                 session_service.set_pending_action(session_id, pending)
-            logger.exception(
-                "[ActionWorkflow:Rejected] Action=%s Reason=handler_error",
-                definition.name,
+            logger.error(
+                "[ActionWorkflow:Rejected] Action=%s Reason=handler_error Type=%s",
+                definition.name, type(exc).__name__,
             )
             return ActionResult(
                 status="failed",

@@ -5,10 +5,8 @@ warnings.filterwarnings("ignore")
 
 from typing import Dict, Any, List, Optional, TypedDict
 from langgraph.graph import StateGraph, END
-from google import genai
 from google.genai import types
 
-from app.core.config import settings
 from app.core.intents import INTENT_CATALOG, IntentEnum, INTENT_TO_TOPIC_MAP, is_policy_question
 from app.core.contact_policy import is_direct_support_request
 from app.core.greetings import (
@@ -23,6 +21,8 @@ from app.services.session import session_service
 from app.core.pii import sanitize_chat_history_for_llm
 from app.services.search import search_service
 from app.services.llm import llm_service
+from app.services.agent_instructions import GENERAL_SYSTEM_INSTRUCTION
+from app.services.llm_prompt import build_agent_contents, prepare_history, reply_rejection_reason, trusted_product_urls
 from app.core.actions import ActionRequest
 from app.services.action_workflow import action_workflow_service
 from app.schemas.knowledge import SearchRequest, SearchFilter
@@ -83,6 +83,7 @@ class AgentState(TypedDict):
     reference_reason: Optional[str]
     fact_followup_sub_intent: Optional[str]
     product_history_request: Optional[bool]
+    contact_verified: Optional[bool]
 
 
 # ---------------------------------------------------------------------------
@@ -97,9 +98,9 @@ def preprocess_input_node(state: AgentState) -> Dict[str, Any]:
     - Lấy thông tin focused_product nếu có từ session
     """
     session = session_service.get_session(state["session_id"])
-    chat_history_dicts = sanitize_chat_history_for_llm(
-        session.messages,
-        contact_verified=session.has_contact_info,
+    chat_history_dicts = prepare_history(
+        sanitize_chat_history_for_llm(session.messages),
+        profile=session.user_profile,
     )
     
     # Do widget luôn có câu chào đầu tiên (Welcome bubble), nên các lượt sau mặc định không còn là first turn
@@ -162,15 +163,16 @@ def preprocess_input_node(state: AgentState) -> Dict[str, Any]:
 
     logger.info(
         "\n============================================================\n"
-        "[Supervisor:Inbound] Session=%s | Message='%s' | FirstTurn=%s | FastGreeting=%s",
+        "[Supervisor:Inbound] Session=%s | MessageLength=%d | FirstTurn=%s | FastGreeting=%s",
         state["session_id"],
-        state["message"],
+        len(state["message"]),
         is_first_turn,
         is_greeting,
     )
 
     return {
         "chat_history": chat_history_dicts,
+        "contact_verified": session.has_contact_info,
         "is_first_turn": is_first_turn,
         "is_greeting": is_greeting,
         "focused_product": focused_product,
@@ -233,6 +235,7 @@ def classify_intent_node(state: AgentState) -> Dict[str, Any]:
     classifier_history = chat_history_dicts + [{
         "role": "backend_context",
         "content": str(classifier_context),
+        "context": classifier_context,
     }]
     guarded_size_intent = catalog_size_sub_intent(state["message"])
     guarded_price_intent = catalog_price_sub_intent(state["message"]) if session.product_contexts else None
@@ -254,7 +257,9 @@ def classify_intent_node(state: AgentState) -> Dict[str, Any]:
         )
         logger.info("[Supervisor:CatalogFactGuard] SubIntent=%s Session=%s", result.sub_intent, state["session_id"])
     else:
-        result = intent_classifier.classify(state["message"], chat_history=classifier_history)
+        result = intent_classifier.classify(
+            state["message"], chat_history=classifier_history,
+        )
     intent_info = INTENT_CATALOG.get(result.intent, {})
     intent_title = intent_info.get("title", "Không xác định")
 
@@ -568,57 +573,30 @@ def retrieve_knowledge_node(state: AgentState) -> Dict[str, Any]:
             "source_url": item.metadata.source_url,
         })
 
-    context_str = "\n".join(context_texts) if context_texts else "Chưa tìm thấy bài viết chi tiết trong hệ thống."
-
-    client = genai.Client(api_key=settings.GEMINI_API_KEY)
     is_first_turn = state.get("is_first_turn", False)
-    greeting_instruction = (
-        "- Đây là lượt trao đổi TIẾP THEO trong phiên hội thoại. TUYỆT ĐỐI KHÔNG mở đầu bằng câu chào hỏi (như 'Chào Nàng,', 'Dạ chào Nàng,', 'Rentzy xin chào Nàng,'). Hãy trả lời trực tiếp vào nội dung câu hỏi."
-        if not is_first_turn
-        else "- Nếu mở đầu bằng lời chào, chỉ chào ngắn gọn 1 lần ở đầu câu (ví dụ 'Chào Nàng,')."
-    )
-
-    format_instruction = (
-        "- Câu hỏi có nhiều ý kết hợp (compound query): Hãy phân tách rõ ràng từng ý bằng tiêu đề mục in đậm (ví dụ: '1. **Về ...:**', '2. **Về ...:**). Bên dưới mỗi mục chính, dùng gạch đầu dòng thụt lề cho từng ý con ('  - ...'). Nếu có lưu ý, đặt trên dòng riêng dạng 'Lưu ý: ...'. TUYỆT ĐỐI KHÔNG gộp phẳng tất cả thành một danh sách gạch đầu dòng ngang hàng."
-        if is_compound
-        else "- Khi liệt kê các ý/quyền lợi/chi tiết, dùng dấu gạch đầu dòng (-) ở đầu mỗi ý. Nếu có lưu ý, tách thành dòng riêng dạng 'Lưu ý: ...'."
-    )
-
-    chat_hist = state.get("chat_history") or []
-    history_section = ""
-    if chat_hist:
-        clean_msgs = list(chat_hist)
-        if clean_msgs and clean_msgs[-1].get("content") == state["message"]:
-            clean_msgs = clean_msgs[:-1]
-        if clean_msgs:
-            h_lines = ["\n[Toàn bộ lịch sử hội thoại trong phiên]:"]
-            for m in clean_msgs:
-                role_label = "Khách hàng" if m.get("role") == "user" else "Rentzy"
-                h_lines.append(f"{role_label}: {m.get('content', '')}")
-            history_section = "\n".join(h_lines) + "\n\n"
-
-    prompt = (
-        "Bạn là Trợ lý AI AskMe của thương hiệu thời trang Rentzy.\n"
-        "Dựa vào ngữ cảnh thông tin chính thức dưới đây từ hệ thống Rentzy, hãy trả lời câu hỏi của khách hàng "
-        "một cách lịch sự, tự nhiên, thân thiện (xưng 'Rentzy' hoặc 'mình', gọi khách là 'Nàng' hoặc 'khách hàng').\n\n"
-        "[Yêu cầu phong cách & Trình bày]:\n"
-        f"{greeting_instruction}\n"
-        "- Trả lời NGẮN GỌN, TRỰC TIẾP vào câu hỏi, TUYỆT ĐỐI KHÔNG viết đoạn văn dài dòng hay lan man.\n"
-        f"{format_instruction}\n"
-        "- Khi nhắc đến Hotline (0798969040) hoặc Địa chỉ Showroom (51 đường số 41, phường Khánh Hội, TP. Hồ Chí Minh), "
-        "hãy tách rõ ràng trên dòng riêng để khách dễ nhận diện.\n"
-        "- Tuyệt đối hạn chế/không sử dụng các icon lấp lánh như ✨, emoji hoa lá, icon đèn trang trí không cần thiết trong câu trả lời.\n\n"
-        f"{history_section}"
-        f"[Thông tin chính thức Rentzy]:\n{context_str}\n\n"
-        f"[Câu hỏi của khách hàng]: \"{state['message']}\"\n"
+    prompt = build_agent_contents(
+        question=state["message"],
+        sub_intent="compound" if is_compound else "general",
+        history=state.get("chat_history"),
+        retrieved=context_texts,
+        products=state.get("referenced_products"),
+        contact_verified=bool(state.get("contact_verified")),
     )
 
     try:
-        res = llm_service.generate_content(contents=prompt)
+        res = llm_service.generate_content(
+            contents=prompt,
+            config=types.GenerateContentConfig(system_instruction=GENERAL_SYSTEM_INSTRUCTION),
+        )
         reply = res.text.strip()
     except Exception as e:
-        logger.error("Lỗi tổng hợp câu trả lời (%s)", e)
-        reply = context_texts[0] if context_texts else "Rentzy xin chào Nàng! Nàng cần hỗ trợ thông tin gì ạ?"
+        logger.error("[GeneralKnowledge] generate_error type=%s", type(e).__name__)
+        reply = "Dạ hiện mình chưa thể xác nhận thông tin này. Nàng vui lòng hỏi lại giúp mình ạ."
+
+    rejection = reply_rejection_reason(reply, allowed_urls=trusted_product_urls(state.get("referenced_products")))
+    if rejection:
+        logger.warning("[GeneralKnowledge] fallback=%s", rejection)
+        reply = "Dạ hiện mình chưa thể xác nhận thông tin này. Nàng vui lòng hỏi lại giúp mình ạ."
 
     if not is_first_turn:
         reply = strip_opening_greeting(reply)

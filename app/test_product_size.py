@@ -91,10 +91,64 @@ def test_size_and_price_followup_use_authoritative_detail_without_llm(monkeypatc
     assert nodes.retrieve_product_knowledge_node(state)["retrieved_chunks"] == []
     assert "**M**" in nodes.generate_product_response_node(state)["reply_message"]
     state.update(message="có size S không", sub_intent="product_size")
-    assert "không liệt kê size **S**" in nodes.generate_product_response_node(state)["reply_message"]
+    assert "không ghi size **S**" in nodes.generate_product_response_node(state)["reply_message"]
     state.update(message="mẫu này giá và size gì", sub_intent="product_price_size")
     reply = nodes.generate_product_response_node(state)["reply_message"]
     assert "**M**" in reply and "150.000đ" in reply
+
+
+def test_product_fact_fallback_follows_size_conversation(monkeypatch):
+    monkeypatch.setattr(nodes.rentzy_catalog_service, "get_product_by_id", lambda _: _detail(sizes=["M"]))
+    monkeypatch.setattr(nodes.llm_service, "generate_content", lambda **_: (_ for _ in ()).throw(TimeoutError()))
+    product = {"product_id": "5313", "name": "AZURE1", "available_sizes": ["M"], "rental_price": 150000}
+    state = {"referenced_products": [product], "chat_history": []}
+    questions = [
+        ("mẫu này giá thuê nhiêu vậy", "product_price"),
+        ("còn size nào", "product_size"),
+        ("có mỗi size M hả", "product_size"),
+        ("còn size nào khác không", "product_size"),
+    ]
+    replies = []
+    for question, intent in questions:
+        state["message"] = question
+        state["sub_intent"] = intent
+        state["chat_history"].append({"role": "user", "content": question})
+        reply = nodes.generate_product_response_node(state)["reply_message"]
+        replies.append(reply)
+        state["chat_history"].append({"role": "assistant", "content": reply})
+    assert "150.000đ" in replies[0]
+    assert "size **M**" in replies[1]
+    assert "Dạ đúng rồi" in replies[2]
+    assert "chỉ được ghi size **M**" in replies[3]
+    assert all("theo catalog" not in reply.lower() for reply in replies)
+    assert "còn hàng" not in " ".join(replies)
+
+
+def test_other_size_fallback_uses_immediately_previous_user_size(monkeypatch):
+    monkeypatch.setattr(nodes.rentzy_catalog_service, "get_product_by_id", lambda _: _detail(sizes=["M", "S", "L"]))
+    monkeypatch.setattr(nodes.llm_service, "generate_content", lambda **_: (_ for _ in ()).throw(TimeoutError()))
+    state = {
+        "message": "còn size nào khác không", "sub_intent": "product_size",
+        "referenced_products": [{"product_id": "5313", "name": "AZURE1", "available_sizes": ["M", "S", "L"]}],
+        "chat_history": [
+            {"role": "user", "content": "có mỗi size M hả"},
+            {"role": "assistant", "content": "Theo catalog có nhiều size."},
+            {"role": "user", "content": "còn size nào khác không"},
+        ],
+    }
+    reply = nodes.generate_product_response_node(state)["reply_message"]
+    assert "ngoài size **M**" in reply
+    assert "size **S, L**" in reply
+    state["chat_history"][-3]["content"] = "mẫu này đẹp không"
+    reply_without_anchor = nodes.generate_product_response_node(state)["reply_message"]
+    assert "size **M, S, L**" in reply_without_anchor
+    assert "ngoài size" not in reply_without_anchor
+    state["message"] = "mẫu thứ 2 còn size nào khác không"
+    state["chat_history"][-1]["content"] = state["message"]
+    state["chat_history"][-3]["content"] = "mẫu đầu có mỗi size M hả"
+    reply_new_product = nodes.generate_product_response_node(state)["reply_message"]
+    assert "size **M, S, L**" in reply_new_product
+    assert "ngoài size" not in reply_new_product
 
 
 def test_size_followup_handles_unknown_and_multiple_products(monkeypatch):

@@ -13,6 +13,9 @@ from app.core.config import settings
 from app.core.greetings import strip_opening_greeting
 from app.agents.support.contact import SUPPORT_PHONE, build_call_support_action
 from app.services.llm import llm_service
+from app.services.agent_instructions import SUPPORT_SYSTEM_INSTRUCTION
+from app.services.llm_prompt import reply_rejection_reason
+from google.genai import types
 from app.agents.support.state import SupportAgentState
 from app.agents.support.prompts import (
     SUPPORT_FALLBACK_REPLY,
@@ -45,7 +48,7 @@ def analyze_support_query_node(state: SupportAgentState) -> Dict[str, Any]:
     elif any(kw in msg for kw in ["hotline", "số điện thoại", "sđt", "gọi điện", "liên hệ hotline"]):
         sub_intent = "hotline_call"
 
-    logger.info("  └── [SupportAgent:SubIntent] Sub-intent detected: '%s' (message='%s')", sub_intent, state["message"])
+    logger.info("[SupportAgent:SubIntent] sub_intent=%s", sub_intent)
     return {"sub_intent": sub_intent}
 
 
@@ -78,14 +81,23 @@ def generate_support_response_node(state: SupportAgentState) -> Dict[str, Any]:
         sub_intent=state.get("sub_intent", "general"),
         is_first_turn=is_first_turn,
         chat_history=state.get("chat_history"),
+        contact_verified=bool(state.get("contact_verified")),
     )
 
     logger.info("  └── [SupportAgent:LLM] Generating response via Gemini (model pool: %s)...", llm_service.get_model_pool())
     try:
-        res = llm_service.generate_content(contents=prompt)
+        res = llm_service.generate_content(
+            contents=prompt,
+            config=types.GenerateContentConfig(system_instruction=SUPPORT_SYSTEM_INSTRUCTION),
+        )
         reply = res.text.strip()
     except Exception as exc:
-        logger.error("  └── [SupportAgent:LLM] Loi Gemini generate: %s", exc)
+        logger.error("[SupportAgent:LLM] generate_error type=%s", type(exc).__name__)
+        reply = SUPPORT_FALLBACK_REPLY
+
+    rejection = reply_rejection_reason(reply)
+    if rejection:
+        logger.warning("[SupportAgent:LLM] fallback=%s", rejection)
         reply = SUPPORT_FALLBACK_REPLY
 
     # Loại bỏ câu chào lặp lại nếu không phải lượt đầu tiên trong phiên

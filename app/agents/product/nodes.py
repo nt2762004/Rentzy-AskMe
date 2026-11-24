@@ -17,6 +17,8 @@ from google.genai import types
 from app.core.config import settings
 from app.core.greetings import strip_opening_greeting
 from app.services.llm import llm_service
+from app.services.agent_instructions import PRODUCT_SYSTEM_INSTRUCTION
+from app.services.llm_prompt import product_price_rejection_reason, reply_rejection_reason, trusted_product_urls
 from app.agents.product.state import ProductAgentState
 from app.agents.product.tools import (
     search_rentzy_catalog,
@@ -34,7 +36,7 @@ from app.agents.product.prompts import (
 from app.agents.product.constraints import parse_user_constraints
 from app.agents.product.vision import product_vision_analyzer
 from app.services.rentzy_catalog import rentzy_catalog_service
-from app.services.product_context import catalog_size_sub_intent
+from app.services.product_context import catalog_size_sub_intent, normalize_text
 from app.services.product_fact_response import build_product_facts, write_verified_product_reply
 
 logger = logging.getLogger(__name__)
@@ -126,7 +128,41 @@ def _price_text(value: int) -> str:
     return f"{value:,}đ".replace(",", ".")
 
 
-def _fact_line(product: Dict[str, Any], detail: Optional[Dict[str, Any]], field: str, message: str) -> str:
+_QUESTION_SIZE_RE = re.compile(
+    r"\bsize\s*(FREESIZE|FREE\s+SIZE|3XL|2XL|XXL|XL|XS|S\+|S|M|L)(?![\w+])",
+    re.IGNORECASE,
+)
+
+
+def _question_size(message: str) -> Optional[str]:
+    match = _QUESTION_SIZE_RE.search(message)
+    return match.group(1).upper().replace(" ", "") if match else None
+
+
+def _asks_about_other_sizes(message: str) -> bool:
+    return bool(re.search(r"\b(?:size|co)\b(?:\s+\w+){0,3}\s+khac\b", normalize_text(message)))
+
+
+def _compared_size(message: str, history: List[Dict[str, Any]]) -> Optional[str]:
+    explicit = _question_size(message)
+    if explicit:
+        return explicit
+    if not _asks_about_other_sizes(message):
+        return None
+    # Only borrow a size from history for an elliptical follow-up. A newly
+    # named/numbered product must not inherit the previous product's size.
+    if not re.match(r"^(?:con|co|size)\b", normalize_text(message)):
+        return None
+    user_messages = [str(item.get("content") or "") for item in history if item.get("role") == "user"]
+    if user_messages and normalize_text(user_messages[-1]) == normalize_text(message):
+        user_messages.pop()  # Chat API saves the current user turn before invoking the graph.
+    return _question_size(user_messages[-1]) if user_messages else None
+
+
+def _fact_line(
+    product: Dict[str, Any], detail: Optional[Dict[str, Any]], field: str,
+    message: str, compared_size: Optional[str] = None,
+) -> str:
     name = product.get("name") or "mẫu Nàng chọn"
     displayed_at = product.get("displayed_at")
     try:
@@ -138,7 +174,11 @@ def _fact_line(product: Dict[str, Any], detail: Optional[Dict[str, Any]], field:
         old = _valid_price(product.get("rental_price"))
         current = _valid_price(detail.get("rental_price")) if detail else None
         if current is not None:
-            line = f"Giá thuê hiện tại của **{name}**: **{_price_text(current)}**."
+            line = (
+                f"Dạ, giá thuê hiện tại của **{name}** là **{_price_text(current)}** ạ."
+                if old is not None and old != current else
+                f"Dạ, mẫu **{name}** thuê **{_price_text(current)}** ạ."
+            )
             if old is not None and old != current:
                 line += f" Thẻ đã hiển thị{time_note}: **{_price_text(old)}**."
             return line
@@ -150,24 +190,35 @@ def _fact_line(product: Dict[str, Any], detail: Optional[Dict[str, Any]], field:
     current_sizes = list(detail.get("available_sizes") or []) if detail else []
     if current_sizes:
         size_text = ", ".join(current_sizes)
-        requested = re.search(r"\bsize\s*(XS|S|M|L|XL|XXL|2XL|3XL|FREESIZE|FREE\s*SIZE)\b", message, re.IGNORECASE)
-        if requested:
-            wanted = requested.group(1).upper().replace(" ", "")
-            available = {size.upper().replace(" ", "") for size in current_sizes}
+        wanted = _question_size(message)
+        available = {size.upper().replace(" ", "") for size in current_sizes}
+        if _asks_about_other_sizes(message):
+            if len(available) == 1:
+                line = f"Dạ, mẫu **{name}** chỉ được ghi size **{size_text}** thôi ạ."
+            elif compared_size and compared_size in available:
+                others = [size for size in current_sizes if size.upper().replace(" ", "") != compared_size]
+                line = (
+                    f"Dạ, ngoài size **{compared_size}**, mẫu **{name}** còn được ghi "
+                    f"size **{', '.join(others)}** ạ."
+                )
+            else:
+                line = f"Dạ, mẫu **{name}** được ghi các size **{size_text}** ạ."
+        elif wanted:
             only_question = bool(re.search(r"\b(?:có mỗi|chỉ có)\s+size\b", message, re.IGNORECASE))
             if only_question and available == {wanted}:
-                line = f"Dạ đúng rồi, theo catalog hiện tại **{name}** chỉ được liệt kê size **{wanted}** thôi ạ."
+                line = f"Dạ đúng rồi, mẫu **{name}** chỉ được ghi size **{wanted}** thôi ạ."
             elif only_question:
-                line = f"Dạ không ạ, theo catalog hiện tại **{name}** được liệt kê các size **{size_text}**."
+                line = f"Dạ không ạ, mẫu **{name}** được ghi các size **{size_text}**."
             else:
                 line = (
-                    f"Theo catalog hiện tại, **{name}** có size **{wanted}**. Các size được liệt kê: **{size_text}**."
+                    f"Dạ, mẫu **{name}** được ghi size **{wanted}** ạ. Các size được ghi: **{size_text}**."
                     if wanted in available else
-                    f"Theo catalog hiện tại, **{name}** không liệt kê size **{wanted}**; size được liệt kê là **{size_text}**."
+                    f"Dạ, mẫu **{name}** không ghi size **{wanted}** ạ; mẫu được ghi size **{size_text}**."
                 )
         else:
-            line = f"Theo catalog hiện tại, **{name}** được liệt kê size **{size_text}**."
+            line = f"Dạ, mẫu **{name}** được ghi size **{size_text}** ạ."
         if old_sizes and old_sizes != current_sizes:
+            line = line.replace("Dạ, ", "Dạ, hiện tại ", 1)
             line += f" Thẻ đã hiển thị{time_note}: **{', '.join(old_sizes)}**."
         return line
     if old_sizes:
@@ -188,13 +239,17 @@ def _product_fact_reply(state: ProductAgentState) -> Dict[str, Any]:
         if state.get("sub_intent") == "product_price_size":
             fields = ["price", "size"]
         details = {str(item.get("product_id")): _catalog_product_detail(item.get("product_id")) for item in referenced}
+        compared_size = _compared_size(state.get("message") or "", state.get("chat_history") or []) if len(referenced) == 1 else None
         blocks = []
         for index, product in enumerate(referenced, 1):
             detail = details.get(str(product.get("product_id")))
-            lines = [_fact_line(product, detail, field, state.get("message") or "") for field in fields]
+            lines = [_fact_line(product, detail, field, state.get("message") or "", compared_size) for field in fields]
             blocks.append((f"{index}. " if len(referenced) > 1 else "") + " ".join(lines))
         fallback = "\n".join(blocks)
         facts = build_product_facts(referenced, details, fields)
+        if facts and len(facts) == 1 and _asks_about_other_sizes(state.get("message") or ""):
+            if compared_size in facts[0].get("sizes_current", []):
+                facts[0]["compared_size"] = compared_size
         reply = write_verified_product_reply(
             state.get("message") or "", facts, fallback, llm_service.generate_content,
         )
@@ -443,9 +498,8 @@ def analyze_product_query_node(state: ProductAgentState) -> Dict[str, Any]:
             sub_intent = "image_inquiry" if has_image_in_history else "product_search"
 
         logger.info(
-            "  └── [ProductAgent:SubIntent] Contextual Follow-up detected -> sub_intent='%s', need_clarification=False (message='%s')",
+            "[ProductAgent:SubIntent] contextual_followup sub_intent=%s",
             sub_intent,
-            state["message"],
         )
         return {
             "sub_intent": sub_intent,
@@ -508,10 +562,9 @@ def analyze_product_query_node(state: ProductAgentState) -> Dict[str, Any]:
         ]
 
     logger.info(
-        "  └── [ProductAgent:SubIntent] Sub-intent: '%s', need_clarification=%s (message='%s')",
+        "[ProductAgent:SubIntent] sub_intent=%s need_clarification=%s",
         sub_intent,
         need_clarification,
-        state["message"],
     )
     return {
         "sub_intent": sub_intent,
@@ -555,9 +608,9 @@ def retrieve_product_knowledge_node(state: ProductAgentState) -> Dict[str, Any]:
                 color=constraints.get("color"),
                 limit=3,
             )
-            logger.info("  └── [ProductAgent:CatalogAPI] Tìm thấy %d sản phẩm từ Rentzy API cho query='%s'", len(products), query_text)
+            logger.info("[ProductAgent:CatalogAPI] result_count=%d", len(products))
         except Exception as exc:
-            logger.warning("  └── [ProductAgent:CatalogDB] Lỗi tìm sản phẩm vector: %s", exc)
+            logger.warning("[ProductAgent:CatalogDB] error_type=%s", type(exc).__name__)
     else:
         if not settings.ENABLE_PRODUCT_RECOMMENDATIONS:
             logger.info("  └── [ProductAgent:Knowledge] Tính năng recommend sản phẩm đang tạm tắt (products=[])")
@@ -781,7 +834,7 @@ def generate_product_response_node(state: ProductAgentState) -> Dict[str, Any]:
                     "features": analysis.get("silhouette") or analysis.get("material", ""),
                 }
         except Exception as exc:
-            logger.error("  └── [ProductAgent:Vision:Error] Lỗi catalog visual retrieval: %s", exc)
+            logger.error("[ProductAgent:Vision] error_type=%s", type(exc).__name__)
             reply = (
                 "Dạ Rentzy đã nhận được bức ảnh từ Nàng nhưng tạm thời kết nối thị giác đang bận. "
                 "Nàng có thể gửi lại hoặc nhắn tin miêu tả thêm kiểu dáng để Rentzy tư vấn chi tiết nhé!"
@@ -868,7 +921,7 @@ def generate_product_response_node(state: ProductAgentState) -> Dict[str, Any]:
     chunks = list(state.get("retrieved_chunks") or [])
 
     if products:
-        chunks.append("\nDanh sách mẫu trang phục thực tế đang sẵn sàng cho thuê tại Rentzy:")
+        chunks.append("\nDanh sách sản phẩm được catalog Rentzy liệt kê:")
         for p in products:
             price_str = f"{p['rental_price']:,}đ".replace(",", ".")
             sizes_str = ", ".join(p.get("available_sizes") or []) or "Chưa có thông tin size"
@@ -894,6 +947,7 @@ def generate_product_response_node(state: ProductAgentState) -> Dict[str, Any]:
         ),
         referenced_products=state.get("referenced_products"),
         is_first_turn=is_first_turn,
+        contact_verified=bool(state.get("contact_verified")),
     )
 
     clear_last_tool_products()
@@ -909,11 +963,15 @@ def generate_product_response_node(state: ProductAgentState) -> Dict[str, Any]:
                 prompt=prompt,
                 tools=[search_rentzy_catalog],
                 temperature=0.2,
+                system_instruction=PRODUCT_SYSTEM_INSTRUCTION,
             ) or PRODUCT_FALLBACK_REPLY
         except Exception as exc:
-            logger.error("  └── [ProductAgent:LLM] Loi Gemini tool-calling: %s", exc)
+            logger.error("[ProductAgent:LLM] tool_calling_error type=%s", type(exc).__name__)
             try:
-                res = llm_service.generate_content(contents=prompt)
+                res = llm_service.generate_content(
+                    contents=prompt,
+                    config=types.GenerateContentConfig(system_instruction=PRODUCT_SYSTEM_INSTRUCTION),
+                )
                 reply = res.text.strip()
             except Exception:
                 reply = PRODUCT_FALLBACK_REPLY
@@ -927,12 +985,27 @@ def generate_product_response_node(state: ProductAgentState) -> Dict[str, Any]:
             llm_service.get_model_pool(),
         )
         try:
-            res = llm_service.generate_content(contents=prompt)
+            res = llm_service.generate_content(
+                contents=prompt,
+                config=types.GenerateContentConfig(system_instruction=PRODUCT_SYSTEM_INSTRUCTION),
+            )
             reply = res.text.strip() if res and res.text else PRODUCT_FALLBACK_REPLY
         except Exception as exc:
-            logger.error("  └── [ProductAgent:LLM] Loi Gemini direct: %s", exc)
+            logger.error("[ProductAgent:LLM] direct_error type=%s", type(exc).__name__)
             reply = PRODUCT_FALLBACK_REPLY
         products = []
+
+    fact_products = [
+        *(state.get("referenced_products") or []),
+        *(products or []),
+    ]
+    rejection = reply_rejection_reason(
+        reply,
+        allowed_urls=trusted_product_urls(fact_products),
+    ) or product_price_rejection_reason(reply, fact_products)
+    if rejection:
+        logger.warning("[ProductAgent:LLM] fallback=%s", rejection)
+        reply = PRODUCT_FALLBACK_REPLY
 
     if not is_first_turn:
         reply = strip_opening_greeting(reply)

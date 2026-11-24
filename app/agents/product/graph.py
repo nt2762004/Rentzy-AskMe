@@ -42,7 +42,7 @@ def run(state: Dict[str, Any]) -> Dict[str, Any]:
     """
     Entry point thực thi Product Agent từ Main Dialogue Graph (Supervisor).
     """
-    logger.info("  ┌── [ProductAgent:Start] Nhận việc từ Supervisor: '%s'", state.get("message"))
+    logger.info("[ProductAgent:Start] message_length=%d", len(state.get("message") or ""))
 
     sub_state: ProductAgentState = {
         "session_id": state["session_id"],

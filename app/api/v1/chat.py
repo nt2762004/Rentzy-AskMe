@@ -24,8 +24,8 @@ from app.services.contact_capture import capture_contact
 from app.core.pii import (
     mask_phone,
     mask_email,
-    redact_pii_for_llm,
 )
+from app.services.llm_prompt import redact_profile_values, reply_rejection_reason, trusted_product_urls
 import uuid
 import logging
 
@@ -115,10 +115,10 @@ def get_chat_history(
             contact_invited=session.contact_invited,
         )
     except Exception as e:
-        logger.error(f"Lỗi lấy lịch sử chat: {e}", exc_info=True)
+        logger.error("[ChatHistory] error_type=%s", type(e).__name__)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Lỗi lấy lịch sử: {str(e)}"
+            detail="Không thể tải lịch sử chat lúc này."
         )
 
 
@@ -145,10 +145,10 @@ def reset_chat_session(
             message=f"Đã làm mới phiên chat {req.session_id} thành công."
         )
     except Exception as e:
-        logger.error(f"Lỗi khi làm mới phiên chat {req.session_id}: {e}", exc_info=True)
+        logger.error("[ChatReset] error_type=%s", type(e).__name__)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Lỗi làm mới phiên chat: {str(e)}"
+            detail="Không thể làm mới phiên chat lúc này."
         )
 
 
@@ -325,7 +325,8 @@ def chat_with_askme(
             session_service.add_message(active_session_id, role="user", content=message)
 
         # 5. Không đưa PII thô vào LLM.
-        safe_message = redact_pii_for_llm(message_for_agent)
+        current_profile = session_service.get_session(active_session_id).user_profile
+        safe_message = redact_profile_values(message_for_agent, current_profile)
 
         # 6. Chạy LangGraph StateGraph Execution
         state_input = {
@@ -345,6 +346,18 @@ def chat_with_askme(
         intent_info = INTENT_CATALOG.get(intent_code, {})
         intent_title = intent_info.get("title", "Khác")
         reply = reply_prefix + graph_output.get("reply_message", "Rentzy xin chào Nàng! Nàng cần hỗ trợ gì ạ?")
+        if graph_output.get("handled_by") in {
+            "product_agent", "overview_agent", "support_agent", "general_knowledge_agent",
+        }:
+            allowed_urls = trusted_product_urls([
+                *(graph_output.get("referenced_products") or []),
+                *(graph_output.get("products") or []),
+                *(graph_output.get("recommendation_products") or []),
+            ])
+            rejection = reply_rejection_reason(reply, profile=current_profile, allowed_urls=allowed_urls)
+            if rejection:
+                logger.warning("[Chat:ReplyGuard] fallback=%s", rejection)
+                reply = "Dạ mình chưa thể xác nhận câu trả lời này. Nàng vui lòng hỏi lại giúp mình ạ."
 
         # 7. Ghi tin nhắn assistant vào Session Store và cập nhật current_intent
         session_service.add_message(active_session_id, role="assistant", content=reply, intent=intent_code)
@@ -387,8 +400,8 @@ def chat_with_askme(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Lỗi khi xử lý hội thoại chat: {e}", exc_info=True)
+        logger.error("[Chat] processing_error type=%s", type(e).__name__)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Lỗi xử lý hệ thống AskMe: {str(e)}"
+            detail="Hệ thống AskMe tạm thời không xử lý được yêu cầu."
         )

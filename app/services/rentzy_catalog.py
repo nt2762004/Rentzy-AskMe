@@ -532,7 +532,7 @@ class RentzyCatalogService:
                     }
                     res = client.post(self._search_url, json=payload)
                     if res.status_code != 200:
-                        logger.warning("[RentzyCatalog] Query '%s' (Page %d) HTTP %d: %s", clean_query, current_page, res.status_code, res.text[:100])
+                        logger.warning("[RentzyCatalog:Search] query_length=%d page=%d http_status=%d", len(clean_query), current_page, res.status_code)
                         break
 
                     data = res.json()
@@ -590,7 +590,7 @@ class RentzyCatalogService:
             return all_results
 
         except Exception as exc:
-            logger.warning("[RentzyCatalog:Error] Lỗi khi gọi search Rentzy cho '%s': %s", clean_query, exc)
+            logger.warning("[RentzyCatalog:SearchError] query_length=%d error_type=%s", len(clean_query), type(exc).__name__)
             return all_results
 
     def extract_fashion_attributes(self, text: str) -> Dict[str, List[str]]:

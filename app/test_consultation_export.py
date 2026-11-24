@@ -304,9 +304,11 @@ def test_llm_product_question_is_bound_only_by_backend_turn(monkeypatch):
         }],
     }
     prompts = []
+    configs = []
 
     def generate_content(**kwargs):
         prompts.append(kwargs["contents"])
+        configs.append(kwargs["config"])
         return SimpleNamespace(text='{"product_questions":[{"user_turn":1,"summary":"Muốn tư vấn trực tiếp mẫu này"},{"user_turn":2,"summary":"Sai lượt"}]}')
 
     monkeypatch.setattr(service.settings, "GEMINI_API_KEY", "test-key")
@@ -318,6 +320,7 @@ def test_llm_product_question_is_bound_only_by_backend_turn(monkeypatch):
     assert "0901234567" not in prompts[0]
     assert "Nguyễn An" not in prompts[0]
     assert "5313" not in prompts[0]
+    assert "trích xuất nhu cầu tư vấn" in configs[0].system_instruction
 
 
 def test_legacy_snapshot_keeps_unlinked_question_without_guessing_product(monkeypatch):
