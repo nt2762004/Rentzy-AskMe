@@ -1,6 +1,7 @@
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from typing import Optional
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 class Settings(BaseSettings):
     ENVIRONMENT: str = "development"
@@ -49,7 +50,9 @@ class Settings(BaseSettings):
         "gemini-3.6-flash",
         "gemini-3.8-flash",
         "gemini-4-hydrogen",
+        "gemini-3.5-flash-lite",
     ]
+    VISUAL_LLM_EMERGENCY_FALLBACK_MODEL: str = "gemini-3.5-flash-lite"
     LLM_FALLBACK_TIMEOUT_SECONDS: float = Field(default=30.0, gt=0)
     EMBEDDING_MODEL_NAME: str = "gemini-embedding-2"
     EMBEDDING_DIMENSION: int = 3072
@@ -64,6 +67,11 @@ class Settings(BaseSettings):
     GOOGLE_OAUTH_REDIRECT_URI: Optional[str] = None
     GOOGLE_DRIVE_TOKEN_ENCRYPTION_KEY: Optional[str] = None
     CONSULTATION_EXPORT_RETENTION_DAYS: int = 90
+    CONSULTATION_RESPONSE_SLA_HOURS: int = Field(default=8, ge=1)
+    CONSULTATION_WORKDAY_START_HOUR: int = Field(default=9, ge=0, le=23)
+    CONSULTATION_WORKDAY_END_HOUR: int = Field(default=21, ge=1, le=24)
+    CONSULTATION_WORKING_DAYS: str = "0,1,2,3,4"
+    CONSULTATION_TIMEZONE: str = "Asia/Ho_Chi_Minh"
 
     # Catalog-first visual retrieval (production NumPy matrix)
     CATALOG_RETRIEVAL_ENABLED: bool = True
@@ -159,6 +167,17 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_runtime_contract(self):
+        if self.CONSULTATION_WORKDAY_START_HOUR >= self.CONSULTATION_WORKDAY_END_HOUR:
+            raise ValueError("Consultation workday start must be earlier than workday end")
+        working_days = {
+            value.strip() for value in self.CONSULTATION_WORKING_DAYS.split(",") if value.strip()
+        }
+        if not working_days or any(not value.isdigit() or not 0 <= int(value) <= 6 for value in working_days):
+            raise ValueError("CONSULTATION_WORKING_DAYS must contain weekday numbers from 0 to 6")
+        try:
+            ZoneInfo(self.CONSULTATION_TIMEZONE)
+        except ZoneInfoNotFoundError as exc:
+            raise ValueError("CONSULTATION_TIMEZONE must be a valid IANA timezone") from exc
         if self.META_CHANNEL_ENABLED:
             missing_meta = [
                 name

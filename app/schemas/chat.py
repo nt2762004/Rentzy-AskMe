@@ -55,6 +55,7 @@ class ChatResponse(BaseModel):
     intent_title: str = Field(..., description="Tên tiếng Việt hiển thị của Intent")
     confidence: float = Field(..., description="Độ tin cậy nhận diện Intent (0.00 -> 1.00)")
     reply_message: str = Field(..., description="Câu trả lời phản hồi cho khách hàng")
+    reply_error: Optional[str] = None
     visual_result_type: Optional[VisualResultType] = Field(
         default=None,
         description="Trạng thái kết quả tìm kiếm ảnh do backend xác định",
@@ -235,4 +236,5 @@ class ChatContactResponse(BaseModel):
     accepted: bool = True
     masked_phone: str
     reply_message: str
+    reply_error: Optional[str] = None
 

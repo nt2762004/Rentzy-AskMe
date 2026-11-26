@@ -20,7 +20,6 @@ from app.services.llm_prompt import (
     MAX_HISTORY_MESSAGES,
     build_agent_contents,
     reply_rejection_reason,
-    product_price_rejection_reason,
     trusted_product_urls,
 )
 
@@ -74,9 +73,6 @@ def test_reply_guard_rejects_unapproved_urls_html_and_customer_contact():
     assert reply_rejection_reason("Dạ mình đã giữ mẫu cho Nàng") == "unverified_action_claim"
     assert reply_rejection_reason("Chào Mai Linh", profile={"name": "Mai Linh"}) == "profile_value_in_reply"
     assert reply_rejection_reason("Gọi hotline 0798969040") is None
-    assert product_price_rejection_reason("Mẫu này thuê 100.000đ", [{"rental_price": 200000}]) == "unsupported_product_price"
-    assert product_price_rejection_reason("Mẫu này thuê 100k", [{"rental_price": 200000}]) == "unsupported_product_price"
-    assert product_price_rejection_reason("Mẫu này thuê 200.000đ", [{"rental_price": 200000}]) is None
 
 
 def test_catalog_tool_rejects_pii_bad_filters_and_limits_without_search():
@@ -117,8 +113,8 @@ def test_agents_pass_system_instructions_and_reject_external_link(monkeypatch):
         "message": "Tôi cần hỗ trợ", "sub_intent": "general", "retrieved_chunks": [],
         "chat_history": [], "is_first_turn": False,
     })
-    assert captures[0]["config"].system_instruction == OVERVIEW_SYSTEM_INSTRUCTION
-    assert captures[1]["config"].system_instruction == SUPPORT_SYSTEM_INSTRUCTION
+    assert OVERVIEW_SYSTEM_INSTRUCTION in captures[0]["config"].system_instruction
+    assert SUPPORT_SYSTEM_INSTRUCTION in captures[1]["config"].system_instruction
     assert "evil.example" not in overview["reply_message"]
     assert "evil.example" not in support["reply_message"]
 
@@ -135,7 +131,7 @@ def test_product_general_route_passes_system_instruction(monkeypatch):
         "message": "Tư vấn kiểu váy", "sub_intent": "general", "retrieved_chunks": [],
         "chat_history": [], "is_first_turn": False,
     })
-    assert capture["config"].system_instruction == PRODUCT_SYSTEM_INSTRUCTION
+    assert PRODUCT_SYSTEM_INSTRUCTION in capture["config"].system_instruction
     assert "kiểu dáng" in result["reply_message"]
 
 
@@ -212,12 +208,12 @@ def test_general_knowledge_route_uses_system_instruction(monkeypatch):
         capture.update(kwargs)
         return SimpleNamespace(text="Dạ, mình sẽ giải thích về chính sách cọc ạ.")
 
-    monkeypatch.setattr(graph_module.llm_service, "generate_content", generate_content)
+    monkeypatch.setattr(llm_service, "generate_content", generate_content)
     graph_module.retrieve_knowledge_node({
         "session_id": "test", "message": "Chính sách cọc?", "intent": "overview",
         "sub_intent": "deposit_policy", "chat_history": [], "is_first_turn": False,
     })
-    assert capture["config"].system_instruction == GENERAL_SYSTEM_INSTRUCTION
+    assert GENERAL_SYSTEM_INSTRUCTION in capture["config"].system_instruction
     assert "Cọc theo chính sách Rentzy" in capture["contents"]
     assert "Bạn là trợ lý Rentzy" not in capture["contents"]
 
@@ -236,7 +232,8 @@ def test_chat_http_error_does_not_echo_exception_content(monkeypatch, caplog):
     monkeypatch.setattr(reply_writer.llm_service, "generate_content", lambda **_: (_ for _ in ()).throw(RuntimeError("provider unavailable")))
     response = TestClient(app).post("/api/v1/chat", json={"session_id": "prompt-security-test", "message": "Tư vấn mẫu váy"})
     assert response.status_code == 200
-    assert "tư vấn" in response.json()["reply_message"]
+    assert response.json()["reply_message"] == ""
+    assert response.json()["reply_error"] == "reply_generation_failed"
     assert "private-token" not in response.text
     assert "private-token" not in caplog.text
 

@@ -27,8 +27,8 @@ from app.core.pii import (
 )
 from app.services.llm_prompt import redact_profile_values
 from app.services.turn_orchestrator import run_turn_tasks
-from app.services.reply_evidence import action_result_evidence
-from app.services.reply_writer import write_reply
+from app.services.reply_evidence import action_result_evidence, contact_recorded_evidence
+from app.services.reply_writer import ReplyWriterError, write_reply
 import uuid
 import logging
 
@@ -39,25 +39,32 @@ router = APIRouter(prefix="/chat", tags=["AskMe Conversation AI"])
 def _record_contact_confirmation(session_id: str, reply: str) -> None:
     """Keep the contact handoff visible when the website chat is restored."""
     session_service.add_message(session_id, role="user", content="[Khách đã cung cấp thông tin liên hệ]")
-    session_service.add_message(
-        session_id, role="assistant", content=reply, intent="contact_captured"
-    )
+    if reply:
+        session_service.add_message(
+            session_id, role="assistant", content=reply, intent="contact_captured"
+        )
 
 
-def _replace_last_assistant_reply(session_id: str, reply: str) -> None:
+def _replace_last_assistant_reply(session_id: str, reply: str, intent: str) -> None:
     session = session_service.get_session(session_id)
     if session.messages and session.messages[-1].role == "assistant":
-        session.messages[-1].content = reply
+        if reply:
+            session.messages[-1].content = reply
+        else:
+            session.messages.pop()
         session_service.save_session(session)
+    elif reply:
+        session_service.add_message(session_id, role="assistant", content=reply, intent=intent)
 
 
-def _contact_reply(question: str, session_id: str) -> str:
-    session = session_service.get_session(session_id)
-    return write_reply(question, [{
-        "kind": "identity_result", "status": "contact_recorded",
-        "masked_phone": mask_phone((session.user_profile or {}).get("phone")),
-        "follow_up_status": "queued_for_consultation",
-    }], agent="support", profile=session.user_profile)
+def _try_write_reply(question: str, evidence: list[dict], *, agent: str, profile=None) -> tuple[str, str | None]:
+    try:
+        return write_reply(question, evidence, agent=agent, profile=profile), None
+    except ReplyWriterError as exc:
+        return "", exc.code
+    except Exception as exc:
+        logger.error("[Chat:ReplyError] type=%s", type(exc).__name__)
+        return "", "reply_generation_failed"
 
 
 def _create_session(*, profile=None, is_guest=True) -> ChatInitResponse:
@@ -206,8 +213,7 @@ def submit_visual_contact(
         pending = session_service.get_session(req.session_id).pending_action
         if pending and pending.name == "request_consultation":
             session_service.set_pending_action(req.session_id, None)
-        reply = _contact_reply("Khách đã cung cấp thông tin liên hệ", req.session_id)
-        _record_contact_confirmation(req.session_id, reply)
+        session_service.add_message(req.session_id, role="user", content="[Khách đã cung cấp thông tin liên hệ]")
     except Exception as exc:
         logger.error("[ConsultationExport:ContactSessionFailed] Session=%s type=%s", req.session_id, type(exc).__name__)
         raise HTTPException(status_code=503, detail="Thông tin đã được tiếp nhận nhưng phiên chat chưa cập nhật được. Vui lòng thử lại.") from exc
@@ -215,7 +221,15 @@ def submit_visual_contact(
         enqueue_update(req.session_id)
     except Exception:
         logger.exception("[ConsultationExport:ContactUpdateEnqueueFailed] Session=%s", req.session_id)
-    return ChatContactResponse(masked_phone=mask_phone(req.phone), reply_message=reply)
+    reply, reply_error = _try_write_reply(
+        "Khách đã cung cấp thông tin liên hệ",
+        [contact_recorded_evidence(mask_phone(req.phone))],
+        agent="support",
+        profile=session_service.get_session(req.session_id).user_profile,
+    )
+    if reply:
+        session_service.add_message(req.session_id, role="assistant", content=reply, intent="contact_captured")
+    return ChatContactResponse(masked_phone=mask_phone(req.phone), reply_message=reply, reply_error=reply_error)
 
 
 def _capture_offered_contact(session_id: str, message: str, token: str | None) -> bool:
@@ -271,16 +285,12 @@ def chat_with_askme(
             )
             intent_code = action_workflow_service.intent_for(req.client_action)
             current_profile = session_service.get_session(active_session_id).user_profile
-            action_reply = write_reply(display_text, [
+            action_reply, reply_error = _try_write_reply(display_text, [
                 action_result_evidence(req.client_action, action_result)
             ], agent=intent_code if intent_code in {"product", "overview", "support", "booking"} else "general",
                 profile=current_profile)
-            session_service.add_message(
-                active_session_id,
-                role="assistant",
-                content=action_reply,
-                intent=intent_code,
-            )
+            if action_reply:
+                session_service.add_message(active_session_id, role="assistant", content=action_reply, intent=intent_code)
             try:
                 enqueue_update(active_session_id)
             except Exception:
@@ -298,6 +308,7 @@ def chat_with_askme(
                 intent_title=intent_info.get("title", "Thao tác nhanh"),
                 confidence=1.0,
                 reply_message=action_reply,
+                reply_error=reply_error,
                 actions=action_result.actions,
                 handled_by="action_workflow",
                 require_contact_info=action_result.status == "requires_information",
@@ -306,11 +317,17 @@ def chat_with_askme(
 
         message = req.message or ""
         if _capture_offered_contact(active_session_id, message, x_rentzy_session_token):
-            reply = _contact_reply(message, active_session_id)
+            current = session_service.get_session(active_session_id)
+            reply, reply_error = _try_write_reply(
+                message,
+                [contact_recorded_evidence(mask_phone((current.user_profile or {}).get("phone")))],
+                agent="support",
+                profile=current.user_profile,
+            )
             _record_contact_confirmation(active_session_id, reply)
             enqueue_update(active_session_id)
             return ChatResponse(session_id=active_session_id, intent="support", intent_title="Thông tin liên hệ",
-                                confidence=1.0, reply_message=reply,
+                                confidence=1.0, reply_message=reply, reply_error=reply_error,
                                 has_contact_info=True, identity_updated=True)
         identity_updated = False
         message_for_agent = message
@@ -350,11 +367,19 @@ def chat_with_askme(
                 "phone_format": "10 số, bắt đầu bằng 0",
                 "required_choices": ["Đồng ý", "Hủy"] if identity_flow.intent == "contact_update_confirmation" else [],
                 "available_actions": list(identity_flow.actions),
+                "missing_fields": list(identity_flow.missing_fields),
             }
+            if identity_flow.intent == "contact_captured" and current.consultation_requested:
+                identity_evidence.update(contact_recorded_evidence(
+                    mask_phone((current.user_profile or {}).get("phone"))
+                ))
             identity_evidence["kind"] = "identity_confirmation" if identity_evidence["required_choices"] else "identity_result"
-            identity_reply = write_reply(message, [identity_evidence], agent="support", profile=current.user_profile)
+            evidence = [identity_evidence]
+            if identity_flow.action_evidence:
+                evidence.append(identity_flow.action_evidence)
+            identity_reply, reply_error = _try_write_reply(message, evidence, agent="support", profile=current.user_profile)
             if identity_flow.message_saved:
-                _replace_last_assistant_reply(active_session_id, identity_reply)
+                _replace_last_assistant_reply(active_session_id, identity_reply, identity_flow.intent)
             if current.has_contact_info:
                 try:
                     enqueue_update(active_session_id)
@@ -366,6 +391,7 @@ def chat_with_askme(
                 intent_title="Thông tin liên hệ",
                 confidence=1.0,
                 reply_message=identity_reply,
+                reply_error=reply_error,
                 actions=list(identity_flow.actions),
                 require_contact_info=identity_flow.require_contact_info,
                 has_contact_info=current.has_contact_info,
@@ -391,15 +417,16 @@ def chat_with_askme(
             active_session_id, safe_message, dialogue_graph.invoke,
             profile=current_profile,
             record_asked=session_service.record_asked_products,
-            extra_evidence=[{"kind": "identity_result", "status": "contact_recorded"}] if identity_flow.resume_request else None,
+            extra_evidence=[contact_recorded_evidence()] if identity_flow.resume_request else None,
         )
 
         intent_code = graph_output.get("intent", "out_of_scope")
         intent_info = INTENT_CATALOG.get(intent_code, {})
         intent_title = intent_info.get("title", "Khác")
-        reply = graph_output.get("reply_message") or "Dạ mình chưa thể xác nhận câu trả lời lúc này. Nàng thử lại giúp mình nhé."
+        reply = graph_output.get("reply_message") or ""
         # 7. Ghi tin nhắn assistant vào Session Store và cập nhật current_intent
-        session_service.add_message(active_session_id, role="assistant", content=reply, intent=intent_code)
+        if reply:
+            session_service.add_message(active_session_id, role="assistant", content=reply, intent=intent_code)
         try:
             enqueue_update(active_session_id)
         except Exception:
@@ -420,6 +447,7 @@ def chat_with_askme(
             intent_title=intent_title,
             confidence=round(float(graph_output.get("confidence", 1.0)), 2),
             reply_message=reply,
+            reply_error=graph_output.get("reply_error"),
             visual_result_type=graph_output.get("visual_result_type"),
             need_clarification=bool(graph_output.get("need_clarification", False)),
             suggest_sales=bool(graph_output.get("suggest_sales", False)),

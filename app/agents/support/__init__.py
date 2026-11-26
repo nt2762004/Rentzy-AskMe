@@ -23,7 +23,6 @@ from app.agents.support.prompts import (
     ZALO_URL,
     FANPAGE_URL,
     SUPPORT_SUB_INTENTS,
-    SUPPORT_FALLBACK_REPLY,
     build_support_prompt,
 )
 from app.agents.support.nodes import (
@@ -41,7 +40,6 @@ __all__ = [
     "ZALO_URL",
     "FANPAGE_URL",
     "SUPPORT_SUB_INTENTS",
-    "SUPPORT_FALLBACK_REPLY",
     "build_support_prompt",
     "analyze_support_query_node",
     "retrieve_support_knowledge_node",

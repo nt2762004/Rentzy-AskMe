@@ -7,8 +7,7 @@ from typing import Any, Dict
 
 from app.agents.booking.state import BookingAgentState
 from app.agents.booking.prompts import (
-    BOOKING_RENTAL_REPLY,
-    MEMBERSHIP_ENROLL_REPLY,
+    HOTLINE_NUMBER,
 )
 
 logger = logging.getLogger(__name__)
@@ -33,32 +32,25 @@ def analyze_booking_query_node(state: BookingAgentState) -> Dict[str, Any]:
 
 
 def generate_booking_response_node(state: BookingAgentState) -> Dict[str, Any]:
-    """
-    Phản hồi thông tin tính năng Booking / Enroll (Upcoming) kèm hướng dẫn hotline/showroom.
-    """
+    """Provide booking status to the shared reply writer."""
+    if not state.get("collect_evidence"):
+        from app.services.reply_writer import render_node_evidence
+        result = generate_booking_response_node({**state, "collect_evidence": True})
+        return render_node_evidence(state, result, agent="booking")
     booking_type = state.get("booking_type", "rental_booking")
-    if state.get("collect_evidence"):
-        return {
-            "reply_message": "",
-            "reply_evidence": {
-                "kind": "booking", "booking_type": booking_type,
-                "chat_feature_status": "not_available",
-                "hotline": "0798969040",
-                "showroom": "51 đường số 41, phường Khánh Hội, TP. Hồ Chí Minh",
-            },
-            "suggest_sales": False, "suggested_options": None,
-            "handled_by": "booking_agent",
-        }
-    if booking_type == "membership_enrollment":
-        reply = MEMBERSHIP_ENROLL_REPLY
-        suggested = ["Xem quyền lợi gói Membership", "Tìm hiểu chính sách thuê", "Gặp chuyên viên tư vấn"]
-    else:
-        reply = BOOKING_RENTAL_REPLY
-        suggested = ["Tìm mẫu váy khác", "Xem bảng giá thuê", "Chính sách đặt cọc"]
-
     return {
-        "reply_message": reply,
-        "suggest_sales": True,
-        "suggested_options": None,
+        "reply_message": "",
+        "reply_evidence": {
+            "kind": "booking", "booking_type": booking_type,
+            "chat_feature_status": "not_available",
+            "consultation_available": True,
+            "consultation_purpose": (
+                "Hỗ trợ đặt thuê với nhân viên Rentzy"
+                if booking_type == "rental_booking"
+                else "Hỗ trợ đăng ký gói với nhân viên Rentzy"
+            ),
+            "hotline": HOTLINE_NUMBER,
+        },
+        "suggest_sales": False, "suggested_options": None,
         "handled_by": "booking_agent",
     }

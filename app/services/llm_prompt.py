@@ -164,29 +164,3 @@ def reply_rejection_reason(
             if (len(value) >= 5 or " " in value) and value.casefold() in reply.casefold():
                 return "profile_value_in_reply"
     return None
-
-
-def product_price_rejection_reason(reply: str, products: Sequence[Mapping[str, Any]]) -> str | None:
-    """Keep prose prices within backend-selected catalog values."""
-    allowed: set[int] = set()
-    for product in products:
-        for key in ("rental_price", "sale_price", "brand_price"):
-            try:
-                value = int(product.get(key))
-            except (TypeError, ValueError, OverflowError):
-                continue
-            if value > 0:
-                allowed.add(value)
-    for match in _PRICE_RE.finditer(reply):
-        value = int(re.sub(r"\D", "", match.group(1)))
-        if value not in allowed:
-            return "unsupported_product_price"
-    for match in _SHORT_PRICE_RE.finditer(reply):
-        multiplier = 1_000 if match.group(2).lower() in {"k", "nghìn", "ngàn"} else 1_000_000
-        try:
-            value = round(float(match.group(1).replace(",", ".")) * multiplier)
-        except (ValueError, OverflowError):
-            return "unsupported_product_price"
-        if value not in allowed:
-            return "unsupported_product_price"
-    return None

@@ -54,13 +54,6 @@ SUPPORT_SUB_INTENT_FOCUS: Dict[str, str] = {
     ),
 }
 
-SUPPORT_FALLBACK_REPLY = (
-    "Dạ Nàng! Để được hỗ trợ trực tiếp và nhanh nhất từ đội ngũ chăm sóc khách hàng Rentzy, Nàng có thể liên hệ qua:\n\n"
-    f"- Hotline: {HOTLINE_NUMBER}\n"
-    f"- Địa chỉ Showroom: {SHOWROOM_ADDRESS}"
-)
-
-
 def build_support_prompt(
     context_str: str,
     message: str,

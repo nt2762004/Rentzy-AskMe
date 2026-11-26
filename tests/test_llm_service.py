@@ -31,17 +31,30 @@ def test_visual_pool_never_uses_general_fallbacks():
     ):
         assert llm_service.get_model_pool(
             primary_model="gemini-3.5-flash",
-            fallback_models=["gemini-3.6-flash", "gemini-3.8-flash", "gemini-4-hydrogen"],
+            fallback_models=["gemini-3.6-flash", "gemini-3.8-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite"],
         ) == [
             "gemini-3.5-flash",
             "gemini-3.6-flash",
             "gemini-3.8-flash",
             "gemini-4-hydrogen",
+            "gemini-3.5-flash-lite",
         ]
         assert llm_service.get_model_pool(
             primary_model="",
             fallback_models=["gemini-3.6-flash"],
         ) == ["gemini-3.6-flash"]
+
+
+def test_visual_emergency_fallback_is_appended_to_legacy_pool():
+    legacy_pool = ["gemini-3.6-flash", "gemini-3.8-flash", "gemini-4-hydrogen"]
+    assert llm_service.get_model_pool(
+        primary_model="gemini-3.5-flash",
+        fallback_models=[*legacy_pool, settings.VISUAL_LLM_EMERGENCY_FALLBACK_MODEL],
+    ) == [
+        "gemini-3.5-flash",
+        *legacy_pool,
+        "gemini-3.5-flash-lite",
+    ]
 
 
 def test_empty_model_pool_fails_explicitly():
@@ -93,6 +106,45 @@ def test_llm_service_failover_on_gemini_server_error_500():
     assert [call.kwargs["model"] for call in mock_client.models.generate_content.call_args_list] == [
         "gemini-3.1-flash-lite", "gemini-3.5-flash-lite",
     ]
+
+
+def test_provider_error_diagnostics_are_sanitized(caplog):
+    mock_client = MagicMock()
+    mock_client.models.generate_content.side_effect = [
+        errors.ServerError(
+            503,
+            {
+                "error": {
+                    "code": 503,
+                    "message": "This model is currently experiencing high demand. secret-prompt",
+                }
+            },
+        ),
+        MagicMock(text="fallback ok"),
+    ]
+
+    with patch.object(llm_service, "_client", mock_client), caplog.at_level("WARNING"):
+        result = llm_service.generate_content(
+            "private customer message",
+            primary_model="gemini-3.5-flash",
+            fallback_models=["gemini-3.5-flash-lite"],
+        )
+
+    assert result.text == "fallback ok"
+    assert "status=503" in caplog.text
+    assert "reason=high_demand" in caplog.text
+    assert "secret-prompt" not in caplog.text
+    assert "private customer message" not in caplog.text
+
+
+def test_provider_deadline_is_distinct_from_client_timeout():
+    provider_error = errors.ServerError(
+        504,
+        {"error": {"code": 504, "message": "DEADLINE_EXCEEDED"}},
+    )
+    assert llm_service._error_status_code(provider_error) == 504
+    assert llm_service._error_reason(provider_error) == "provider_deadline"
+    assert llm_service._error_reason(TimeoutError("local timeout")) == "client_timeout"
 
 
 def test_visual_failover_does_not_downgrade_to_general_model():

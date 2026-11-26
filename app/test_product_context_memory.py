@@ -84,6 +84,72 @@ def test_unique_code_prefix_and_ambiguous_prefix():
     assert len(resolve_product_references("mã mon", contexts).ambiguous_products) == 2
 
 
+def test_informal_code_stem_selects_displayed_recommendation():
+    contexts = [_group("visual_recommendation",
+        {"product_id": "6426", "name": "JOSEP10 - Đầm lưới", "display_kind": "recommendation"},
+        {"product_id": "10879", "name": "LAVIE20* - Đầm ngắn tà dài", "display_kind": "recommendation"},
+        {"product_id": "4090", "name": "Áo croptop cúp ngực", "display_kind": "recommendation"},
+        turn=1)]
+    selected = resolve_product_references("mẫu lavie kia giống ảnh hơn", contexts)
+    assert _ids(selected.referenced_products) == ["10879"]
+    assert selected.referenced_products[0]["display_kind"] == "recommendation"
+    assert _ids(resolve_product_references("lavie kia", contexts).referenced_products) == ["10879"]
+
+
+def test_informal_code_prefix_never_guesses_between_distinct_models():
+    contexts = [_group("visual_recommendation",
+        {"product_id": "10879", "name": "LAVIE20 - Dress"},
+        {"product_id": "10880", "name": "LAVIE21 - Dress"}, turn=1)]
+    resolution = resolve_product_references("mẫu lavie kia", contexts)
+    assert not resolution.referenced_products
+    assert _ids(resolution.ambiguous_products) == ["10879", "10880"]
+
+
+def test_selected_recommendation_is_reference_evidence_not_new_search():
+    from app.agents.product.nodes import generate_product_response_node
+
+    selected = {"product_id": "10879", "name": "LAVIE20* - Dress", "display_kind": "recommendation"}
+    result = generate_product_response_node({
+        "message": "mẫu lavie kia giống ảnh hơn",
+        "sub_intent": "image_inquiry",
+        "collect_evidence": True,
+        "referenced_products": [selected],
+        "products": [],
+    })
+    assert result["reply_evidence"] == {
+        "kind": "product_reference", "status": "found", "products": [selected],
+    }
+    assert result["need_clarification"] is False
+
+
+def test_recommendation_followup_resolves_from_session_without_full_code(monkeypatch):
+    from app.graph import dialogue_graph as graph
+    from app.agents.product.nodes import analyze_product_query_node, generate_product_response_node
+
+    monkeypatch.setattr(SessionService, "_init_redis", lambda self: None)
+    service = SessionService()
+    monkeypatch.setattr(graph, "session_service", service)
+    service.add_product_context("chat-recommendation-followup", [
+        {"product_id": "6426", "name": "JOSEP10 - Dress", "display_kind": "recommendation"},
+        {"product_id": "10879", "name": "LAVIE20* - Dress", "display_kind": "recommendation"},
+    ], source="visual_recommendation")
+    message = "mẫu lavie kia giống ảnh hơn"
+    prepared = graph.preprocess_input_node({
+        "session_id": "chat-recommendation-followup", "message": message,
+    })
+    analyzed = analyze_product_query_node({
+        **prepared, "message": message, "classification_status": "success",
+    })
+    result = generate_product_response_node({
+        **prepared, **analyzed, "message": message, "collect_evidence": True,
+        "products": [],
+    })
+    assert _ids(prepared["referenced_products"]) == ["10879"]
+    assert result["reply_evidence"]["kind"] == "product_reference"
+    assert _ids(result["reply_evidence"]["products"]) == ["10879"]
+    assert len(service.get_session("chat-recommendation-followup").product_contexts) == 1
+
+
 def test_product_code_correction_preprocess_does_not_crash(monkeypatch):
     from app.graph import dialogue_graph as graph
     monkeypatch.setattr(SessionService, "_init_redis", lambda self: None)
@@ -130,6 +196,8 @@ def test_chat_api_returns_replayed_image_card(monkeypatch):
     from types import SimpleNamespace
     from app.api.v1 import chat as chat_api
     from app.graph import dialogue_graph as graph
+    from app.services import reply_writer
+    monkeypatch.setattr(reply_writer.llm_service, "generate_content", lambda **_: _model_reply("Đây là ảnh mẫu bạn hỏi."))
     monkeypatch.setattr(SessionService, "_init_redis", lambda self: None)
     service = SessionService()
     monkeypatch.setattr(graph, "session_service", service)
@@ -162,7 +230,7 @@ def test_image_followup_asks_when_displayed_cards_are_ambiguous(monkeypatch):
         {"product_id": "2", "name": "Second", "primary_image_url": "https://img.rentzy.vn/2.jpg"},
     ], source="visual_search")
     output = graph.dialogue_graph.invoke({
-        "session_id": "chat-image-ambiguous", "message": "cho tôi xem hình mẫu đó",
+        "session_id": "chat-image-ambiguous", "message": "cho tôi xem hình mẫu đó", "collect_evidence": True,
     })
     assert output["need_clarification"] is True
     assert not output.get("products")
@@ -179,7 +247,7 @@ def test_image_followup_selects_an_explicit_display_position(monkeypatch):
         {"product_id": "2", "name": "Second", "primary_image_url": "https://img.rentzy.vn/2.jpg"},
     ], source="visual_search")
     output = graph.dialogue_graph.invoke({
-        "session_id": "chat-image-position", "message": "cho tôi xem hình mẫu thứ 2",
+        "session_id": "chat-image-position", "message": "cho tôi xem hình mẫu thứ 2", "collect_evidence": True,
     })
     assert _ids(output["products"]) == ["2"]
     assert len(service.get_session("chat-image-position").product_contexts) == 1
@@ -188,7 +256,7 @@ def test_image_followup_selects_an_explicit_display_position(monkeypatch):
 def test_image_followup_uses_catalog_only_when_snapshot_has_no_image(monkeypatch):
     from app.agents.product import nodes
     card = {"product_id": "9049", "name": "MONT25", "product_detail_url": "https://rentzy.vn/mont25"}
-    state = {"sub_intent": "product_image", "referenced_products": [card]}
+    state = {"sub_intent": "product_image", "referenced_products": [card], "collect_evidence": True}
     monkeypatch.setattr(nodes.rentzy_catalog_service, "get_product_by_id", lambda _: {
         "product_id": "9049", "primary_image_url": "https://img.rentzy.vn/current.jpg",
     })
@@ -197,8 +265,8 @@ def test_image_followup_uses_catalog_only_when_snapshot_has_no_image(monkeypatch
     monkeypatch.setattr(nodes.rentzy_catalog_service, "get_product_by_id", lambda _: (_ for _ in ()).throw(RuntimeError("catalog unavailable")))
     unavailable = nodes.generate_product_response_node(state)
     assert unavailable["products"] == []
-    assert "chưa có ảnh" in unavailable["reply_message"]
-    assert "https://rentzy.vn/mont25" in unavailable["reply_message"]
+    assert unavailable["reply_evidence"]["status"] == "unavailable"
+    assert unavailable["reply_evidence"]["detail_url"] == "https://rentzy.vn/mont25"
 
 
 def test_name_and_latest_reference_use_displayed_catalog_only():
@@ -430,8 +498,8 @@ def test_history_list_is_grounded_and_out_of_range_does_not_reuse_focus(monkeypa
     message = "các mẫu tôi vừa tra là gì"
     prepared = graph.preprocess_input_node({"session_id": "chat-history-list", "message": message})
     classified = graph.classify_intent_node({**prepared, "session_id": "chat-history-list", "message": message})
-    reply = nodes.generate_product_response_node({**classified, "message": message})["reply_message"]
-    assert "1. **First**" in reply and "2. **Second**" in reply
+    evidence = nodes.generate_product_response_node({**classified, "message": message, "collect_evidence": True})["reply_evidence"]
+    assert [item["name"] for item in evidence["products"]] == ["First", "Second"]
     invalid = graph.preprocess_input_node({"session_id": "chat-history-list", "message": "mẫu 9 giá bao nhiêu"})
     assert not invalid["referenced_products"]
     assert invalid["reference_reason"] == "unresolved_ordinal"
@@ -521,12 +589,12 @@ def test_price_followup_asks_when_multiple_cards_or_price_missing(monkeypatch):
     analyzed = nodes.analyze_product_query_node(state)
     assert len(classified["ambiguous_products"]) == 2
     assert analyzed["sub_intent"] == "product_reference_ambiguous"
-    assert "mẫu nào" in nodes.generate_product_response_node({**state, **analyzed})["reply_message"]
+    assert nodes.generate_product_response_node({**state, **analyzed, "collect_evidence": True})["reply_evidence"]["kind"] == "product_reference_ambiguous"
 
     unknown = {"message": "giá thuê nhiu", "sub_intent": "product_price", "referenced_products": [
         {"product_id": "3", "name": "Third"},
     ]}
-    assert "chưa xác minh" in nodes.generate_product_response_node(unknown)["reply_message"]
+    assert nodes.generate_product_response_node({**unknown, "collect_evidence": True})["reply_evidence"]["status"] == "found"
 
 
 def test_all_product_sub_intents_skip_qdrant(monkeypatch):

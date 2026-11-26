@@ -179,12 +179,14 @@ def visual_product_search(
             agent_output.get("recommendation_products") or []
         )[:max_results]
         visual_result_type = agent_output.get("visual_result_type")
+        visual_search_issue = agent_output.get("visual_search_issue")
         response = VisualSearchResponse(
             session_id=session_id,
             intent="product_search",
             intent_title="Tư vấn Trang phục bằng Hình ảnh",
             reply_message=reply_message,
             visual_result_type=visual_result_type,
+            visual_search_issue=visual_search_issue,
             total_found=len(products),
             products=products,
             recommendation_products=recommendation_products,
@@ -237,6 +239,7 @@ def visual_product_search(
             visual_search_completed=True,
             initial_evidence={
                 "kind": "visual_search", "status": visual_result_type or "unavailable",
+                "visual_search_issue": visual_search_issue,
                 "products": reply_cards(products),
                 "recommendation_products": reply_cards(recommendation_products),
             },
@@ -244,6 +247,7 @@ def visual_product_search(
         )
         reply_message = turn_output["reply_message"]
         response.reply_message = reply_message
+        response.reply_error = turn_output.get("reply_error")
         response.actions = turn_output.get("actions") or []
         response.require_contact_info = bool(turn_output.get("require_contact_info"))
         response.offer_contact = bool(turn_output.get("offer_contact"))
@@ -260,9 +264,10 @@ def visual_product_search(
             if not any(card.product_id == extra.product_id for card in response.products + response.recommendation_products):
                 response.recommendation_products.append(extra)
 
-        session_service.add_message(
-            session_id, role="assistant", content=reply_message, intent="product_search",
-        )
+        if reply_message:
+            session_service.add_message(
+                session_id, role="assistant", content=reply_message, intent="product_search",
+            )
 
         if session_service.get_session(session_id).consultation_requested:
             try:

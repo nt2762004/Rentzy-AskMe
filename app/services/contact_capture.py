@@ -150,16 +150,3 @@ def capture_contact(
         missing_fields=missing,
         invalid_phone=invalid_phone,
     )
-
-
-def build_contact_prompt(result: ContactCaptureResult) -> str:
-    if result.invalid_phone and "phone" in result.missing_fields:
-        return (
-            "Số điện thoại Nàng vừa gửi chưa đúng định dạng.\n\n"
-            "• Vui lòng nhập đủ 10 số\n"
-            "• Bắt đầu bằng số 0\n\n"
-            "Nàng gửi lại số điện thoại giúp Rentzy nhé ạ."
-        )
-    if "phone" in result.missing_fields:
-        return "Bạn có thể để lại số điện thoại 10 số để Rentzy hỗ trợ tiếp; tên và email là tùy chọn. Bạn vẫn có thể tiếp tục chat bình thường."
-    return ""

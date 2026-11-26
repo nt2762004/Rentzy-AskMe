@@ -126,7 +126,7 @@ class MetaService:
         - Gửi câu trả lời về cho khách qua Meta Send API.
         """
         import asyncio
-        from app.services.reply_writer import write_reply
+        from app.services.reply_writer import ReplyWriterError, write_reply
         from app.services.turn_orchestrator import run_turn_tasks
         from app.core.pii import mask_phone
 
@@ -138,6 +138,7 @@ class MetaService:
             redact_pii_for_llm(message_text),
         )
 
+        identity_flow = None
         try:
             # 1. Bật typing indicator (đang soạn tin...)
             asyncio.run(self.send_sender_action(sender_id, "typing_on"))
@@ -147,7 +148,7 @@ class MetaService:
             if identity_flow.handled:
                 current = session_service.get_session(session_id)
                 choices = ["Đồng ý", "Hủy"] if identity_flow.intent == "contact_update_confirmation" else []
-                reply = write_reply(message_text, [{
+                identity_evidence = {
                     "kind": "identity_confirmation" if choices else "identity_result",
                     "status": identity_flow.intent,
                     "identity_updated": identity_flow.identity_updated,
@@ -155,10 +156,16 @@ class MetaService:
                     "candidate_masked": (current.profile_update or {}).get("candidate_masked"),
                     "phone_format": "10 số, bắt đầu bằng 0",
                     "required_choices": choices,
-                }], agent="support", profile=current.user_profile)
+                }
+                evidence = [identity_evidence]
+                if identity_flow.action_evidence:
+                    evidence.append(identity_flow.action_evidence)
+                reply = write_reply(message_text, evidence, agent="support", profile=current.user_profile)
                 if current.messages and current.messages[-1].role == "assistant":
                     current.messages[-1].content = reply
                     session_service.save_session(current)
+                else:
+                    session_service.add_message(session_id, role="assistant", content=reply, intent=identity_flow.intent)
                 asyncio.run(self.send_text_message(sender_id, reply))
                 return
             if identity_flow.resume_request:
@@ -180,15 +187,13 @@ class MetaService:
             )
 
             intent_code = graph_output.get("intent", "out_of_scope")
-            reply = graph_output.get(
-                "reply_message",
-                "Dạ mình chưa thể xác nhận câu trả lời lúc này. Nàng thử lại giúp mình nhé.",
-            )
+            reply = graph_output.get("reply_message") or ""
             suggested_options = graph_output.get("suggested_options")
             handled_by = graph_output.get("handled_by", "supervisor")
 
             # 4. Ghi nhận tin nhắn bot vào session
-            session_service.add_message(session_id, role="assistant", content=reply, intent=intent_code)
+            if reply:
+                session_service.add_message(session_id, role="assistant", content=reply, intent=intent_code)
 
             logger.info(
                 "[MetaService:Processed] Intent: [%s] | Handled By: [%s] | Options: %s",
@@ -198,11 +203,22 @@ class MetaService:
             )
 
             # 5. Gửi câu trả lời về lại Meta Messenger / Instagram
-            asyncio.run(self.send_text_message(sender_id, reply, quick_replies=suggested_options))
+            if reply:
+                asyncio.run(self.send_text_message(sender_id, reply, quick_replies=suggested_options))
+            else:
+                asyncio.run(self.send_text_message(sender_id, "Lỗi tạo câu trả lời (reply_generation_failed)."))
 
+        except ReplyWriterError:
+            logger.warning("[MetaService] reply_generation_failed")
+            if identity_flow and identity_flow.handled and identity_flow.message_saved:
+                current = session_service.get_session(session_id)
+                if current.messages and current.messages[-1].role == "assistant":
+                    current.messages.pop()
+                    session_service.save_session(current)
+            asyncio.run(self.send_text_message(sender_id, "Lỗi tạo câu trả lời (reply_generation_failed)."))
         except Exception as exc:
             logger.error("[MetaService] Lỗi khi xử lý tin nhắn Meta: %s", exc, exc_info=True)
-            fallback_msg = "Dạ Rentzy hiện đang bận xử lý, Nàng vui lòng gửi lại tin nhắn sau giây lát nhé ạ!"
+            fallback_msg = "Lỗi xử lý yêu cầu (service_error)."
             try:
                 asyncio.run(self.send_text_message(sender_id, fallback_msg))
             except Exception:

@@ -46,6 +46,10 @@ class VisualSearchResponse(BaseModel):
     intent: str = Field(default="product_search", description="Mã Intent")
     intent_title: str = Field(default="Tìm kiếm Trang phục bằng Hình ảnh", description="Tên Intent")
     reply_message: str = Field(..., description="Lời thoại tư vấn của AI")
+    reply_error: Optional[str] = None
+    visual_search_issue: Optional[Literal[
+        "verification_unavailable", "retrieval_unavailable", "processing_unavailable",
+    ]] = None
     visual_result_type: Optional[VisualResultType] = Field(
         default=None,
         description="Trạng thái kết quả catalog; null khi dịch vụ thị giác không khả dụng",

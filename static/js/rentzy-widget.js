@@ -2068,9 +2068,7 @@
       }
     } catch (error) {
       console.warn("[RentzyWidget:ResetFailed]", error);
-      appendBotResponse({
-        reply_message: "Rentzy chưa thể làm mới cuộc trò chuyện lúc này. Lịch sử hiện tại vẫn được giữ nguyên, Nàng vui lòng thử lại nhé!"
-      });
+      appendServiceError("Không làm mới được cuộc trò chuyện. Vui lòng thử lại.");
     } finally {
       setSending(false);
     }
@@ -2169,6 +2167,12 @@
      APPEND BOT RESPONSE (WITH PRODUCT CARDS SUPPORT)
      ============================================================ */
 
+  function appendServiceError(message = "Không tạo được câu trả lời. Vui lòng thử lại.") {
+    hideVisualProgress();
+    hideTyping();
+    appendRenderedMessage(`<div class="rw-msg rw-msg-error" role="alert">${esc(message)}</div>`);
+  }
+
   function appendBotResponse(data) {
     hideVisualProgress();
     hideTyping();
@@ -2184,9 +2188,14 @@
       visualResultLabels,
       data.visual_result_type
     ) ? data.visual_result_type : null;
-    const visualResultLabel = visualResultType
-      ? visualResultLabels[visualResultType]
-      : "";
+    const visualSearchIssue = data.visual_search_issue;
+    const visualResultLabel = visualSearchIssue === "verification_unavailable"
+      ? "Chưa xác nhận được mẫu · Gợi ý sản phẩm tương tự"
+      : visualSearchIssue
+        ? "Tìm kiếm hình ảnh tạm gián đoạn"
+        : visualResultType
+          ? visualResultLabels[visualResultType]
+          : "";
     let replyMessage = data.reply_message || "";
     const markdownHeading = visualResultLabel ? `**${visualResultLabel}**` : "";
     if (markdownHeading && replyMessage.trimStart().startsWith(markdownHeading)) {
@@ -2198,8 +2207,8 @@
     }
     const linkedMapUrls = new Set();
     const text = renderMarkdown(replyMessage, linkedMapUrls);
-    const visualResultHtml = visualResultType
-      ? `<div class="rw-visual-result rw-visual-result-${esc(visualResultType)}">${esc(visualResultLabel)}</div>`
+    const visualResultHtml = visualResultLabel
+      ? `<div class="rw-visual-result rw-visual-result-${esc(visualResultType || "unavailable")}">${esc(visualResultLabel)}</div>`
       : "";
 
     let productsHtml = "";
@@ -2397,7 +2406,12 @@
       </div>
     `;
 
-    appendRenderedMessage(`<div class="rw-msg rw-msg-bot">${inner}</div>`);
+    if (replyMessage || visualResultType || productsHtml || recommendationProductsHtml ||
+        (Array.isArray(data.actions) && data.actions.length) ||
+        (Array.isArray(data.suggested_options) && data.suggested_options.length)) {
+      appendRenderedMessage(`<div class="rw-msg rw-msg-bot">${inner}</div>`);
+    }
+    if (data.reply_error) appendServiceError();
 
   }
 
@@ -2437,10 +2451,7 @@
       if (data.identity_updated && widgetRoot()) widgetRoot().contactFormVisible = false;
       else if (data.offer_contact || data.require_contact_info) showContactForm();
     } catch (_) {
-      appendBotResponse({
-        reply_message:
-          "Dạ hiện tại kết nối máy chủ đang bận. Nàng vui lòng thử lại sau nhé ạ."
-      });
+      appendServiceError("Không kết nối được với máy chủ. Vui lòng thử lại.");
     } finally {
       setSending(false);
     }
@@ -2502,7 +2513,8 @@
       const result = await response.json();
       if (!result.accepted) throw new Error("Contact was not accepted");
       root.contactFormVisible = false;
-      appendBotResponse({ reply_message: result.reply_message || "Cảm ơn bạn. Thông tin của bạn đã được ghi nhận." });
+      if (result.reply_message) appendBotResponse(result);
+      if (result.reply_error) appendServiceError("Đã ghi nhận thông tin liên hệ, nhưng không tạo được câu trả lời.");
     } catch (error) {
       root.contactError = error?.userMessage || "Không kết nối được để ghi nhận thông tin. Bạn thử lại sau nhé.";
       console.warn("[RentzyWidget:ContactSubmitFailed]", error?.message || "network_error");
@@ -2581,11 +2593,9 @@
           String(err).includes("504")
         );
         const errMsg = isTimeout
-          ? "Dạ hệ thống tìm kiếm hình ảnh phản hồi hơi lâu do đường truyền mạng quốc tế. Nàng vui lòng thử gửi lại ảnh sau nhé ạ."
-          : "Dạ hiện tại kết nối tìm kiếm hình ảnh đang bận. Nàng vui lòng thử lại sau nhé ạ.";
-        appendBotResponse({
-          reply_message: errMsg
-        });
+          ? "Tìm kiếm ảnh quá thời gian. Vui lòng thử lại."
+          : "Không kết nối được với dịch vụ tìm kiếm ảnh. Vui lòng thử lại.";
+        appendServiceError(errMsg);
       }
     } finally {
       clearTimeout(timeoutId);

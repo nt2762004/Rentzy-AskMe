@@ -18,7 +18,7 @@ def handle_get_showroom_address(
         status="success",
         response_code="SHOWROOM_ADDRESS_READY",
         data={"address": SHOWROOM_ADDRESS, "map_url": SHOWROOM_MAPS_URL},
-        reply_message="Nàng có thể ghé showroom Rentzy theo địa chỉ bên dưới nhé ạ.",
+        reply_message="",
         actions=[
             {
                 "type": "open_map",

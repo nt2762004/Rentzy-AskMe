@@ -195,7 +195,7 @@ def test_contact_endpoint_records_phone_only_after_visual_search(monkeypatch):
 
     calls = []
     session = SessionState(session_id="chat_one", visual_searches=[{"products": []}], contact_invited=True)
-    monkeypatch.setattr(chat_api, "_contact_reply", lambda *_: "Dạ, Rentzy đã ghi nhận thông tin liên hệ của Nàng ạ.")
+    monkeypatch.setattr(chat_api, "_try_write_reply", lambda *_, **__: ("Dạ, Rentzy đã ghi nhận thông tin liên hệ của Nàng ạ.", None))
     monkeypatch.setattr(drive_oauth, "ready", lambda: False)
     monkeypatch.setattr(chat_api, "require_session_access", lambda *_: None)
     monkeypatch.setattr(chat_api, "validate_session_token", lambda *_: True)
@@ -216,9 +216,10 @@ def test_contact_endpoint_records_phone_only_after_visual_search(monkeypatch):
 
 def test_typed_phone_uses_same_confirmation_and_persists_it(monkeypatch):
     session = SessionState(session_id="chat_one")
-    monkeypatch.setattr(chat_api, "_contact_reply", lambda *_: "Dạ, Rentzy đã ghi nhận thông tin liên hệ của Nàng ạ.")
+    monkeypatch.setattr(chat_api, "_try_write_reply", lambda *_, **__: ("Dạ, Rentzy đã ghi nhận thông tin liên hệ của Nàng ạ.", None))
     monkeypatch.setattr(chat_api, "require_session_access", lambda *_: None)
     monkeypatch.setattr(chat_api, "_capture_offered_contact", lambda *args: True)
+    monkeypatch.setattr(chat_api.session_service, "get_session", lambda _: session)
     monkeypatch.setattr(chat_api.session_service, "add_message", lambda _, role, content, **kwargs: session.messages.append(ChatMessage(role=role, content=content)))
     monkeypatch.setattr(chat_api, "enqueue_update", lambda *args, **kwargs: None)
 
@@ -227,6 +228,27 @@ def test_typed_phone_uses_same_confirmation_and_persists_it(monkeypatch):
     assert response.reply_message == "Dạ, Rentzy đã ghi nhận thông tin liên hệ của Nàng ạ."
     assert response.has_contact_info is True
     assert session.messages[-1].content == response.reply_message
+
+
+def test_contact_is_accepted_even_when_reply_writer_fails(monkeypatch):
+    session = SessionState(session_id="chat_reply_failure", visual_searches=[{"products": []}], contact_invited=True)
+    monkeypatch.setattr(chat_api, "require_session_access", lambda *_: None)
+    monkeypatch.setattr(chat_api, "validate_session_token", lambda *_: True)
+    monkeypatch.setattr(chat_api.session_service, "get_session", lambda _: session)
+    monkeypatch.setattr(chat_api.session_service, "set_user_profile", lambda *_, **__: None)
+    monkeypatch.setattr(chat_api.session_service, "mark_consultation_requested", lambda *_: None)
+    monkeypatch.setattr(chat_api.session_service, "add_message", lambda _, role, content, **__: session.messages.append(ChatMessage(role=role, content=content)))
+    monkeypatch.setattr(chat_api, "enqueue_contact", lambda *_, **__: None)
+    monkeypatch.setattr(chat_api, "enqueue_update", lambda *_: None)
+    monkeypatch.setattr(chat_api, "_try_write_reply", lambda *_, **__: ("", "reply_generation_failed"))
+
+    response = chat_api.submit_visual_contact(
+        ChatContactRequest(session_id="chat_reply_failure", phone="0901234567"), "token",
+    )
+    assert response.accepted is True
+    assert response.reply_message == ""
+    assert response.reply_error == "reply_generation_failed"
+    assert all(message.role != "assistant" for message in session.messages)
 
 
 def test_contact_endpoint_does_not_confirm_when_recording_fails(monkeypatch, caplog):
@@ -313,8 +335,10 @@ def test_txt_binds_each_question_to_its_resolved_product(monkeypatch):
     row = ConsultationExport(session_id=session.session_id, phone="0901234567", snapshot=snapshot)
     txt = service._render_txt(row)
 
-    assert "Mã 10879 — LAVIE20: Khách muốn nhân viên tư vấn mẫu này" in txt
-    assert "Mã 5313 — AZURE1: Khách muốn nhân viên tư vấn mẫu này" in txt
+    assert "- [ƯU TIÊN TƯ VẤN] LAVIE20 (mã 10879)" in txt
+    assert "- [ƯU TIÊN TƯ VẤN] AZURE1 (mã 5313)" in txt
+    assert "- Mã 10879 — LAVIE20:\n  - Khách muốn nhân viên tư vấn mẫu này" in txt
+    assert "- Mã 5313 — AZURE1:\n  - Khách muốn nhân viên tư vấn mẫu này" in txt
     assert "Tên từ LLM không đáng tin" not in txt.split("CÂU HỎI ĐÃ NÊU")[1]
     assert "- Tư vấn mẫu này đi" not in txt
     assert "- Tư vấn mẫu này luôn nhé" not in txt
@@ -355,7 +379,7 @@ def test_llm_product_question_is_bound_only_by_backend_turn(monkeypatch):
         return SimpleNamespace(text='{"product_questions":[{"user_turn":1,"summary":"Muốn tư vấn trực tiếp mẫu này"},{"user_turn":2,"summary":"Sai lượt"}]}')
 
     monkeypatch.setattr(service.settings, "GEMINI_API_KEY", "test-key")
-    monkeypatch.setattr(service.genai, "Client", lambda **_: SimpleNamespace(models=SimpleNamespace(generate_content=generate_content)))
+    monkeypatch.setattr(service.llm_service, "generate_content", generate_content)
     notes = service._llm_notes(snapshot, "Nguyễn An")
     lines, bound = service._product_question_lines(snapshot, notes)
     assert bound == {1}
@@ -364,6 +388,32 @@ def test_llm_product_question_is_bound_only_by_backend_turn(monkeypatch):
     assert "Nguyễn An" not in prompts[0]
     assert "5313" not in prompts[0]
     assert "trích xuất nhu cầu tư vấn" in configs[0].system_instruction
+
+
+def test_consultation_summary_retries_with_fallback_model(monkeypatch):
+    from types import SimpleNamespace
+
+    calls = []
+
+    class ServerError(Exception):
+        code = 500
+
+    def generate_content(**kwargs):
+        calls.append(kwargs["model"])
+        if len(calls) == 1:
+            raise ServerError("temporary failure")
+        return SimpleNamespace(text='{"needs":["Tư vấn đặt thuê"]}')
+
+    monkeypatch.setattr(service.settings, "GEMINI_API_KEY", "test-key")
+    monkeypatch.setattr(service.settings, "GENERAL_LLM_MODEL_NAME", "gemini-3.1-flash-lite")
+    monkeypatch.setattr(service.settings, "GENERAL_LLM_FALLBACK_MODELS", ["gemini-3.5-flash-lite"])
+    monkeypatch.setattr(service.llm_service, "_client", SimpleNamespace(
+        models=SimpleNamespace(generate_content=generate_content)
+    ))
+
+    notes = service._llm_notes({"messages": [{"role": "user", "content": "Tư vấn đặt thuê"}]}, None)
+    assert notes["needs"] == ["Tư vấn đặt thuê"]
+    assert calls == ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite"]
 
 
 def test_multiple_product_questions_in_one_turn_keep_their_own_meaning():
@@ -396,3 +446,70 @@ def test_legacy_snapshot_keeps_unlinked_question_without_guessing_product(monkey
     txt = service._render_txt(row)
     assert "- Tư vấn mẫu này" in txt
     assert "Mã 5313 — AZURE1:" not in txt
+
+
+def test_summary_keeps_format_but_compacts_products_and_repeated_notes(monkeypatch):
+    snapshot = {
+        "messages": [
+            {"role": "user", "content": "Mẫu La Vie giá thuê bao nhiêu?"},
+            {"role": "user", "content": "Mẫu La Vie có size nào?"},
+            {"role": "user", "content": "Tư vấn chi tiết mẫu La Vie giúp tôi"},
+            {"role": "user", "content": "Mẫu JOSEP10 có size gì?"},
+        ],
+        "visual_searches": [{
+            "result_type": "no_confident_match",
+            "products": [],
+            "recommendations": [
+                {"product_id": "6426", "name": "JOSEP10 - Đầm lưới kiểu xẻ tà"},
+                {"product_id": "10879", "name": "LAVIE20* - Đầm ngắn tà dài La Tierra Missa kem"},
+            ],
+        }],
+        "asked_products": [
+            {"product_id": "6426", "name": "JOSEP10 - Đầm lưới kiểu xẻ tà"},
+            {"product_id": "10879", "name": "LAVIE20* - Đầm ngắn tà dài La Tierra Missa kem"},
+        ],
+        "product_request_events": [
+            {"user_turn": 1, "task_index": 0, "sub_intent": "product_price",
+             "products": [{"product_id": "10879", "name": "LAVIE20* - Đầm ngắn tà dài La Tierra Missa kem"}]},
+            {"user_turn": 2, "task_index": 0, "sub_intent": "product_size",
+             "products": [{"product_id": "10879", "name": "LAVIE20* - Đầm ngắn tà dài La Tierra Missa kem"}]},
+            {"user_turn": 3, "task_index": 0, "action_name": "request_consultation",
+             "products": [{"product_id": "10879", "name": "LAVIE20* - Đầm ngắn tà dài La Tierra Missa kem"}]},
+            {"user_turn": 4, "task_index": 0, "sub_intent": "product_size",
+             "products": [{"product_id": "6426", "name": "JOSEP10 - Đầm lưới kiểu xẻ tà"}]},
+        ],
+    }
+    monkeypatch.setattr(service, "_llm_notes", lambda *_: {
+        "needs": ["Tư vấn thông tin thuê mẫu La Vie"],
+        "questions": ["Giá thuê của sản phẩm là bao nhiêu?", "Sản phẩm có những size nào?"],
+        "handoff": ["Khách hàng đã gửi ảnh", "Khách hàng đã cung cấp thông tin liên hệ"],
+    })
+    row = ConsultationExport(
+        session_id="multi-product-summary",
+        phone="0901234567",
+        name="Tuấn",
+        snapshot=snapshot,
+    )
+
+    txt = service._render_txt(row)
+
+    for heading in (
+        "CÁC LẦN TRA ẢNH VÀ MẪU ĐÃ HIỂN THỊ",
+        "MẪU KHÁCH ĐÃ HỎI RÕ TRONG CHAT",
+        "NHU CẦU",
+        "CÂU HỎI ĐÃ NÊU",
+        "NHÂN VIÊN CẦN TIẾP TỤC",
+    ):
+        assert heading in txt
+    assert txt.count("Các mẫu gợi ý tham khảo, chưa xác nhận khớp:") == 1
+    assert "- [ƯU TIÊN TƯ VẤN] LAVIE20* - Đầm ngắn tà dài La Tierra Missa kem (mã 10879)" in txt
+    assert "- JOSEP10 - Đầm lưới kiểu xẻ tà (mã 6426)" in txt
+    assert txt.count("- Mã 10879 — LAVIE20* - Đầm ngắn tà dài La Tierra Missa kem:") == 1
+    assert "  - Khách hỏi giá thuê mẫu này" in txt
+    assert "  - Khách hỏi size của mẫu này" in txt
+    assert "  - Khách muốn nhân viên tư vấn mẫu này" in txt
+    assert "- Giá thuê của sản phẩm là bao nhiêu?" not in txt
+    assert "- Sản phẩm có những size nào?" not in txt
+    assert "Khách hàng đã gửi ảnh" not in txt
+    assert "Khách hàng đã cung cấp thông tin liên hệ" not in txt
+    assert "- Ưu tiên tư vấn LAVIE20* - Đầm ngắn tà dài La Tierra Missa kem theo các nội dung khách đã hỏi." in txt

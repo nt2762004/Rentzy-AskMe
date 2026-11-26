@@ -2,6 +2,7 @@
 
 import json
 from types import SimpleNamespace
+import pytest
 
 from app.services import reply_writer
 from app.services.agent_instructions import PRODUCT_SYSTEM_INSTRUCTION
@@ -41,12 +42,14 @@ def test_writer_masks_customer_identity_before_sending_facts(monkeypatch):
     assert "Nguyễn Văn A" not in calls[0]["contents"]
 
 
-def test_writer_failure_uses_backend_action_status(monkeypatch):
+def test_writer_failure_reports_error_without_fabricating_action_reply(monkeypatch):
     monkeypatch.setattr(reply_writer.llm_service, "generate_content", lambda **_: (_ for _ in ()).throw(
         RuntimeError("provider unavailable")
     ))
     evidence = [{"kind": "action_result", "action_name": "request_consultation", "status": "requires_information"}]
-    assert "biểu mẫu" in reply_writer.write_reply("tư vấn giúp tôi", evidence, agent="support")
+    with pytest.raises(reply_writer.ReplyWriterError) as error:
+        reply_writer.write_reply("tư vấn giúp tôi", evidence, agent="support")
+    assert error.value.code == "reply_generation_failed"
 
 
 def test_consultation_consent_is_written_from_pending_action(monkeypatch):
@@ -63,9 +66,45 @@ def test_consultation_consent_is_written_from_pending_action(monkeypatch):
     assert "biểu mẫu đang mở" in calls[0]["config"].system_instruction
 
 
+def test_contact_confirmation_receives_backend_working_hour_sla(monkeypatch):
+    calls = []
+
+    def generate_content(**kwargs):
+        calls.append(kwargs)
+        return SimpleNamespace(text=json.dumps({
+            "reply_message": "Dạ, Rentzy sẽ liên hệ trong vòng 8 giờ làm việc ạ.",
+        }, ensure_ascii=False))
+
+    monkeypatch.setattr(reply_writer.llm_service, "generate_content", generate_content)
+    evidence = [{
+        "kind": "identity_result",
+        "status": "contact_recorded",
+        "consultation_follow_up": {
+            "expected_contact_within_working_hours": 8,
+            "expected_contact_deadline_display": "14:00 ngày 27/11/2026",
+        },
+    }]
+
+    reply_writer.write_reply("Tôi đã gửi số điện thoại", evidence, agent="support")
+
+    payload = json.loads(calls[0]["contents"])
+    assert payload["evidence"] == evidence
+    assert "Không tự đổi, tính lại hoặc hứa một thời hạn khác" in calls[0]["config"].system_instruction
+
+
 def test_writer_does_not_replace_a_valid_reply_with_a_generic_error(monkeypatch):
     monkeypatch.setattr(reply_writer.llm_service, "generate_content", lambda **_: SimpleNamespace(
         text=json.dumps({"reply_message": "Dạ, size M ạ."}, ensure_ascii=False)
     ))
     evidence = [{"kind": "product_facts", "facts": [{"sizes_current": ["M"], "fields": ["size"]}]}]
     assert reply_writer.write_reply("còn size gì", evidence, agent="product") == "Dạ, size M ạ."
+
+
+def test_writer_accepts_natural_plain_text_and_rejects_unapproved_link(monkeypatch):
+    evidence = [{"kind": "product_facts", "facts": [{"name": "Mẫu A", "sizes_current": ["M"]}]}]
+    monkeypatch.setattr(reply_writer.llm_service, "generate_content", lambda **_: SimpleNamespace(text="Mẫu A có size M ạ."))
+    assert reply_writer.write_reply("mẫu có size gì", evidence, agent="product") == "Mẫu A có size M ạ."
+
+    monkeypatch.setattr(reply_writer.llm_service, "generate_content", lambda **_: SimpleNamespace(text="Xem https://evil.example/collect"))
+    with pytest.raises(reply_writer.ReplyWriterError):
+        reply_writer.write_reply("mẫu có size gì", evidence, agent="product")

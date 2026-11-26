@@ -40,8 +40,9 @@ def test_missing_facts_offer_consultation_and_consent_opens_form_despite_writer_
         },
         record_asked=lambda *_, **__: None,
     )
-    assert "tư vấn" in first["reply_message"]
     assert first["suggested_options"] == ["Đồng ý tư vấn", "Chưa cần"]
+    assert first["reply_message"] == ""
+    assert first["reply_error"] == "reply_generation_failed"
     assert first["offer_contact"] is False
     assert sessions.get_session("chat-offer").pending_consultation_offer
 
@@ -50,7 +51,8 @@ def test_missing_facts_offer_consultation_and_consent_opens_form_despite_writer_
         lambda _: pytest.fail("Consent must not be reclassified as product facts"),
     )
     assert second["require_contact_info"] is True
-    assert "biểu mẫu" in second["reply_message"]
+    assert second["reply_message"] == ""
+    assert second["reply_error"] == "reply_generation_failed"
     assert sessions.get_session("chat-offer").pending_action.name == "request_consultation"
     assert sessions.get_session("chat-offer").pending_consultation_offer is None
 
@@ -107,6 +109,87 @@ def test_direct_consultation_after_size_question_reaches_form_when_writer_fails(
     assert response.require_contact_info is True
     assert response.handled_by == "action_workflow"
     assert sessions.get_session("chat-direct").pending_action.name == "request_consultation"
+
+
+def test_product_consultation_uses_selected_product_facts_not_latest_question(monkeypatch, sessions):
+    from app.services import rentzy_catalog
+
+    lavie = {
+        "product_id": "10879",
+        "name": "LAVIE20* - Đầm ngắn tà dài La Tierra Missa kem",
+        "rental_price": 2190000,
+        "available_sizes": ["S+"],
+    }
+    josep = {
+        "product_id": "6426",
+        "name": "JOSEP10 - Đầm lưới kiểu xẻ tà",
+        "rental_price": 520000,
+        "available_sizes": ["M"],
+    }
+    session = sessions.get_session("chat-selected-product")
+    session.product_contexts = [
+        {"source": "visual_search", "products": [lavie, josep]},
+    ]
+    session.visual_searches = [{
+        "result_type": "no_confident_match", "products": [],
+        "recommendations": [lavie, josep],
+    }]
+    session.asked_products = [lavie, josep]
+    sessions.save_session(session)
+
+    monkeypatch.setattr(turn_orchestrator, "plan_turn_tasks", lambda *_, **__: (
+        [turn_orchestrator.TurnTask("tôi chọn mẫu đầu lavie, tư vấn đi")], False,
+    ))
+    monkeypatch.setattr(
+        rentzy_catalog.rentzy_catalog_service,
+        "get_product_by_id",
+        lambda product_id: dict(lavie) if product_id == 10879 else pytest.fail("wrong product lookup"),
+    )
+    captured = {}
+
+    def write(**kwargs):
+        captured.update(json.loads(kwargs["contents"]))
+        return SimpleNamespace(text=json.dumps({
+            "reply_message": "Dạ, em đã ghi nhận mẫu LAVIE20*. Biểu mẫu liên hệ đang hiển thị để mình cung cấp thông tin ạ.",
+        }, ensure_ascii=False))
+
+    monkeypatch.setattr(reply_writer.llm_service, "generate_content", write)
+
+    result = turn_orchestrator.run_turn_tasks(
+        session.session_id,
+        "vậy tôi chọn mẫu đầu lavie. tư vấn đi",
+        lambda _: {
+            "intent": "product",
+            "sub_intent": "general",
+            "handled_by": "action_workflow",
+            "action_name": "offer_visual_contact",
+            "referenced_products": [lavie],
+            "require_contact_info": True,
+            "offer_contact": True,
+            "reply_evidence": {
+                "kind": "action_result",
+                "action_name": "offer_visual_contact",
+                "status": "requires_information",
+                "response_code": "VISUAL_CONTACT_INFO_REQUIRED",
+                "missing_fields": ["phone"],
+                "data": {"offer_contact": True, "product": {
+                    "product_id": "10879", "name": lavie["name"],
+                }},
+                "available_actions": [],
+            },
+        },
+        record_asked=lambda *_, **__: None,
+    )
+
+    evidence = captured["evidence"]
+    assert [item["kind"] for item in evidence] == ["action_result", "product_facts"]
+    selected = evidence[1]
+    assert selected["purpose"] == "consultation_selection"
+    assert selected["facts"][0]["product_id"] == "10879"
+    assert selected["facts"][0]["price_current"] == 2190000
+    assert selected["facts"][0]["sizes_current"] == ["S+"]
+    assert "300.000" not in result["reply_message"]
+    assert result["require_contact_info"] is True
 
 
 def test_decline_and_unrelated_agreement_do_not_open_form(monkeypatch, sessions):
@@ -166,8 +249,22 @@ def test_typed_phone_for_pending_consultation_queues_once(monkeypatch, sessions)
         ChatRequest(session_id="chat-typed-phone", message="0901234567"), "token",
     )
     assert response.identity_updated is True
+    assert response.reply_message == ""
+    assert response.reply_error == "reply_generation_failed"
     assert len(queued) == 1
     assert sessions.get_session("chat-typed-phone").consultation_requested is True
+
+
+def test_typed_phone_passes_completed_action_facts_to_reply_writer(monkeypatch, sessions):
+    session = sessions.get_session("chat-typed-phone-evidence")
+    session.pending_action = PendingAction(name="request_consultation", source="heuristic", missing_fields=["phone"])
+    sessions.save_session(session)
+    monkeypatch.setattr(consultation_export, "enqueue_contact", lambda *_, **__: None)
+    result = customer_identity.customer_identity_service.process_message("chat-typed-phone-evidence", "0901234567")
+    assert result.handled is True
+    assert result.action_evidence["kind"] == "action_result"
+    assert result.action_evidence["action_name"] == "request_consultation"
+    assert result.action_evidence["status"] == "success"
 
 
 def test_verified_contact_handoff_is_persisted_before_action_success(monkeypatch, sessions):
@@ -255,3 +352,25 @@ def test_redis_hash_round_trip_keeps_consultation_state(sessions):
     reloaded = sessions.get_session("chat-redis")
     assert reloaded.consultation_requested is True
     assert reloaded.pending_consultation_offer is None
+
+
+def test_booking_request_offers_consultation_and_consent_opens_form(monkeypatch, sessions):
+    from app.agents.booking.nodes import generate_booking_response_node
+
+    monkeypatch.setattr(reply_writer.llm_service, "generate_content", lambda **_: (_ for _ in ()).throw(
+        RuntimeError("provider unavailable")
+    ))
+    booking = generate_booking_response_node({"booking_type": "rental_booking", "collect_evidence": True})
+    first = turn_orchestrator.run_turn_tasks(
+        "chat-rental-booking", "Làm sao để đặt thuê",
+        lambda _: {**booking, "intent": "booking"},
+    )
+    assert first["suggested_options"] == ["Đồng ý tư vấn", "Chưa cần"]
+    assert sessions.get_session("chat-rental-booking").pending_consultation_offer
+
+    second = turn_orchestrator.run_turn_tasks(
+        "chat-rental-booking", "Đồng ý tư vấn",
+        lambda _: pytest.fail("Consent should use the pending consultation offer"),
+    )
+    assert second["require_contact_info"] is True
+    assert sessions.get_session("chat-rental-booking").pending_action.name == "request_consultation"

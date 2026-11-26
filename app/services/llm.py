@@ -84,6 +84,38 @@ class LLMService:
         )
 
     @staticmethod
+    def _error_status_code(exc: Exception) -> Optional[int]:
+        """Extract an HTTP status without logging provider response contents."""
+        for attribute in ("code", "status_code"):
+            value = getattr(exc, attribute, None)
+            if isinstance(value, int):
+                return value
+        return None
+
+    @classmethod
+    def _error_reason(cls, exc: Exception) -> str:
+        """Map provider errors to stable, non-sensitive diagnostic codes."""
+        status_code = cls._error_status_code(exc)
+        message = str(exc).lower()
+        if status_code == 429 or "resource_exhausted" in message or "quota" in message:
+            return "rate_limited"
+        if status_code == 503:
+            return "high_demand" if "high demand" in message else "provider_unavailable"
+        if status_code == 504 or "deadline_exceeded" in message:
+            return "provider_deadline"
+        if status_code == 502:
+            return "provider_bad_gateway"
+        if status_code == 500:
+            return "provider_internal"
+        if status_code == 404 or "not found" in message:
+            return "model_not_found"
+        if status_code == 408:
+            return "provider_timeout"
+        if "timeout" in message or "timeout" in type(exc).__name__.lower():
+            return "client_timeout"
+        return "provider_error"
+
+    @staticmethod
     def _config_with_timeout(
         config: Optional[types.GenerateContentConfig], seconds: float, *, fallback: bool
     ) -> types.GenerateContentConfig:
@@ -168,16 +200,22 @@ class LLMService:
 
             except FutureTimeoutError:
                 last_error = TimeoutError(f"Model [{model_name}] vượt quá giới hạn timeout {attempt_timeout}s.")
-                logger.warning("  [LLMService:Timeout] Model [%s] phản hồi quá lâu (>%.1fs) -> Chuyển ngay model khác!", model_name, attempt_timeout)
+                logger.warning(
+                    "  [LLMService:Timeout] model=%s status=none reason=client_timeout limit=%.1fs",
+                    model_name,
+                    attempt_timeout,
+                )
                 continue
             except Exception as exc:
                 last_error = exc
                 if self._is_recoverable_error(exc):
                     if idx < len(models) - 1:
                         logger.warning(
-                            "  [LLMService:Failover] Model [%s] gặp sự cố (%s). Chuẩn bị thử model tiếp theo...",
+                            "  [LLMService:Failover] model=%s type=%s status=%s reason=%s next=true",
                             model_name,
                             type(exc).__name__,
+                            self._error_status_code(exc) or "none",
+                            self._error_reason(exc),
                         )
                         continue
                     raise LLMServiceUnavailableError(
@@ -251,7 +289,11 @@ class LLMService:
             except Exception as exc:
                 last_error = exc
                 if fallback_timeout is not None and time.monotonic() - started >= fallback_timeout:
-                    logger.warning("  [LLMService:ChatTimeout] Model [%s] vượt quá %.1fs", model_name, fallback_timeout)
+                    logger.warning(
+                        "  [LLMService:ChatTimeout] model=%s status=none reason=client_timeout limit=%.1fs",
+                        model_name,
+                        fallback_timeout,
+                    )
                     if idx < len(models) - 1:
                         continue
                     raise LLMServiceUnavailableError(
@@ -259,9 +301,11 @@ class LLMService:
                     ) from exc
                 if self._is_recoverable_error(exc) and idx < len(models) - 1:
                     logger.warning(
-                        "  [LLMService:ChatFailover] Model [%s] gặp sự cố (%s). Đang chuyển sang model tiếp theo...",
+                        "  [LLMService:ChatFailover] model=%s type=%s status=%s reason=%s next=true",
                         model_name,
                         type(exc).__name__,
+                        self._error_status_code(exc) or "none",
+                        self._error_reason(exc),
                     )
                     continue
 

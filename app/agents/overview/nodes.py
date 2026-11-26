@@ -9,24 +9,13 @@ import warnings
 warnings.filterwarnings("ignore")
 
 from typing import Any, Dict, List
-from google import genai
-from google.genai import types
-
-from app.core.config import settings
 from app.core.intents import is_policy_question
-from app.core.greetings import strip_opening_greeting
 from app.schemas.knowledge import SearchRequest, SearchFilter
 from app.services.search import search_service
-from app.services.llm import llm_service
-from app.services.agent_instructions import OVERVIEW_SYSTEM_INSTRUCTION
-from app.services.llm_prompt import reply_rejection_reason, trusted_product_urls
 from app.agents.overview.state import OverviewAgentState
 from app.agents.overview.prompts import (
-    OVERVIEW_FALLBACK_REPLY,
-    MEMBERSHIP_REGISTER_URL,
     SHOWROOM_ADDRESS,
     HOTLINE_NUMBER,
-    build_overview_prompt,
 )
 
 logger = logging.getLogger(__name__)
@@ -176,249 +165,29 @@ def retrieve_overview_knowledge_node(state: OverviewAgentState) -> Dict[str, Any
     return {"retrieved_chunks": chunks, "sources": sources}
 
 
-def _strip_unsolicited_contact_info(text: str) -> str:
-    """Loại bỏ dòng tự ý đưa hotline hoặc địa chỉ showroom khi người dùng không yêu cầu."""
-    lines = text.split("\n")
-    cleaned_lines = []
-    for line in lines:
-        line_clean = line.strip()
-        if any(kw in line_clean.lower() for kw in ["0798969040", "51 đường số 41"]) or (
-            any(kw in line_clean.lower() for kw in ["hotline", "showroom", "ghé showroom", "liên hệ hotline"])
-            and not any(pkg in line_clean for pkg in ["DC2990", "DC3990", "DC6990", "DC9990"])
-        ):
-            continue
-        cleaned_lines.append(line)
-    res = "\n".join(cleaned_lines)
-    return re.sub(r"\n{3,}", "\n\n", res).strip()
-
-
-def _strip_membership_links(text: str) -> str:
-    """Loại bỏ triệt để link membership và các câu dẫn link ở cuối câu trả lời."""
-    lines = text.split("\n")
-    cleaned_lines = []
-    for line in lines:
-        line_clean = line.strip()
-        if "rentzy.vn/member-ship" in line_clean.lower():
-            continue
-        if re.search(r"^(?:nàng\s+có\s+thể\s+)?(?:tìm hiểu|tham khảo|xem thêm|đăng ký)\s+chi tiết[^:\n]*?:?\s*$", line_clean, re.I):
-            continue
-        cleaned_lines.append(line)
-    res = "\n".join(cleaned_lines)
-    return re.sub(r"\n{3,}", "\n\n", res).strip()
-
-
-def _detect_transposed_table(headers: List[str], rows: List[List[str]]) -> bool:
-    """Kiểm tra xem bảng Markdown là dạng đối chiếu theo cột (transposed) hay theo dòng."""
-    entity_pattern = r"^(?:gói\s+\d+|\d+\s*m\b|\d+[.,]\d+)"
-    col_entities = sum(bool(re.search(entity_pattern, h.strip(), re.I)) for h in headers[1:])
-    row_entities = sum(bool(re.search(entity_pattern, r[0].strip(), re.I)) for r in rows if r)
-    if col_entities > row_entities:
-        return True
-    if row_entities > col_entities:
-        return False
-    if re.search(r"^(?:hạng mục|quyền lợi|tiêu chí|đặc quyền|chỉ tiêu)", headers[0].strip(), re.I):
-        return True
-    return False
-
-
-def format_markdown_tables_to_cards(text: str) -> str:
-    """
-    Tự động chuyển đổi toàn bộ bảng biểu Markdown thành Dạng Thẻ danh sách phân cấp (Card List),
-    đồng thời loại bỏ các bảng/nội dung bị in lặp lại và khắc phục lỗi ngắt dòng số thứ tự cộc lốc.
-    """
-    if not text:
-        return ""
-
-    lines = text.split("\n")
-    new_lines: List[str] = []
-    i = 0
-    seen_tables: set = set()
-
-    while i < len(lines):
-        line = lines[i]
-        # Phát hiện bắt đầu bảng Markdown (có dòng header và dòng phân cách |---|)
-        if line.strip().startswith("|") and i + 1 < len(lines) and re.match(r"^\s*\|?\s*:?-+:?\s*\|", lines[i + 1]):
-            table_lines: List[str] = []
-            while i < len(lines) and lines[i].strip().startswith("|"):
-                table_lines.append(lines[i].strip())
-                i += 1
-
-            # Khử trùng lặp bảng nếu xuất hiện lại
-            norm_key = "".join(c for c in "".join(table_lines) if c.isalnum()).lower()
-            if norm_key in seen_tables:
-                continue
-            seen_tables.add(norm_key)
-
-            if len(table_lines) >= 3:
-                headers = [c.strip() for c in table_lines[0].strip("|").split("|")]
-                rows: List[List[str]] = []
-                for tl in table_lines[2:]:
-                    cells = [c.strip() for c in tl.strip("|").split("|")]
-                    if len(cells) < len(headers):
-                        cells.extend([""] * (len(headers) - len(cells)))
-                    rows.append(cells[:len(headers)])
-
-                is_trans = _detect_transposed_table(headers, rows)
-                cards: List[str] = []
-                if is_trans and len(headers) > 2:
-                    for col_idx in range(1, len(headers)):
-                        col_name = headers[col_idx]
-                        card = [f"{col_idx}. **{col_name}**"]
-                        for row in rows:
-                            attr = row[0]
-                            val = row[col_idx]
-                            if val:
-                                card.append(f"  - {attr}: **{val}**")
-                        cards.append("\n".join(card))
-                else:
-                    for idx, row in enumerate(rows, 1):
-                        name = row[0]
-                        card = [f"{idx}. **{name}**"]
-                        for col_idx in range(1, len(headers)):
-                            attr = headers[col_idx]
-                            val = row[col_idx]
-                            if val:
-                                card.append(f"  - {attr}: **{val}**")
-                        cards.append("\n".join(card))
-
-                new_lines.append("\n\n".join(cards))
-        else:
-            new_lines.append(line)
-            i += 1
-
-    res = "\n".join(new_lines)
-    # Khắc phục lỗi số thứ tự đứng trơ trọi một dòng (VD: "1.\nCác gói..." -> "1. Các gói...")
-    res = re.sub(r"(?m)^(\d+\.)\s*\n+(\*\*|[^\n\d])", r"\1 \2", res)
-    # Khắc phục tiêu đề đánh số 1. ngay trước danh sách thẻ con cũng bắt đầu từ 1.
-    res = re.sub(r"(?m)^(\d+\.)\s*([^\n\*:]+)\n+(\s*1\.\s+\*\*)", r"\2:\n\n\3", res)
-    return re.sub(r"\n{3,}", "\n\n", res).strip()
-
-
-# ---------------------------------------------------------------------------
-# Node 3: Generate Response — Gemini với prompt chuyên biệt Overview
-# ---------------------------------------------------------------------------
 def generate_overview_response_node(state: OverviewAgentState) -> Dict[str, Any]:
-    """
-    Sinh câu trả lời bằng Gemini với prompt chuyên biệt của Universal Knowledge Agent.
-    """
-    retrieved_chunks = state.get("retrieved_chunks") or []
+    """Provide backend and knowledge facts to the shared reply writer."""
+    if not state.get("collect_evidence"):
+        from app.services.reply_writer import render_node_evidence
+        result = generate_overview_response_node({**state, "collect_evidence": True})
+        return render_node_evidence(state, result, agent="overview")
+    chunks = list(state.get("retrieved_chunks") or [])
     sub_intent = state.get("sub_intent", "general")
-    if state.get("collect_evidence"):
-        backend_facts = []
-        if sub_intent in {"showroom_address", "hotline_contact"}:
-            backend_facts = [{"showroom_address": SHOWROOM_ADDRESS, "hotline": HOTLINE_NUMBER}]
-        elif sub_intent in {"brand_intro", "business_model"}:
-            backend_facts = [{"service": "Rentzy là dịch vụ cho thuê thời trang và trang phục tại TP. Hồ Chí Minh"}]
-        return {
-            "reply_message": "",
-            "reply_evidence": {
-                "kind": "overview", "sub_intent": sub_intent,
-                "status": "found" if retrieved_chunks or backend_facts else "no_evidence",
-                "backend_facts": backend_facts,
-                "knowledge_chunks": list(retrieved_chunks),
-                "sources": state.get("sources") or [],
-            },
-            "sources": state.get("sources") or [],
-            "suggest_sales": False, "suggested_options": None,
-            "need_clarification": False, "handled_by": "overview_agent",
-        }
-    msg_lower = state["message"].lower()
-
-    # Nhóm cần tính xác thực cao: Chính sách, quy chế, cọc, hoàn tiền, biểu phí, hàng nhập mới
-    is_policy_or_rule_query = (
-        sub_intent in (
-            "deposit_policy", "deposit_refund", "rental_pricing",
-            "receive_and_return", "brand_import_policy", "membership_info"
-        )
-        or any(kw in msg_lower for kw in [
-            "chính sách", "quy định", "quy chế", "điều khoản",
-            "cọc", "hoàn cọc", "bảng giá", "giá thuê", "đổi trả", "bồi thường"
-        ])
-    )
-
-    # Nếu hỏi về chính sách/biểu phí/cọc mà kho tri thức không có dữ liệu -> Ngắt luồng, không gọi Gemini tự bịa
-    if not retrieved_chunks and is_policy_or_rule_query:
-        logger.info("  └── [OverviewAgent:GroundedGuard] Không tìm thấy dữ liệu chính sách trong Qdrant -> Trả về thông báo trung thực, không hallucinate.")
-        reply = (
-            "Dạ hiện tại Rentzy chưa có dữ liệu chi tiết về thông tin/chính sách này trong hệ thống tri thức ạ.\n\n"
-            f"Nàng có thể liên hệ trực tiếp Hotline CSKH **{HOTLINE_NUMBER}** hoặc ghé Showroom tại **{SHOWROOM_ADDRESS}** để chuyên viên tư vấn hỗ trợ chi tiết và chính xác nhất nhé!"
-        )
-        return {
-            "reply_message": reply,
-            "suggest_sales": True,
-            "suggested_options": None,
-            "need_clarification": False,
-            "handled_by": "overview_agent",
-            "sources": [],
-        }
-
-    context_str = (
-        "\n".join(retrieved_chunks)
-        if retrieved_chunks
-        else "Rentzy là dịch vụ cho thuê trang phục dạ hội và thời trang cao cấp tại TP. Hồ Chí Minh."
-    )
-
-    is_first_turn = state.get("is_first_turn", False)
-    prompt = build_overview_prompt(
-        context_str=context_str,
-        message=state["message"],
-        sub_intent=sub_intent,
-        is_first_turn=is_first_turn,
-        referenced_products=state.get("referenced_products"),
-        chat_history=state.get("chat_history"),
-        contact_verified=bool(state.get("contact_verified")),
-    )
-
-    logger.info("  └── [OverviewAgent:LLM] Generating response via Gemini...")
-    try:
-        res = llm_service.generate_content(
-            contents=prompt,
-            config=types.GenerateContentConfig(system_instruction=OVERVIEW_SYSTEM_INSTRUCTION),
-        )
-        reply = res.text.strip()
-    except Exception as exc:
-        logger.error("[OverviewAgent:LLM] generate_error type=%s", type(exc).__name__)
-        reply = OVERVIEW_FALLBACK_REPLY
-
-    rejection = reply_rejection_reason(
-        reply,
-        allowed_urls=trusted_product_urls(state.get("referenced_products") or []),
-    )
-    if rejection:
-        logger.warning("[OverviewAgent:LLM] fallback=%s", rejection)
-        reply = OVERVIEW_FALLBACK_REPLY
-
-    # Chuyển đổi bảng Markdown sang Card List và xử lý ngắt dòng/lặp bảng
-    reply = format_markdown_tables_to_cards(reply)
-
-    # Loại bỏ câu chào lặp lại nếu không phải lượt đầu tiên trong phiên
-    if not is_first_turn:
-        reply = strip_opening_greeting(reply)
-
-    # Chỉ đưa Hotline / Showroom nếu người dùng có yêu cầu hoặc sub_intent yêu cầu
-    sub_intent = state.get("sub_intent", "general")
-    msg_lower = state["message"].lower()
-    has_contact_req = any(kw in msg_lower for kw in ["ở đâu", "địa chỉ", "showroom", "cửa hàng ở đâu", "shop ở đâu", "thử đồ", "hotline", "số điện thoại", "sđt", "liên hệ", "gọi"])
-    if sub_intent not in ("showroom_address", "hotline_contact") and not has_contact_req:
-        reply = _strip_unsolicited_contact_info(reply)
-
-    # Đảm bảo tên các gói luôn được in đậm / highlight nổi bật
-    reply = re.sub(r"(?m)^(\d+\.\s+)(?!\*\*)(Gói\s+[^\n]+)", r"\1**\2**", reply, flags=re.I)
-
-    if sub_intent == "membership_info":
-        reply = _strip_membership_links(reply)
-
-    logger.info(
-        "  └── [OverviewAgent:Done] Response ready (%d chars, sub_intent='%s')",
-        len(reply),
-        state.get("sub_intent", "general"),
-    )
-
+    backend_facts = []
+    if sub_intent in {"showroom_address", "hotline_contact"}:
+        backend_facts = [{"showroom_address": SHOWROOM_ADDRESS, "hotline": HOTLINE_NUMBER}]
+    elif sub_intent in {"brand_intro", "business_model"}:
+        backend_facts = [{"service": "Rentzy là dịch vụ cho thuê thời trang và trang phục tại TP. Hồ Chí Minh"}]
     return {
-        "reply_message": reply,
-        "suggest_sales": False,
-        "suggested_options": None,
-        "need_clarification": False,
+        "reply_message": "",
+        "reply_evidence": {
+            "kind": "overview", "sub_intent": sub_intent,
+            "status": "found" if chunks or backend_facts else "no_evidence",
+            "backend_facts": backend_facts, "knowledge_chunks": chunks,
+            "referenced_products": list(state.get("referenced_products") or []),
+            "sources": state.get("sources") or [],
+        },
+        "sources": state.get("sources") or [], "suggest_sales": False,
+        "suggested_options": None, "need_clarification": False,
         "handled_by": "overview_agent",
-        "sources": state.get("sources", []),
     }

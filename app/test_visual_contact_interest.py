@@ -36,17 +36,21 @@ def test_standalone_interest_reopens_contact_after_dismissal(monkeypatch):
     result = action_workflow_service.execute(session.session_id, ActionRequest(
         name=classified["action_name"], arguments=classified["action_arguments"], source="llm",
     ))
-    assert result.status == "success"
+    assert result.status == "requires_information"
+    assert result.response_code == "VISUAL_CONTACT_INFO_REQUIRED"
+    assert result.missing_fields == ["phone"]
     assert result.data["offer_contact"] is True
     assert session.contact_invited is True
-    assert "giá" not in result.reply_message.lower()
+    assert result.reply_message == ""
     action_output = graph.action_workflow_node({
         "session_id": session.session_id,
         "action_name": classified["action_name"],
         "action_arguments": classified["action_arguments"],
         "confidence": 0.9,
+        "collect_evidence": True,
     })
     assert action_output["offer_contact"] is True
+    assert action_output["require_contact_info"] is True
     assert action_output["referenced_products"][0]["product_id"] == "dress-1"
 
 
@@ -67,7 +71,8 @@ def test_short_consultation_after_single_visual_result_opens_contact(monkeypatch
     result = action_workflow_service.execute(session.session_id, ActionRequest(
         name=classified["action_name"], arguments=classified["action_arguments"], source="llm",
     ))
-    assert result.status == "success"
+    assert result.status == "requires_information"
+    assert result.response_code == "VISUAL_CONTACT_INFO_REQUIRED"
     assert result.data["offer_contact"] is True
     assert result.data["product"]["product_id"] == "dress-1"
 
@@ -182,12 +187,12 @@ def test_second_visual_consultation_with_saved_contact_uses_latest_product_witho
     assert classified["action_name"] == "offer_visual_contact"
     assert graph.route_next_step(classified) == "action_workflow"
 
-    result = graph.action_workflow_node({"session_id": session.session_id, "message": message, **prepared, **classified})
+    result = graph.action_workflow_node({"session_id": session.session_id, "message": message, **prepared, **classified, "collect_evidence": True})
     assert result["offer_contact"] is False
     assert result["referenced_products"][0]["product_id"] == "dress-2"
     assert session.focused_product is None
     assert session.contact_invited is False
-    assert "thông tin liên hệ" in result["reply_message"].lower()
+    assert result["reply_evidence"]["status"] == "success"
 
 
 def test_interest_is_independent_of_drive_connection():

@@ -219,6 +219,11 @@ def run_turn_tasks(
             item = output.get("reply_evidence")
             if isinstance(item, dict):
                 evidence.append(item)
+                if item.get("kind") == "action_result":
+                    from app.services.reply_evidence import selected_product_facts
+                    selected_facts = selected_product_facts(session, item)
+                    if selected_facts:
+                        evidence.append(selected_facts)
             else:
                 logger.warning("[TurnOrchestrator] task=%d missing_evidence", index)
                 evidence.append({"kind": "service_status", "status": "evidence_unavailable"})
@@ -255,7 +260,7 @@ def run_turn_tasks(
         evidence.append({"kind": "consultation_offer", "status": "available", "reasons": missing})
         if not session.has_contact_info:
             suggested_options.extend(["Đồng ý tư vấn", "Chưa cần"])
-    from app.services.reply_writer import write_reply
+    from app.services.reply_writer import ReplyWriterError, write_reply
     agents = {str(item.get("handled_by") or "") for item in outputs}
     agent_map = {
         "product_agent": "product", "overview_agent": "overview",
@@ -271,7 +276,16 @@ def run_turn_tasks(
         agent = "product"
     if extra_evidence and outputs:
         agent = "general"
-    reply = write_reply(message, evidence, agent=agent, profile=profile)
+    reply_error = None
+    try:
+        reply = write_reply(message, evidence, agent=agent, profile=profile)
+    except ReplyWriterError as exc:
+        reply = ""
+        reply_error = exc.code
+    except Exception as exc:
+        logger.error("[TurnOrchestrator:ReplyError] type=%s", type(exc).__name__)
+        reply = ""
+        reply_error = "reply_generation_failed"
     if missing:
         session_service.set_consultation_offer(session_id, new_consultation_offer(missing))
     logger.info(
@@ -281,6 +295,7 @@ def run_turn_tasks(
     result = dict(outputs[-1]) if outputs else {}
     result.update({
         "reply_message": reply,
+        "reply_error": reply_error,
         "reply_evidence": evidence,
         "actions": actions,
         "products": products,

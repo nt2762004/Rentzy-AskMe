@@ -351,21 +351,32 @@ def resolve_product_references(
             return ProductReferenceResolution(best, reason="catalog_identity")
         return ProductReferenceResolution(ambiguous_products=best, reason="ambiguous_catalog_identity")
 
-    # A customer can correct a model code by typing only its prefix. Restrict
-    # the lookup to codes of products already displayed in this session.
+    # A customer can refer to a displayed model by a shortened code, with or
+    # without saying "mã". Never resolve a prefix shared by different models.
     code_hint = re.search(r"\b(?:ma|code|id)\s+(?:la\s+)?([a-z0-9]{3,})\b", normalized_message)
-    if code_hint:
-        prefix = code_hint.group(1)
-        matches = []
-        for product in all_products:
-            codes = [token for token in normalize_text(product.get("name")).split()
-                     if any(char.isdigit() for char in token)]
-            if any(code.startswith(prefix) for code in codes):
-                matches.append(product)
+    informal_hints = re.findall(
+        r"\b(?:mau|vay|dam|san pham)\s+([a-z0-9]{3,})\b", normalized_message
+    )
+    # Bare code stems such as "lavie kia" are useful too, but require the
+    # complete alphabetic stem to avoid matching ordinary short words.
+    message_tokens = set(normalized_message.split())
+    hints = {code_hint.group(1)} if code_hint else set(informal_hints)
+    matches_by_id: Dict[str, Dict[str, Any]] = {}
+    for product in all_products:
+        codes = [token for token in normalize_text(product.get("name")).split()
+                 if re.fullmatch(r"[a-z]+[a-z0-9]*\d+[a-z0-9]*", token)]
+        for code in codes:
+            stem = re.match(r"[a-z]+", code).group()
+            if (any(code.startswith(hint) for hint in hints if hint not in GENERIC_PRODUCT_WORDS)
+                    or (len(stem) >= 4 and stem in message_tokens)):
+                matches_by_id[str(product.get("product_id"))] = product
+                break
+    if matches_by_id:
+        matches = tuple(matches_by_id.values())
         if len(matches) == 1:
-            return ProductReferenceResolution((matches[0],), reason="catalog_code_prefix")
-        if matches:
-            return ProductReferenceResolution(ambiguous_products=tuple(matches), reason="ambiguous_code_prefix")
+            return ProductReferenceResolution(matches, reason="catalog_code_prefix")
+        return ProductReferenceResolution(ambiguous_products=matches, reason="ambiguous_code_prefix")
+    if code_hint:
         return ProductReferenceResolution(reason="unresolved_code_prefix")
 
     positions = _ordinal_positions(normalized_message)

@@ -50,16 +50,6 @@ PRODUCT_SUB_INTENT_FOCUS: Dict[str, str] = {
     ),
 }
 
-PRODUCT_FALLBACK_REPLY = (
-    "Dạ Nàng cho mình biết thêm về dịp tiệc, màu sắc hoặc size mong muốn để mình tìm mẫu phù hợp nhé!"
-)
-
-VISUAL_SEARCH_GUIDANCE_REPLY = (
-    "Nàng hãy nhấn nút **Gửi ảnh** bên dưới để chọn hoặc chụp ảnh trang phục. "
-    "Nàng cũng có thể sao chép ảnh và dán trực tiếp vào khung chat bằng **Ctrl + V**. "
-    "Ảnh càng rõ và hiển thị đầy đủ trang phục thì kết quả càng chính xác nhé!"
-)
-
 VISUAL_SEARCH_UPLOAD_ACTION = {"type": "upload_image", "label": "📷 Gửi ảnh"}
 
 

@@ -854,6 +854,18 @@
   max-width: 92%;
 }
 
+.rw-msg-error {
+  align-self: center;
+  max-width: 92%;
+  padding: 8px 12px;
+  border: 1px solid #e8b9a8;
+  border-radius: 10px;
+  background: #fff6f1;
+  color: #873e2b;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
 .rw-msg-content {
   min-width: 0;
   max-width: 100%;

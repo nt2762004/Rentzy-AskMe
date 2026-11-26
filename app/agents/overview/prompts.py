@@ -90,12 +90,6 @@ OVERVIEW_SUB_INTENT_FOCUS: Dict[str, str] = {
     ),
 }
 
-OVERVIEW_FALLBACK_REPLY = (
-    "Dạ Rentzy là dịch vụ cho thuê thời trang cao cấp với hàng ngàn mẫu váy tiệc, đầm dạ hội sang trọng. "
-    f"Nàng có thể liên hệ Hotline {HOTLINE_NUMBER} hoặc ghé Showroom tại {SHOWROOM_ADDRESS} để được tư vấn chu đáo nhất ạ!"
-)
-
-
 def build_overview_prompt(
     context_str: str,
     message: str,

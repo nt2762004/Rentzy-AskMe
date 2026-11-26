@@ -5,25 +5,18 @@ warnings.filterwarnings("ignore")
 
 from typing import Dict, Any, List, Optional, TypedDict
 from langgraph.graph import StateGraph, END
-from google.genai import types
 
 from app.core.intents import INTENT_CATALOG, IntentEnum, INTENT_TO_TOPIC_MAP, is_policy_question
 from app.core.contact_policy import is_direct_support_request
 from app.core.greetings import (
     is_simple_greeting,
-    strip_opening_greeting,
-    FAST_REPLY_GREETING_MESSAGE,
-    FAST_REPLY_CONTINUATION_GREETING_MESSAGE,
-    FAST_REPLY_SUGGESTED_OPTIONS,
 )
 from app.services.classifier import IntentClassificationResult, intent_classifier
 from app.services.session import session_service
 from app.core.pii import sanitize_chat_history_for_llm
 from app.services.search import search_service
-from app.services.llm import llm_service
-from app.services.agent_instructions import GENERAL_SYSTEM_INSTRUCTION
 from app.services.reply_evidence import action_result_evidence
-from app.services.llm_prompt import build_agent_contents, prepare_history, redact_profile_values, reply_rejection_reason, trusted_product_urls
+from app.services.llm_prompt import prepare_history, redact_profile_values
 from app.core.actions import ActionRequest
 from app.services.action_workflow import action_workflow_service
 from app.schemas.knowledge import SearchRequest, SearchFilter
@@ -58,6 +51,7 @@ class AgentState(TypedDict):
     suggest_sales: bool
     suggested_options: Optional[List[str]]
     reply_message: str
+    reply_error: Optional[str]
     fallback_count: int
     sources: Optional[List[Dict[str, Any]]]
     products: Optional[List[Dict[str, Any]]]
@@ -192,39 +186,19 @@ def preprocess_input_node(state: AgentState) -> Dict[str, Any]:
 # Node 0b: Fast Reply Greeting (Zero LLM / Instant response < 5ms)
 # ---------------------------------------------------------------------------
 def fast_reply_greeting_node(state: AgentState) -> Dict[str, Any]:
-    """
-    Cơ chế phản hồi nhanh trực tiếp cho các câu chào đơn giản (hello, xin chào, alo...)
-    mà KHÔNG cần gọi LLM (Gemini Classifier hay Agent), tối ưu độ trễ và tiết kiệm quota.
-    """
+    if not state.get("collect_evidence"):
+        from app.services.reply_writer import render_node_evidence
+        result = fast_reply_greeting_node({**state, "collect_evidence": True})
+        return render_node_evidence(state, result, agent="overview")
     session_service.reset_fallback_count(state["session_id"])
-    is_first = state.get("is_first_turn", False)
-    if state.get("collect_evidence"):
-        return {
-            "intent": IntentEnum.RENTZY_OVERVIEW.value,
-            "reply_message": "",
-            "reply_evidence": {"kind": "greeting", "first_turn": bool(is_first)},
-            "handled_by": "fast_reply_greeting",
-        }
-    reply = FAST_REPLY_GREETING_MESSAGE if is_first else FAST_REPLY_CONTINUATION_GREETING_MESSAGE
-
-    logger.info("[Supervisor:FastReply] Phản hồi trực tiếp câu chào (FirstTurn=%s, Zero LLM)", is_first)
-
     return {
         "intent": IntentEnum.RENTZY_OVERVIEW.value,
-        "intent_title": "Chào hỏi & Giới thiệu",
-        "confidence": 1.0,
-        "need_clarification": False,
-        "suggest_sales": False,
-        "suggested_options": None,
-        "reply_message": reply,
-        "fallback_count": 0,
-        "sources": [],
+        "reply_message": "",
+        "reply_evidence": {"kind": "greeting", "first_turn": bool(state.get("is_first_turn"))},
         "handled_by": "fast_reply_greeting",
     }
 
 
-# ---------------------------------------------------------------------------
-# Node 1: Classify Intent
 # ---------------------------------------------------------------------------
 def classify_intent_node(state: AgentState) -> Dict[str, Any]:
     """Phân loại ý định của tin nhắn người dùng."""
@@ -376,11 +350,7 @@ def classify_intent_node(state: AgentState) -> Dict[str, Any]:
         if not is_product_detail_request(state["message"]):
             result.need_clarification = True
             result.suggested_options = None
-            clarification_prompt = (
-                "Nàng muốn tư vấn mẫu nào trong các mẫu vừa hiện ạ?"
-                if classifier_context["has_visual_result"]
-                else "Nàng muốn tư vấn mẫu nào ạ? Nàng có thể gửi ảnh mẫu để Rentzy xem giúp nhé."
-            )
+            clarification_prompt = "product_selection_required"
         else:
             clarification_prompt = None
     elif interested_product is not None:
@@ -432,6 +402,9 @@ def classify_intent_node(state: AgentState) -> Dict[str, Any]:
 # Node 1b: Execute a structured backend action selected by LLM/fallback
 # ---------------------------------------------------------------------------
 def action_workflow_node(state: AgentState) -> Dict[str, Any]:
+    if not state.get("collect_evidence"):
+        from app.services.reply_writer import render_node_evidence
+        return render_node_evidence(state, action_workflow_node({**state, "collect_evidence": True}), agent="general")
     action_name = str(state.get("action_name") or "")
     source = (
         "heuristic"
@@ -450,8 +423,8 @@ def action_workflow_node(state: AgentState) -> Dict[str, Any]:
     return {
         "intent": action_workflow_service.intent_for(action_name),
         "confidence": state.get("confidence", 1.0),
-        "reply_message": "" if state.get("collect_evidence") else result.reply_message,
-        "reply_evidence": action_result_evidence(action_name, result) if state.get("collect_evidence") else None,
+        "reply_message": "",
+        "reply_evidence": action_result_evidence(action_name, result),
         "actions": result.actions,
         "need_clarification": False,
         "require_contact_info": result.status == "requires_information",
@@ -460,7 +433,7 @@ def action_workflow_node(state: AgentState) -> Dict[str, Any]:
         "suggest_sales": False,
         "suggested_options": None,
         "handled_by": "action_workflow",
-        "offer_contact": result.status == "success" and result.data.get("offer_contact") is True,
+        "offer_contact": result.data.get("offer_contact") is True,
         "referenced_products": [result.data["product"]] if result.data.get("product") else state.get("referenced_products"),
     }
 
@@ -540,289 +513,152 @@ def support_agent_node(state: AgentState) -> Dict[str, Any]:
 # Node 2b: Retrieve Knowledge (generic — cho các intent active khác)
 # ---------------------------------------------------------------------------
 def retrieve_knowledge_node(state: AgentState) -> Dict[str, Any]:
-    """Use the knowledge index only for policy questions."""
+    """Retrieve policy evidence without writing or changing the answer."""
+    if not state.get("collect_evidence"):
+        from app.services.reply_writer import render_node_evidence
+        result = retrieve_knowledge_node({**state, "collect_evidence": True})
+        return render_node_evidence(state, result, agent="general")
     session_service.reset_fallback_count(state["session_id"])
-
     all_intents = [state["intent"]] + (state.get("secondary_intents") or [])
-    if IntentEnum.PRODUCT.value in all_intents or not is_policy_question(
-        state["message"], state.get("sub_intent"),
-    ):
-        logger.warning("[Supervisor:Knowledge] Non-policy/product query reached policy node; skip Qdrant")
+    if IntentEnum.PRODUCT.value in all_intents or not is_policy_question(state["message"], state.get("sub_intent")):
         return {
-            "reply_message": "Mình chưa có thông tin xác thực để trả lời chính xác câu hỏi này ạ.",
-            "reply_evidence": {"kind": "knowledge", "status": "not_applicable", "facts": []} if state.get("collect_evidence") else None,
+            "reply_message": "",
+            "reply_evidence": {"kind": "knowledge", "status": "not_applicable", "facts": []},
             "sources": [], "fallback_count": 0, "suggest_sales": False,
             "suggested_options": None, "handled_by": "supervisor_no_data",
         }
-
     is_compound = state.get("is_compound", False)
     topic_filter = None if is_compound else INTENT_TO_TOPIC_MAP.get(state["intent"], state["intent"])
     if topic_filter == "fallback":
         topic_filter = None
-
-    search_req = SearchRequest(
-        query=state["message"],
-        top_k=4 if is_compound else 3,
+    request = SearchRequest(
+        query=state["message"], top_k=4 if is_compound else 3,
         filter=SearchFilter(status="active", topic=topic_filter),
     )
-    search_res = search_service.search_knowledge(search_req)
-
-    if search_res.total_results == 0 and topic_filter:
-        search_req.filter.topic = None
-        search_res = search_service.search_knowledge(search_req)
-
-    if search_res.total_results == 0:
-        return {
-            "reply_message": (
-                "Dạ hiện tại Rentzy chưa có dữ liệu chi tiết về thông tin này trong hệ thống tri thức ạ.\n\n"
-                "Nàng có thể liên hệ trực tiếp Hotline CSKH **0798969040** hoặc ghé Showroom tại **51 đường số 41, phường Khánh Hội, TP. Hồ Chí Minh** để chuyên viên tư vấn hỗ trợ chi tiết nhé!"
-            ),
-            "sources": [],
-            "reply_evidence": {"kind": "knowledge", "status": "no_evidence", "facts": []} if state.get("collect_evidence") else None,
-            "fallback_count": 0,
-            "suggest_sales": True,
-            "suggested_options": None,
-            "handled_by": "supervisor_no_data",
-        }
-
-    context_texts: List[str] = []
-    sources: List[Dict[str, Any]] = []
-    for item in search_res.results:
-        context_texts.append(f"- {item.content}")
-        sources.append({
-            "chunk_id": item.chunk_id,
-            "document_id": item.metadata.document_id,
-            "record_id": item.metadata.record_id,
-            "score": item.score,
-            "source_url": item.metadata.source_url,
-        })
-
-    if state.get("collect_evidence"):
+    result = search_service.search_knowledge(request)
+    if result.total_results == 0 and topic_filter:
+        request.filter.topic = None
+        result = search_service.search_knowledge(request)
+    if result.total_results == 0:
         return {
             "reply_message": "",
-            "reply_evidence": {"kind": "knowledge", "status": "found", "facts": context_texts, "sources": sources},
-            "sources": sources, "fallback_count": 0, "suggest_sales": False,
-            "suggested_options": None, "handled_by": "general_knowledge_agent",
+            "reply_evidence": {"kind": "knowledge", "status": "no_evidence", "facts": []},
+            "sources": [], "fallback_count": 0, "suggest_sales": True,
+            "suggested_options": None, "handled_by": "supervisor_no_data",
         }
-
-    is_first_turn = state.get("is_first_turn", False)
-    prompt = build_agent_contents(
-        question=state["message"],
-        sub_intent="compound" if is_compound else "general",
-        history=state.get("chat_history"),
-        retrieved=context_texts,
-        products=state.get("referenced_products"),
-        contact_verified=bool(state.get("contact_verified")),
-    )
-
-    try:
-        res = llm_service.generate_content(
-            contents=prompt,
-            config=types.GenerateContentConfig(system_instruction=GENERAL_SYSTEM_INSTRUCTION),
-        )
-        reply = res.text.strip()
-    except Exception as e:
-        logger.error("[GeneralKnowledge] generate_error type=%s", type(e).__name__)
-        reply = "Dạ hiện mình chưa thể xác nhận thông tin này. Nàng vui lòng hỏi lại giúp mình ạ."
-
-    rejection = reply_rejection_reason(reply, allowed_urls=trusted_product_urls(state.get("referenced_products")))
-    if rejection:
-        logger.warning("[GeneralKnowledge] fallback=%s", rejection)
-        reply = "Dạ hiện mình chưa thể xác nhận thông tin này. Nàng vui lòng hỏi lại giúp mình ạ."
-
-    if not is_first_turn:
-        reply = strip_opening_greeting(reply)
-
-    logger.info("[Supervisor:Worker] Xử lý câu hỏi qua [GeneralKnowledgeNode]")
+    facts = [item.content for item in result.results]
+    sources = [{
+        "chunk_id": item.chunk_id, "document_id": item.metadata.document_id,
+        "record_id": item.metadata.record_id, "score": item.score,
+        "source_url": item.metadata.source_url,
+    } for item in result.results]
     return {
-        "reply_message": reply,
-        "sources": sources,
-        "fallback_count": 0,
-        "suggest_sales": False,
-        "suggested_options": None,
-        "handled_by": "general_knowledge_agent",
+        "reply_message": "",
+        "reply_evidence": {"kind": "knowledge", "status": "found", "facts": facts, "sources": sources},
+        "sources": sources, "fallback_count": 0, "suggest_sales": False,
+        "suggested_options": None, "handled_by": "general_knowledge_agent",
     }
 
 
 # ---------------------------------------------------------------------------
-# Node 3: Ask Clarification
-# ---------------------------------------------------------------------------
 def ask_clarification_node(state: AgentState) -> Dict[str, Any]:
-    """Sinh câu hỏi làm rõ nhu cầu khi yêu cầu mơ hồ hoặc có nhiều ý định."""
-    logger.info("[Supervisor:Worker] Yêu cầu mơ hồ -> Kích hoạt [ClarificationNode]")
-    if state.get("collect_evidence"):
-        return {"reply_message": "", "reply_evidence": {
-            "kind": "clarification", "reason": "ambiguous_request",
-            "options": state.get("suggested_options") or [],
-        }, "need_clarification": True, "suggest_sales": False,
-            "suggested_options": state.get("suggested_options"), "handled_by": "supervisor_clarification"}
-    if state.get("clarification_prompt"):
-        return {
-            "reply_message": state["clarification_prompt"],
-            "need_clarification": True,
-            "suggest_sales": False,
-            "suggested_options": None,
-            "handled_by": "supervisor_clarification",
-        }
-    options = state.get("suggested_options") or [
-        "Giới thiệu Rentzy",
-        "Gói thành viên",
-        "Liên hệ hỗ trợ",
-    ]
-    reply = (
-        "Dạ Rentzy nhận thấy câu hỏi của Nàng có thể liên quan đến nhiều nội dung. "
-        "Nàng vui lòng chọn hoặc làm rõ nhu cầu cụ thể bên dưới để Rentzy hỗ trợ ngay nhé:"
-    )
+    if not state.get("collect_evidence"):
+        from app.services.reply_writer import render_node_evidence
+        result = ask_clarification_node({**state, "collect_evidence": True})
+        return render_node_evidence(state, result, agent="general")
     return {
-        "reply_message": reply,
-        "need_clarification": True,
-        "suggest_sales": False,
-        "suggested_options": options,
+        "reply_message": "",
+        "reply_evidence": {
+            "kind": "clarification", "reason": state.get("clarification_prompt") or "ambiguous_request",
+            "options": state.get("suggested_options") or [],
+        },
+        "need_clarification": True, "suggest_sales": False,
+        "suggested_options": state.get("suggested_options"),
         "handled_by": "supervisor_clarification",
     }
 
 
 # ---------------------------------------------------------------------------
-# Node 4: Handle Fallback
-# ---------------------------------------------------------------------------
 def handle_fallback_node(state: AgentState) -> Dict[str, Any]:
-    """Xử lý khi độ tin cậy thấp hoặc không hiểu nhu cầu."""
-    current_count = session_service.increment_fallback_count(state["session_id"])
-    logger.info("[Supervisor:Worker] Độ tin cậy thấp -> [FallbackNode] (lần %d)", current_count)
-    if state.get("collect_evidence"):
-        return {"reply_message": "", "reply_evidence": {
-            "kind": "clarification", "reason": "low_confidence", "attempts": current_count,
-        }, "suggest_sales": current_count >= 2, "fallback_count": current_count,
-            "suggested_options": None, "handled_by": "supervisor_fallback"}
-
-    if current_count >= 2:
-        reply = (
-            "Dạ Rentzy chưa hiểu chính xác ý của Nàng. Để hỗ trợ nhanh nhất, Nàng có thể kết nối với chuyên viên tư vấn qua:\n\n"
-            "- Hotline tư vấn: 0798969040\n"
-            "- Địa chỉ Showroom: 51 đường số 41, phường Khánh Hội, TP. Hồ Chí Minh"
-        )
-        return {"reply_message": reply, "suggest_sales": True, "fallback_count": current_count, "suggested_options": None, "handled_by": "supervisor_fallback"}
-
-    reply = (
-        "Dạ Rentzy chưa hiểu rõ câu hỏi này của Nàng lắm. "
-        "Nàng có thể hỏi lại ngắn gọn hơn hoặc cho Rentzy biết Nàng đang cần hỗ trợ về "
-        "dịch vụ thuê đồ, gói thành viên hay chính sách nào được không ạ?"
-    )
-    return {"reply_message": reply, "suggest_sales": False, "fallback_count": current_count, "suggested_options": None, "handled_by": "supervisor_fallback"}
+    if not state.get("collect_evidence"):
+        from app.services.reply_writer import render_node_evidence
+        result = handle_fallback_node({**state, "collect_evidence": True})
+        return render_node_evidence(state, result, agent="general")
+    count = session_service.increment_fallback_count(state["session_id"])
+    return {
+        "reply_message": "",
+        "reply_evidence": {"kind": "clarification", "reason": "low_confidence", "attempts": count},
+        "suggest_sales": count >= 2, "fallback_count": count,
+        "suggested_options": None, "handled_by": "supervisor_fallback",
+    }
 
 
-# ---------------------------------------------------------------------------
-# Node 5: Contact Sales
 # ---------------------------------------------------------------------------
 def contact_sales_node(state: AgentState) -> Dict[str, Any]:
-    """Xử lý Intent Liên hệ Sales."""
+    if not state.get("collect_evidence"):
+        from app.services.reply_writer import render_node_evidence
+        result = contact_sales_node({**state, "collect_evidence": True})
+        return render_node_evidence(state, result, agent="support")
+    from app.agents.support.contact import SUPPORT_PHONE
+    from app.agents.overview.prompts import SHOWROOM_ADDRESS
     session_service.reset_fallback_count(state["session_id"])
-    logger.info("[Supervisor:Worker] Yêu cầu liên hệ -> [ContactSalesNode]")
-    if state.get("collect_evidence"):
-        return {"reply_message": "", "reply_evidence": {
-            "kind": "support_channels", "hotline": "0798969040",
-            "showroom": "51 đường số 41, phường Khánh Hội, TP. Hồ Chí Minh",
-        }, "suggest_sales": True, "fallback_count": 0,
-            "suggested_options": None, "handled_by": "support_sales_agent"}
-    reply = (
-        "Dạ Nàng! Để được tư vấn trực tiếp từ đội ngũ Rentzy, Nàng có thể liên hệ qua:\n\n"
-        "- Hotline CSKH & Sales: 0798969040\n"
-        "- Địa chỉ Showroom: 51 đường số 41, phường Khánh Hội, TP. Hồ Chí Minh"
-    )
-    return {"reply_message": reply, "suggest_sales": True, "fallback_count": 0, "suggested_options": None, "handled_by": "support_sales_agent"}
+    return {
+        "reply_message": "",
+        "reply_evidence": {"kind": "support_channels", "hotline": SUPPORT_PHONE, "showroom": SHOWROOM_ADDRESS},
+        "suggest_sales": True, "fallback_count": 0,
+        "suggested_options": None, "handled_by": "support_sales_agent",
+    }
 
 
-# ---------------------------------------------------------------------------
-# Node 6: Out of Scope
 # ---------------------------------------------------------------------------
 def out_of_scope_node(state: AgentState) -> Dict[str, Any]:
-    """Xử lý các câu hỏi ngoài phạm vi."""
-    current_count = session_service.increment_fallback_count(state["session_id"])
-    logger.info("[Supervisor:Worker] Ngoài phạm vi -> [OutOfScopeGuardrail] (lần %d)", current_count)
-    if state.get("collect_evidence"):
-        return {"reply_message": "", "reply_evidence": {
-            "kind": "out_of_scope", "supported_topics": ["sản phẩm", "dịch vụ thuê", "chính sách Rentzy"],
-        }, "suggest_sales": current_count >= 2, "fallback_count": current_count,
-            "suggested_options": None, "handled_by": "supervisor_guardrail"}
-
-    if current_count >= 2:
-        reply = (
-            "Dạ Rentzy nhận thấy câu hỏi của Nàng nằm ngoài phạm vi tự động của hệ thống. "
-            "Nàng có thể liên hệ trực tiếp với chuyên viên tư vấn qua:\n\n"
-            "- Hotline tư vấn: 0798969040\n"
-            "- Địa chỉ Showroom: 51 đường số 41, phường Khánh Hội, TP. Hồ Chí Minh"
-        )
-        return {"reply_message": reply, "suggest_sales": True, "fallback_count": current_count, "suggested_options": None, "handled_by": "supervisor_guardrail"}
-
-    reply = (
-        "Dạ Rentzy là tủ đồ thời trang cho thuê, hiện tại mình chỉ hỗ trợ các câu hỏi liên quan đến "
-        "sản phẩm, dịch vụ và chính sách của Rentzy thôi ạ. "
-        "Nàng có cần tìm hiểu về thuê váy đi tiệc, gói membership hay chính sách cọc đồ không ạ?"
-    )
-    return {"reply_message": reply, "suggest_sales": False, "fallback_count": current_count, "suggested_options": None, "handled_by": "supervisor_guardrail"}
+    if not state.get("collect_evidence"):
+        from app.services.reply_writer import render_node_evidence
+        result = out_of_scope_node({**state, "collect_evidence": True})
+        return render_node_evidence(state, result, agent="general")
+    count = session_service.increment_fallback_count(state["session_id"])
+    return {
+        "reply_message": "",
+        "reply_evidence": {
+            "kind": "out_of_scope",
+            "supported_topics": ["s?n ph?m", "d?ch v? thu?", "ch?nh s?ch Rentzy"],
+        },
+        "suggest_sales": count >= 2, "fallback_count": count,
+        "suggested_options": None, "handled_by": "supervisor_guardrail",
+    }
 
 
-# ---------------------------------------------------------------------------
-# Node 7: Temporary classifier/LLM unavailability
 # ---------------------------------------------------------------------------
 def system_busy_node(state: AgentState) -> Dict[str, Any]:
-    """Return a deterministic retryable response without blaming the user intent."""
+    if not state.get("collect_evidence"):
+        from app.services.reply_writer import render_node_evidence
+        result = system_busy_node({**state, "collect_evidence": True})
+        return render_node_evidence(state, result, agent="general")
     session = session_service.get_session(state["session_id"])
-    if state.get("collect_evidence"):
-        return {"reply_message": "", "reply_evidence": {
-            "kind": "service_status", "status": "temporarily_unavailable",
-        }, "suggest_sales": False, "fallback_count": session.fallback_count,
-            "suggested_options": None, "handled_by": "supervisor_system_busy"}
-    logger.warning(
-        "[Supervisor:SystemBusy] Session=%s Retryable=True Reason=%s",
-        state["session_id"],
-        state.get("classification_failure_reason"),
-    )
-    reply = (
-        "Dạ hiện tại hệ thống Rentzy đang có lượng truy cập cao nên chưa thể xử lý "
-        "chính xác yêu cầu của Nàng. Nàng vui lòng thử lại sau ít phút nhé ạ."
-    )
     return {
-        "reply_message": reply,
-        "suggest_sales": False,
-        "fallback_count": session.fallback_count,
-        "suggested_options": None,
-        "handled_by": "supervisor_system_busy",
+        "reply_message": "",
+        "reply_evidence": {"kind": "service_status", "status": "temporarily_unavailable"},
+        "suggest_sales": False, "fallback_count": session.fallback_count,
+        "suggested_options": None, "handled_by": "supervisor_system_busy",
     }
 
 
-# ---------------------------------------------------------------------------
-# Node 8: Upcoming Feature
 # ---------------------------------------------------------------------------
 def upcoming_feature_node(state: AgentState) -> Dict[str, Any]:
-    """Xử lý các tính năng/intent đang trong kế hoạch phát triển (Upcoming)."""
+    if not state.get("collect_evidence"):
+        from app.services.reply_writer import render_node_evidence
+        result = upcoming_feature_node({**state, "collect_evidence": True})
+        return render_node_evidence(state, result, agent="general")
     session_service.reset_fallback_count(state["session_id"])
-    intent_info = INTENT_CATALOG.get(state["intent"], {})
-    title = intent_info.get("title", state["intent"])
-    if state.get("collect_evidence"):
-        return {"reply_message": "", "reply_evidence": {
-            "kind": "feature_status", "feature": title, "status": "not_available_in_chat",
-        }, "sources": [], "fallback_count": 0, "suggest_sales": False,
-            "suggested_options": None, "handled_by": "supervisor_upcoming"}
-    logger.info("[Supervisor:Worker] Tính năng đang phát triển -> [UpcomingFeatureNode] ('%s')", title)
-
-    suggested = ["Giới thiệu về Rentzy", "Xem các gói Membership", "Gặp chuyên viên tư vấn"]
-    reply = (
-        f"Dạ Nàng ơi! Tính năng **{title}** hiện đang được Rentzy hoàn thiện và sẽ sớm ra mắt (**Upcoming**) ạ.\n\n"
-        "Trong thời gian này, Nàng có thể tham khảo thông tin giới thiệu dịch vụ, các gói hội viên Membership, hoặc liên hệ nhân viên hỗ trợ CSKH của Rentzy nhé!"
-    )
+    title = INTENT_CATALOG.get(state["intent"], {}).get("title", state["intent"])
     return {
-        "reply_message": reply,
-        "sources": [],
-        "fallback_count": 0,
-        "suggest_sales": False,
-        "suggested_options": None,
-        "handled_by": "supervisor_upcoming",
+        "reply_message": "",
+        "reply_evidence": {"kind": "feature_status", "feature": title, "status": "not_available_in_chat"},
+        "sources": [], "fallback_count": 0, "suggest_sales": False,
+        "suggested_options": None, "handled_by": "supervisor_upcoming",
     }
 
 
-# ---------------------------------------------------------------------------
-# Router Logic Toàn Cục (4-Core Domain Architecture)
 # ---------------------------------------------------------------------------
 DOMAIN_AGENT_MAP: Dict[str, str] = {
     IntentEnum.OVERVIEW.value: "overview_agent",

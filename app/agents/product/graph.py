@@ -66,6 +66,7 @@ def run(state: Dict[str, Any]) -> Dict[str, Any]:
         "ambiguous_products": state.get("ambiguous_products") or [],
         "actions": [],
         "visual_result_type": state.get("visual_result_type"),
+        "visual_search_issue": state.get("visual_search_issue"),
         "recommendation_products": state.get("recommendation_products") or [],
         "product_contexts": state.get("product_contexts") or [],
         "reference_reason": state.get("reference_reason"),
@@ -88,5 +89,6 @@ def run(state: Dict[str, Any]) -> Dict[str, Any]:
         "handled_by": "product_agent",
         "actions": result.get("actions") or [],
         "visual_result_type": result.get("visual_result_type"),
+        "visual_search_issue": result.get("visual_search_issue"),
         "recommendation_products": result.get("recommendation_products") or [],
     }

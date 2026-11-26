@@ -64,7 +64,7 @@ def test_visual_card_sizes_are_hydrated_from_correct_catalog_ids(monkeypatch):
             {"product_id": "10879", "name": "LAVIE20", "available_sizes": []},
         ],
     })
-    result = nodes.generate_product_response_node({"image_bytes": b"image", "message": ""})
+    result = nodes.generate_product_response_node({"image_bytes": b"image", "message": "", "collect_evidence": True})
     assert [card["available_sizes"] for card in result["products"]] == [["M"], ["S"]]
 
 
@@ -75,7 +75,7 @@ def test_visual_card_does_not_invent_freesize_when_detail_unavailable(monkeypatc
         "visual_result_type": "exact_match",
         "rentzy_product": {"product_id": "5313", "name": "AZURE1", "available_sizes": ["Freesize"]},
     })
-    result = nodes.generate_product_response_node({"image_bytes": b"image", "message": ""})
+    result = nodes.generate_product_response_node({"image_bytes": b"image", "message": "", "collect_evidence": True})
     assert result["products"][0]["available_sizes"] == []
 
 
@@ -127,15 +127,15 @@ def test_product_fact_outage_does_not_make_up_an_answer(monkeypatch):
         reply = nodes.generate_product_response_node(state)["reply_message"]
         replies.append(reply)
         state["chat_history"].append({"role": "assistant", "content": reply})
-    assert all("chưa thể trả lời chính xác" in reply for reply in replies)
-    assert "còn hàng" not in " ".join(replies)
+    assert replies == [""] * len(questions)
+    assert nodes.generate_product_response_node(state)["reply_error"] == "reply_generation_failed"
 
 
 def test_other_size_llm_receives_immediately_previous_user_size(monkeypatch):
     monkeypatch.setattr(nodes.rentzy_catalog_service, "get_product_by_id", lambda _: _detail(sizes=["M", "S", "L"]))
     observed = []
     def answer(**kwargs):
-        facts = json.loads(kwargs["contents"].split("Dữ kiện: ", 1)[1])
+        facts = json.loads(kwargs["contents"])["evidence"][0]["facts"]
         observed.append(facts[0].get("compared_size"))
         if facts[0].get("compared_size") == "M":
             return _model_reply("Dạ, ngoài size M, AZURE1 có thêm size S và L ạ.")
@@ -171,10 +171,10 @@ def test_size_followup_handles_unknown_and_multiple_products(monkeypatch):
     monkeypatch.setattr(nodes.rentzy_catalog_service, "get_product_by_id", lambda _: None)
     product = {"product_id": "5313", "name": "AZURE1", "product_detail_url": "https://rentzy.vn/product/5313"}
     state = {"message": "có size gì", "sub_intent": "product_size", "referenced_products": [product]}
-    reply = nodes.generate_product_response_node(state)["reply_message"]
-    assert "chưa thể trả lời chính xác" in reply
+    result = nodes.generate_product_response_node({**state, "collect_evidence": True})
+    assert result["reply_evidence"]["status"] == "found"
     state["referenced_products"] = []
-    assert "mẫu nào" in nodes.generate_product_response_node(state)["reply_message"]
+    assert nodes.generate_product_response_node({**state, "collect_evidence": True})["reply_evidence"]["status"] == "unresolved_product"
 
 
 def test_classifier_size_vocabulary_and_latest_reference_resolution(monkeypatch):
@@ -214,10 +214,8 @@ def test_catalog_fact_guard_blocks_llm_hallucination_on_size_question(monkeypatc
     assert classified["sub_intent"] == "product_size"
     assert graph.route_next_step(classified) == "product_agent"
     analyzed = nodes.analyze_product_query_node({**classified, "message": state["message"]})
-    reply = nodes.generate_product_response_node({**classified, **analyzed, "message": state["message"]})["reply_message"]
-    assert "chưa thể trả lời chính xác" in reply
-    assert "S đến L" not in reply
-    assert "hoàn tiền" not in reply
+    evidence = nodes.generate_product_response_node({**classified, **analyzed, "message": state["message"], "collect_evidence": True})["reply_evidence"]
+    assert evidence["facts"][0]["sizes_current"] == ["M"]
 
 
 def test_catalog_fact_guard_asks_for_product_when_session_context_is_missing(monkeypatch):
@@ -228,8 +226,8 @@ def test_catalog_fact_guard_asks_for_product_when_session_context_is_missing(mon
     ))
     result = graph.classify_intent_node({"session_id": "chat-no-product", "message": "có size gì", "chat_history": []})
     assert result["sub_intent"] == "product_size"
-    reply = nodes.generate_product_response_node({**result, "message": "có size gì"})["reply_message"]
-    assert "mẫu nào" in reply
+    evidence = nodes.generate_product_response_node({**result, "message": "có size gì", "collect_evidence": True})["reply_evidence"]
+    assert evidence["status"] == "unresolved_product"
 
 
 def test_catalog_fact_guard_is_not_general_size_search_classifier():

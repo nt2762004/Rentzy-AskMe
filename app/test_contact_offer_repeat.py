@@ -93,6 +93,8 @@ def test_reference_cards_do_not_invite_until_customer_selects_one(monkeypatch):
             "message": "Tư vấn mẫu thứ 1", "intent_confirmed": True,
         },
     ))
-    assert action.status == "success"
+    assert action.status == "requires_information"
+    assert action.response_code == "VISUAL_CONTACT_INFO_REQUIRED"
+    assert action.missing_fields == ["phone"]
     assert action.data["product"]["product_id"] == "dress-2"
     assert session.contact_invited is True
