@@ -68,6 +68,19 @@ def generate_support_response_node(state: SupportAgentState) -> Dict[str, Any]:
     """
     Sinh câu trả lời bằng Gemini với prompt chuyên biệt của Support Agent.
     """
+    if state.get("collect_evidence"):
+        return {
+            "reply_message": "",
+            "reply_evidence": {
+                "kind": "support", "sub_intent": state.get("sub_intent", "general"),
+                "hotline": SUPPORT_PHONE,
+                "showroom": "51 đường số 41, phường Khánh Hội, TP. Hồ Chí Minh",
+                "order_lookup_available": False,
+                "complaint_processed": False,
+            },
+            "sources": [], "suggest_sales": False, "suggested_options": None,
+            "need_clarification": False, "handled_by": "support_agent",
+        }
     context_str = (
         "\n".join(state["retrieved_chunks"])
         if state["retrieved_chunks"]

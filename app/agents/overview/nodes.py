@@ -111,10 +111,11 @@ def retrieve_overview_knowledge_node(state: OverviewAgentState) -> Dict[str, Any
     else:
         top_k = 10
 
-    # Query expansion cho câu hỏi membership để bao quát toàn bộ các nhóm gói chính sách
+    # Keep the customer's specific benefit in the query instead of diluting it
+    # with unrelated prices and vouchers for every membership question.
     search_query = state["message"]
     if sub_intent == "membership_info":
-        search_query = f"{state['message']} chính sách bảng giá quyền lợi chiết khấu voucher các gói hội viên membership thành viên Bạn Thân Hợp Tác Thiết Kế Riêng chi tiết"
+        search_query = f"{state['message']} quyền lợi gói hội viên Rentzy Bạn Thân Hợp Tác Thiết Kế Riêng"
 
     search_req = SearchRequest(
         query=search_query,
@@ -126,11 +127,46 @@ def retrieve_overview_knowledge_node(state: OverviewAgentState) -> Dict[str, Any
     chunks: List[str] = []
     sources: List[Dict[str, Any]] = []
 
-    for item in search_res.results:
-        chunks.append(f"- {item.content}")
+    results = list(search_res.results)
+    membership_list_question = sub_intent == "membership_info" and any(
+        phrase in msg for phrase in ("các gói", "gồm", "có những", "danh sách", "liệt kê", "tổng quan", "bao nhiêu gói")
+    )
+    if membership_list_question:
+        # Similarity search can find a summary document but miss the table in
+        # another chunk. Read that document in order before asking the LLM to
+        # enumerate tiers; no package names or amounts are encoded here.
+        summary_ids = {
+            item.metadata.document_id
+            for item in results
+            if item.metadata.document_id
+            and item.metadata.content_type == "summary"
+            and any(term in (item.metadata.topic or "").casefold() for term in ("gói", "thành viên", "membership"))
+            and any(term in (item.metadata.document_title or "").casefold() for term in ("tổng hợp", "summary", "overview"))
+        }
+        expanded = []
+        for document_id in sorted(summary_ids):
+            try:
+                expanded.extend(search_service.get_document_chunks(document_id))
+            except Exception as exc:
+                logger.warning("[OverviewAgent:Knowledge] summary_expansion_failed type=%s", type(exc).__name__)
+        seen = {item.chunk_id for item in expanded}
+        results = expanded + [
+            item for item in results
+            if item.chunk_id not in seen
+            and any(term in (item.metadata.topic or "").casefold() for term in ("gói", "thành viên", "membership"))
+        ]
+        logger.info(
+            "  └── [OverviewAgent:Knowledge] Membership coverage: summary_docs=%d expanded_chunks=%d total_chunks=%d",
+            len(summary_ids), len(expanded), len(results),
+        )
+
+    for item in results:
+        document_title = (item.metadata.document_title or item.metadata.document_id or "Tài liệu Rentzy").replace("\n", " ").strip()[:160]
+        chunks.append(f"[Tài liệu: {document_title}; đoạn: {item.chunk_id}]\n{item.content}")
         sources.append({
             "chunk_id": item.chunk_id,
             "document_id": item.metadata.document_id,
+            "document_title": document_title,
             "record_id": item.metadata.record_id,
             "score": item.score,
             "source_url": item.metadata.source_url,
@@ -267,6 +303,25 @@ def generate_overview_response_node(state: OverviewAgentState) -> Dict[str, Any]
     """
     retrieved_chunks = state.get("retrieved_chunks") or []
     sub_intent = state.get("sub_intent", "general")
+    if state.get("collect_evidence"):
+        backend_facts = []
+        if sub_intent in {"showroom_address", "hotline_contact"}:
+            backend_facts = [{"showroom_address": SHOWROOM_ADDRESS, "hotline": HOTLINE_NUMBER}]
+        elif sub_intent in {"brand_intro", "business_model"}:
+            backend_facts = [{"service": "Rentzy là dịch vụ cho thuê thời trang và trang phục tại TP. Hồ Chí Minh"}]
+        return {
+            "reply_message": "",
+            "reply_evidence": {
+                "kind": "overview", "sub_intent": sub_intent,
+                "status": "found" if retrieved_chunks or backend_facts else "no_evidence",
+                "backend_facts": backend_facts,
+                "knowledge_chunks": list(retrieved_chunks),
+                "sources": state.get("sources") or [],
+            },
+            "sources": state.get("sources") or [],
+            "suggest_sales": False, "suggested_options": None,
+            "need_clarification": False, "handled_by": "overview_agent",
+        }
     msg_lower = state["message"].lower()
 
     # Nhóm cần tính xác thực cao: Chính sách, quy chế, cọc, hoàn tiền, biểu phí, hàng nhập mới
@@ -309,7 +364,7 @@ def generate_overview_response_node(state: OverviewAgentState) -> Dict[str, Any]
         message=state["message"],
         sub_intent=sub_intent,
         is_first_turn=is_first_turn,
-        focused_product=state.get("focused_product"),
+        referenced_products=state.get("referenced_products"),
         chat_history=state.get("chat_history"),
         contact_verified=bool(state.get("contact_verified")),
     )
@@ -327,7 +382,7 @@ def generate_overview_response_node(state: OverviewAgentState) -> Dict[str, Any]
 
     rejection = reply_rejection_reason(
         reply,
-        allowed_urls=trusted_product_urls([state["focused_product"]] if state.get("focused_product") else []),
+        allowed_urls=trusted_product_urls(state.get("referenced_products") or []),
     )
     if rejection:
         logger.warning("[OverviewAgent:LLM] fallback=%s", rejection)

@@ -22,7 +22,6 @@ class ProductAgentState(TypedDict):
     handled_by: Optional[str]
     image_bytes: Optional[bytes]
     image_mime_type: Optional[str]
-    focused_product: Optional[Dict[str, Any]]
     is_first_turn: Optional[bool]
     intent_detail: Optional[str]
     referenced_products: List[Dict[str, Any]]
@@ -32,3 +31,5 @@ class ProductAgentState(TypedDict):
     recommendation_products: List[Dict[str, Any]]
     product_contexts: List[Dict[str, Any]]
     reference_reason: Optional[str]
+    collect_evidence: Optional[bool]
+    reply_evidence: Optional[Dict[str, Any]]

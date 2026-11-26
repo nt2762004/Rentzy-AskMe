@@ -1,6 +1,5 @@
 """Image results stay conversational until the customer requests consultation."""
 
-import asyncio
 from io import BytesIO
 
 from fastapi import UploadFile
@@ -37,10 +36,10 @@ def test_visual_search_records_products_without_opening_contact_form(monkeypatch
 
     def search():
         upload = UploadFile(file=BytesIO(b"test-image"), filename="dress.png")
-        return asyncio.run(products_api.visual_product_search(
+        return products_api.visual_product_search(
             x_rentzy_session_token="token", image=upload, session_id=session.session_id,
             message=None, limit=4,
-        ))
+        )
 
     assert search().offer_contact is False
     assert session.contact_invited is False
@@ -79,11 +78,11 @@ def test_reference_cards_do_not_invite_until_customer_selects_one(monkeypatch):
     })
     with monkeypatch.context() as patch:
         patch.setattr("app.services.llm.llm_service.generate_content", lambda **_: (_ for _ in ()).throw(AssertionError("unexpected image LLM call")))
-        result = asyncio.run(products_api.visual_product_search(
+        result = products_api.visual_product_search(
             x_rentzy_session_token="token",
             image=UploadFile(file=BytesIO(b"test-image"), filename="dress.png"),
             session_id=session.session_id, message=None, limit=4,
-        ))
+        )
 
     assert result.offer_contact is False
     assert session.contact_invited is False

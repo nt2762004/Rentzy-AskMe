@@ -61,6 +61,50 @@ def test_direct_assistant_wording_is_accepted_without_catalog_preamble(monkeypat
     assert "Dữ kiện:" in captured[0]["contents"]
 
 
+@pytest.mark.parametrize("question, wording", [
+    ("mẫu này có size gì", "Dạ, chân váy này có size M ạ."),
+    ("có mỗi size M hả", "Dạ đúng rồi, chân váy này chỉ có size M thôi ạ."),
+])
+def test_llm_can_answer_size_naturally_without_source_phrase(monkeypatch, caplog, question, wording):
+    product = {
+        "product_id": "5313", "name": "AZURE1 - Chân váy golf thun trơn co giãn",
+        "available_sizes": ["M"],
+    }
+    monkeypatch.setattr(nodes.rentzy_catalog_service, "get_product_by_id", lambda _: {
+        "product_id": "5313", "available_sizes": ["M"],
+    })
+    captured = []
+
+    def generate_content(**kwargs):
+        captured.append(kwargs["contents"])
+        return _model_reply(wording)
+
+    monkeypatch.setattr(nodes.llm_service, "generate_content", generate_content)
+    with caplog.at_level(logging.INFO):
+        reply = nodes.generate_product_response_node(_state(question, products=[product]))["reply_message"]
+    assert reply == wording
+    assert "[ProductFactReply] source=llm" in caplog.text
+    assert "product_id" not in captured[0]
+    assert "available_sizes" not in captured[0]
+    assert '"sizes_current": ["M"]' in captured[0]
+
+
+def test_natural_size_reply_still_cannot_claim_stock():
+    product = {"product_id": "5313", "name": "AZURE1", "available_sizes": ["M"]}
+    facts = build_product_facts([product], {"5313": product}, ["size"])
+    assert validate_product_fact_reply("Dạ, mẫu này có size M ạ.", facts, "mẫu này size gì")
+    assert not validate_product_fact_reply("Dạ, mẫu này còn size M trong kho ạ.", facts, "mẫu này size gì")
+    assert not validate_product_fact_reply("Dạ, mẫu này có sẵn size M ạ.", facts, "mẫu này size gì")
+    assert not validate_product_fact_reply("Dạ, mẫu này có size M, màu đỏ ạ.", facts, "mẫu này size gì")
+
+
+def test_equivalent_size_questions_allow_different_valid_wording():
+    product = {"product_id": "5313", "name": "AZURE1", "available_sizes": ["M"]}
+    facts = build_product_facts([product], {"5313": product}, ["size"])
+    assert validate_product_fact_reply("Dạ mẫu này có size M ạ.", facts, "mẫu này có size gì")
+    assert validate_product_fact_reply("Dạ, size M là size của mẫu này ạ.", facts, "size của mẫu này như thế nào")
+
+
 def test_direct_price_reply_uses_verified_amount(monkeypatch):
     monkeypatch.setattr(nodes.rentzy_catalog_service, "get_product_by_id", lambda _: {
         "product_id": "5313", "available_sizes": ["S"], "rental_price": 150000,
@@ -71,6 +115,18 @@ def test_direct_price_reply_uses_verified_amount(monkeypatch):
     assert nodes.generate_product_response_node(_state(
         "mẫu này giá thuê nhiêu vậy", "product_price",
     ))["reply_message"] == "Dạ, mẫu này thuê 150.000đ ạ."
+
+
+@pytest.mark.parametrize("wording", [
+    "Dạ, mẫu này thuê 150k ạ.",
+    "Dạ, mẫu này thuê 150 nghìn ạ.",
+    "Dạ, giá thuê mẫu này là 0,15 triệu ạ.",
+])
+def test_llm_can_use_common_price_wording_with_the_same_amount(wording):
+    product = {"product_id": "5313", "name": "AZURE1", "rental_price": 150000}
+    facts = build_product_facts([product], {"5313": product}, ["price"])
+    assert validate_product_fact_reply(wording, facts, "mẫu này thuê bao nhiêu")
+    assert not validate_product_fact_reply(wording.replace("150", "250").replace("0,15", "0,25"), facts, "mẫu này thuê bao nhiêu")
 
 
 def test_product_reply_uses_provider_compatible_deadline_and_safe_error_log(monkeypatch, caplog):
@@ -90,7 +146,7 @@ def test_product_reply_uses_provider_compatible_deadline_and_safe_error_log(monk
     monkeypatch.setattr(nodes.llm_service, "generate_content", generate_content)
     with caplog.at_level(logging.WARNING):
         reply = nodes.generate_product_response_node(_state("còn size nào"))["reply_message"]
-    assert "size **M**" in reply
+    assert "chưa thể trả lời chính xác" in reply
     assert observed[0]["timeout"] >= 10
     assert "status=INVALID_ARGUMENT reason=deadline_below_provider_minimum" in caplog.text
     assert "customer@example.com" not in caplog.text
@@ -110,7 +166,7 @@ def test_auth_error_uses_fallback_without_logging_credentials(monkeypatch, caplo
     ))
     with caplog.at_level(logging.WARNING):
         reply = nodes.generate_product_response_node(_state("còn size nào"))["reply_message"]
-    assert "size **M**" in reply
+    assert "chưa thể trả lời chính xác" in reply
     assert "status=UNAUTHENTICATED reason=api_key_rejected" in caplog.text
     assert "secret-example" not in caplog.text
 
@@ -162,10 +218,10 @@ def test_direct_size_wording_still_rejects_false_exclusivity_and_negation():
     )
 
 
-def test_size_confirmation_requires_an_explicit_yes_or_no():
+def test_size_confirmation_accepts_natural_wording_without_forced_yes_or_no():
     product = {"product_id": "5313", "name": "AZURE1", "available_sizes": ["M"]}
     facts = build_product_facts([product], {"5313": product}, ["size"])
-    assert not validate_product_fact_reply(
+    assert validate_product_fact_reply(
         "Dạ, mẫu này chỉ được ghi size M thôi ạ.", facts, "có mỗi size M hả",
     )
     assert validate_product_fact_reply(
@@ -173,7 +229,7 @@ def test_size_confirmation_requires_an_explicit_yes_or_no():
     )
 
 
-def test_backend_fallback_corrects_single_size_question(monkeypatch):
+def test_backend_rejects_wrong_single_size_confirmation(monkeypatch):
     monkeypatch.setattr(nodes.rentzy_catalog_service, "get_product_by_id", lambda _: {
         "product_id": "5313", "available_sizes": ["S", "M"], "rental_price": 150000,
     })
@@ -181,8 +237,8 @@ def test_backend_fallback_corrects_single_size_question(monkeypatch):
         "Dạ đúng rồi, theo catalog hiện tại mẫu này chỉ được liệt kê size S thôi ạ."
     ))
     reply = nodes.generate_product_response_node(_state())["reply_message"]
-    assert reply.startswith("Dạ không ạ")
-    assert "S, M" in reply
+    assert "chưa thể trả lời chính xác" in reply
+    assert "chỉ" not in reply
 
 
 def test_llm_writes_verified_price_and_size_together(monkeypatch):
@@ -214,7 +270,7 @@ def test_backend_rejects_unsupported_llm_claims(monkeypatch, bad_reply):
         message="mẫu này giá và size gì", sub_intent="product_price_size",
     ))["reply_message"]
     assert reply != bad_reply
-    assert "150.000đ" in reply and "S" in reply
+    assert "chưa thể trả lời chính xác" in reply
     assert "voucher" not in reply and "lụa" not in reply
 
 
@@ -232,7 +288,18 @@ def test_backend_checks_each_product_in_multi_reply(monkeypatch):
     assert nodes.generate_product_response_node(state)["reply_message"] == good
     monkeypatch.setattr(nodes.llm_service, "generate_content", lambda **_: _model_reply(good.splitlines()[0]))
     fallback = nodes.generate_product_response_node(state)["reply_message"]
-    assert "FIRST1" in fallback and "SECOND2" in fallback
+    assert "chưa thể trả lời chính xác" in fallback
+
+
+def test_multi_product_reply_can_be_one_sentence_without_a_required_layout():
+    products = [
+        {"product_id": "1", "name": "FIRST1", "rental_price": 100000},
+        {"product_id": "2", "name": "SECOND2", "rental_price": 200000},
+    ]
+    facts = build_product_facts(products, {"1": products[0], "2": products[1]}, ["price"])
+    assert validate_product_fact_reply(
+        "Dạ, FIRST1 thuê 100.000đ; SECOND2 thuê 200.000đ ạ.", facts, "giá hai mẫu bao nhiêu",
+    )
 
 
 def test_changed_catalog_requires_both_values_and_sources(monkeypatch):
@@ -248,8 +315,7 @@ def test_changed_catalog_requires_both_values_and_sources(monkeypatch):
     reply = nodes.generate_product_response_node(_state(
         "giá và size", "product_price_size", [product],
     ))["reply_message"]
-    assert "170.000đ" in reply and "150.000đ" in reply
-    assert "Thẻ đã hiển thị" in reply
+    assert "chưa thể trả lời chính xác" in reply
 
 
 def test_llm_changed_values_must_match_their_sources_and_time():
@@ -295,8 +361,7 @@ def test_catalog_failure_uses_only_displayed_facts(monkeypatch):
         "Dạ mẫu này hiện có size S ạ."
     ))
     reply = nodes.generate_product_response_node(_state())["reply_message"]
-    assert "trên thẻ" in reply.lower()
-    assert "chưa xác minh" in reply
+    assert "chưa thể trả lời chính xác" in reply
 
 
 def test_llm_can_word_a_displayed_only_size_cautiously(monkeypatch):
@@ -318,4 +383,4 @@ def test_invalid_or_timed_out_llm_uses_backend_fallback(monkeypatch, response):
         return response
     monkeypatch.setattr(nodes.llm_service, "generate_content", generate_content)
     reply = nodes.generate_product_response_node(_state())["reply_message"]
-    assert "Dạ đúng rồi" in reply and "size **S**" in reply
+    assert "chưa thể trả lời chính xác" in reply

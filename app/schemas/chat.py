@@ -95,6 +95,8 @@ class SessionState(BaseModel):
     )
     last_product_fact_request: Optional[Dict[str, Any]] = None
     contact_invited: bool = False
+    pending_consultation_offer: Optional[Dict[str, Any]] = None
+    consultation_requested: bool = False
     user_profile: Optional[Dict[str, Any]] = None
     contact_capture: Dict[str, Any] = Field(
         default_factory=dict,

@@ -59,9 +59,17 @@ class LLMService:
     @staticmethod
     def _is_recoverable_error(exc: Exception) -> bool:
         """Kiểm tra xem lỗi có phải do quá tải/tạm thời để tự động chuyển sang model khác."""
+        status_code = getattr(exc, "code", None)
+        if not isinstance(status_code, int):
+            status_code = getattr(exc, "status_code", None)
+        if isinstance(status_code, int) and (status_code in {408, 429} or 500 <= status_code < 600):
+            return True
         err_str = str(exc).lower()
         return (
-            "503" in err_str
+            "500" in err_str
+            or "502" in err_str
+            or "503" in err_str
+            or "504" in err_str
             or "429" in err_str
             or "unavailable" in err_str
             or "resource_exhausted" in err_str

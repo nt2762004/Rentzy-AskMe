@@ -227,13 +227,16 @@ def test_chat_http_error_does_not_echo_exception_content(monkeypatch, caplog):
     from app.main import app
     from app.core.config import settings
     from app.api.v1 import chat as chat_module
+    from app.services import reply_writer
 
     monkeypatch.setattr(settings, "SESSION_AUTH_ENFORCED", False)
     monkeypatch.setattr(chat_module.dialogue_graph, "invoke", lambda *_: (_ for _ in ()).throw(
         RuntimeError("private-token-0912345678")
     ))
+    monkeypatch.setattr(reply_writer.llm_service, "generate_content", lambda **_: (_ for _ in ()).throw(RuntimeError("provider unavailable")))
     response = TestClient(app).post("/api/v1/chat", json={"session_id": "prompt-security-test", "message": "Tư vấn mẫu váy"})
-    assert response.status_code == 500
+    assert response.status_code == 200
+    assert "tư vấn" in response.json()["reply_message"]
     assert "private-token" not in response.text
     assert "private-token" not in caplog.text
 

@@ -13,6 +13,7 @@ LIQUIDATION_URL = "https://rentzy.vn/all-categories"
 PRODUCT_SUB_INTENTS: Dict[str, str] = {
     "product_search":      "Tìm kiếm mẫu váy/đầm theo màu sắc, size, dịp tiệc cưới/dạ hội",
     "product_price":       "Hỏi giá thuê hoặc giá mua sản phẩm cụ thể",
+    "product_rental_duration": "Hỏi thời hạn áp dụng cho giá thuê của một sản phẩm cụ thể",
     "rent_vs_liquidation": "Tư vấn nên thuê hay mua thanh lý dựa trên số lần mặc",
     "liquidation_items":   "Xem và mua lại đồ thanh lý đã qua sử dụng của Rentzy",
     "image_inquiry":       "Hỏi lại hoặc trao đổi tiếp về bức ảnh trang phục vừa tra cứu",
@@ -67,13 +68,12 @@ def build_product_prompt(
     message: str,
     sub_intent: str,
     chat_history: Optional[List[Dict[str, str]]] = None,
-    focused_product: Optional[Dict[str, Any]] = None,
     referenced_products: Optional[List[Dict[str, Any]]] = None,
     is_first_turn: bool = True,
     contact_verified: bool = False,
 ) -> str:
     """Package backend-selected products and lower-trust text as data."""
-    selected = list(referenced_products or ([] if focused_product is None else [focused_product]))
+    selected = list(referenced_products or [])
     return build_agent_contents(
         question=message, sub_intent=sub_intent, history=chat_history,
         retrieved=context_str, products=selected,

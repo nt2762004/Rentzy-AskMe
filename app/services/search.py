@@ -87,10 +87,47 @@ class KnowledgeSearchService:
         search_results = search_response.points
 
         # 4. Chuẩn hóa kết quả trả về
-        results_items = []
-        for res in search_results:
-            payload = res.payload or {}
-            meta = ChunkMetadata(
+        results_items = [self._point_to_item(res) for res in search_results]
+
+        return SearchResponse(
+            query=search_req.query,
+            total_results=len(results_items),
+            results=results_items
+        )
+
+    def get_document_chunks(self, document_id: str, *, max_chunks: int = 50) -> List[SearchResultItem]:
+        """Read an active document in source order, without another embedding call."""
+        if not document_id or max_chunks < 1:
+            return []
+        point_filter = models.Filter(must=[
+            models.FieldCondition(key="status", match=models.MatchValue(value="active")),
+            models.FieldCondition(key="document_id", match=models.MatchValue(value=document_id)),
+        ])
+        points = []
+        offset = None
+        while len(points) < max_chunks:
+            page, offset = self.client.scroll(
+                collection_name=settings.QDRANT_COLLECTION_NAME,
+                scroll_filter=point_filter,
+                offset=offset,
+                limit=min(50, max_chunks - len(points)),
+                with_payload=True,
+                with_vectors=False,
+            )
+            points.extend(page)
+            if offset is None:
+                break
+        if offset is not None:
+            raise ValueError("Knowledge document exceeds the bounded retrieval limit")
+        return sorted(
+            (self._point_to_item(point) for point in points),
+            key=lambda item: (item.metadata.chunk_index, item.chunk_id),
+        )
+
+    @staticmethod
+    def _point_to_item(res) -> SearchResultItem:
+        payload = res.payload or {}
+        meta = ChunkMetadata(
                 document_id=payload.get("document_id", ""),
                 document_title=payload.get("document_title"),
                 chunk_id=payload.get("chunk_id"),
@@ -116,20 +153,14 @@ class KnowledgeSearchService:
                 updated_at=payload.get("updated_at", ""),
                 approver=payload.get("approver", ""),
                 version=payload.get("version", "1.0"),
-            )
-            results_items.append(SearchResultItem(
-                chunk_id=str(res.id),
-                question=payload.get("question"),
-                answer=payload.get("answer"),
-                content=payload.get("content", ""),
-                score=round(float(res.score), 4),
-                metadata=meta
-            ))
-
-        return SearchResponse(
-            query=search_req.query,
-            total_results=len(results_items),
-            results=results_items
+        )
+        return SearchResultItem(
+            chunk_id=str(res.id),
+            question=payload.get("question"),
+            answer=payload.get("answer"),
+            content=payload.get("content", ""),
+            score=round(float(getattr(res, "score", 0) or 0), 4),
+            metadata=meta
         )
 
 search_service = KnowledgeSearchService()

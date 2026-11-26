@@ -1,5 +1,5 @@
 from pydantic import BaseModel, Field, model_validator
-from typing import Literal, Optional, List
+from typing import Any, Dict, Literal, Optional, List
 
 
 VisualResultType = Literal[
@@ -60,6 +60,9 @@ class VisualSearchResponse(BaseModel):
     image_url: Optional[str] = Field(default=None, description="Đường dẫn ảnh người dùng đã gửi và lưu trữ")
     handled_by: str = Field(default="catalog_visual_agent", description="Agent xử lý")
     offer_contact: bool = False
+    actions: List[Dict[str, Any]] = Field(default_factory=list)
+    require_contact_info: bool = False
+    has_contact_info: bool = False
 
     @model_validator(mode="after")
     def validate_result_groups(self):

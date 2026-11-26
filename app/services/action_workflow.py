@@ -62,6 +62,13 @@ def _handle_visual_contact_offer(session_id: str, arguments: Dict[str, Any]) -> 
         "name": product.get("name"),
     }
     if session.has_contact_info and (session.user_profile or {}).get("phone"):
+        from app.services.consultation_export import enqueue_contact
+        profile = session.user_profile or {}
+        enqueue_contact(
+            session_id, phone=profile["phone"], name=profile.get("name"),
+            email=profile.get("email"), authorized=True,
+        )
+        session_service.mark_consultation_requested(session_id)
         return ActionResult(
             status="success",
             response_code="VISUAL_CONSULTATION_RECORDED",

@@ -47,7 +47,24 @@ def handle_request_consultation(
     session_id: str,
     arguments: Dict[str, Any],
 ) -> ActionResult:
-    del session_id
+    from app.services.consultation_export import enqueue_contact
+    from app.services.session import session_service
+
+    # The action workflow has already verified the session identity. Persist
+    # the handoff before returning a success result to the customer.
+    session = session_service.get_session(session_id)
+    profile = session.user_profile or {}
+    already_queued_on_resume = bool(
+        session.consultation_requested and session.pending_action
+        and session.pending_action.name == "request_consultation"
+        and session.pending_action.status == "executing"
+    )
+    if not already_queued_on_resume:
+        enqueue_contact(
+            session_id, phone=profile["phone"], name=profile.get("name"),
+            email=profile.get("email"), authorized=True,
+        )
+    session_service.mark_consultation_requested(session_id)
     customer_name = str(arguments.get("full_name") or "Nàng").strip()
     return ActionResult(
         status="success",

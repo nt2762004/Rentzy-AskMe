@@ -6,6 +6,7 @@ import json
 import logging
 import re
 from datetime import datetime
+from decimal import Decimal, InvalidOperation
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from google.genai import types
@@ -16,25 +17,21 @@ logger = logging.getLogger(__name__)
 
 _PRODUCT_REPLY_TIMEOUT_SECONDS = 12.0  # Gemini rejects manually set deadlines below 10s.
 
-_PRICE_RE = re.compile(r"(?<!\w)(\d[\d., ]*)\s*(?:đ|vnd)\b", re.IGNORECASE)
+_PRICE_RE = re.compile(
+    r"(?<!\w)(\d[\d., ]*)\s*(đ|vnd|k|nghìn|ngàn|triệu|tr)(?!\w)",
+    re.IGNORECASE,
+)
 _SIZE_RE = re.compile(
     r"(?<!\w)(?:FREESIZE|FREE\s+SIZE|3XL|2XL|XXL|XL|XS|S\+|S|M|L)(?![\w+])",
     re.IGNORECASE,
 )
 _UNSUPPORTED = (
-    "con hang", "het hang", "san hang", "ton kho", "con size", "giu mau", "giu cho",
+    "con hang", "het hang", "san hang", "ton kho", "con size", "het size",
+    "co san", "san co", "trong kho", "giu mau", "giu cho",
     "voucher", "uu dai", "giam gia", "khuyen mai", "chinh sach", "dat coc",
     "mien phi", "giao hang", "ship", "doi tra", "hoan tien", "bao hanh",
+    "chat lieu", "lam bang", "mau sac", "kieu dang", "thiet ke", "lua", "cotton",
 )
-_SAFE_WORDS = frozenset((
-    "a ai bao ban bang ben ca cai cac catalog chi cho chua co cua cu da dang day de den"
-    " con do duoc dung gia ghi gio hay hien hien thi hoi khac khong kiem ke la lai lan len"
-    " liet luc mau minh moi mot muon nay neu nga ngoai nhat nhieu nhu nhung noi o"
-    " phien roi san se size so so sach sau the theo them thi thong thoi thue tien"
-    " em nang nha nhe pham tai tim toi tren trong truoc tu tuong tu van va vay ve voi xac xem"
-).split())
-
-
 def _price(value: Any) -> Optional[int]:
     try:
         result = int(value)
@@ -58,6 +55,17 @@ def _display_time(value: Any) -> Optional[str]:
         return None
 
 
+def _duration_days(value: Any) -> Optional[int]:
+    """Accept only an explicit, positive rental period supplied by a source."""
+    if isinstance(value, bool):
+        return None
+    try:
+        days = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return days if 1 <= days <= 365 and str(value).strip() == str(days) else None
+
+
 def build_product_facts(
     products: Sequence[Dict[str, Any]], details: Dict[str, Optional[Dict[str, Any]]],
     fields: Sequence[str],
@@ -79,6 +87,13 @@ def build_product_facts(
         if "size" in fields:
             row["sizes_current"] = _sizes(detail.get("available_sizes"))
             row["sizes_displayed"] = _sizes(product.get("available_sizes"))
+        if "rental_duration" in fields:
+            current_days = _duration_days(detail.get("rental_duration_days"))
+            displayed_days = _duration_days(product.get("rental_duration_days"))
+            row["rental_duration_current"] = f"{current_days} ngày" if current_days else None
+            row["rental_duration_displayed"] = f"{displayed_days} ngày" if displayed_days else None
+            row["duration_status"] = "verified" if current_days or displayed_days else "not_provided_by_catalog_or_card"
+            row["rental_price_reference"] = _price(detail.get("rental_price")) or _price(product.get("rental_price"))
         facts.append(row)
     return facts
 
@@ -91,8 +106,24 @@ def _requested_size(question: str) -> Optional[str]:
     return match.group(1).upper().replace(" ", "") if match else None
 
 
+def _money_value(match: re.Match[str]) -> Optional[int]:
+    amount = re.sub(r"\s+", "", match.group(1))
+    unit = normalize_text(match.group(2))
+    try:
+        if unit in {"d", "vnd"}:
+            return int(re.sub(r"\D", "", amount))
+        if re.fullmatch(r"\d{1,3}(?:[.,]\d{3})+", amount):
+            numeric = Decimal(re.sub(r"[.,]", "", amount))
+        else:
+            numeric = Decimal(amount.replace(",", "."))
+        value = numeric * (1_000_000 if unit in {"trieu", "tr"} else 1_000)
+        return int(value) if value == int(value) else None
+    except (InvalidOperation, ValueError):
+        return None
+
+
 def _price_values(line: str) -> List[int]:
-    return [int(re.sub(r"\D", "", match.group(1))) for match in _PRICE_RE.finditer(line)]
+    return [value for match in _PRICE_RE.finditer(line) if (value := _money_value(match)) is not None]
 
 
 def _size_values(line: str) -> List[str]:
@@ -148,21 +179,23 @@ def _validate_line(line: str, fact: Dict[str, Any], question: str, *, multiple: 
         return False
     if "size" in fact["fields"]:
         required_sizes = set(current_sizes or displayed_sizes)
+        normalized_question = normalize_text(question)
+        only_question = bool(re.search(r"\b(?:co moi|chi co)\s+size\b", normalized_question))
+        if requested_size and not only_question:
+            required_sizes = {requested_size} if requested_size in required_sizes else set()
+        elif fact.get("compared_size") and len(required_sizes) > 1:
+            required_sizes.discard(fact["compared_size"])
         if current_sizes and displayed_sizes and current_sizes != displayed_sizes:
             required_sizes.update(displayed_sizes)
-        if not required_sizes.issubset(found_sizes):
+        if required_sizes and not (set(found_sizes) & required_sizes):
             return False
     elif found_sizes:
-        return False
-
-    words_only = _SIZE_RE.sub("", body_without_prices)
-    if any(word not in _SAFE_WORDS for word in normalize_text(words_only).split()):
         return False
 
     normalized = normalize_text(line)
     if _contains_phrase(normalized, _UNSUPPORTED):
         return False
-    if current_sizes and "size" in fact["fields"] and not _contains_phrase(normalized, ("liet ke", "ghi", "catalog")):
+    if re.search(r"\b(?:màu\s+\w+|vải\s+\w+|chất\s+liệu|thiết\s+kế|dáng\s+\w+)\b", body, re.IGNORECASE):
         return False
     if not current_price and "price" in fact["fields"] and not _contains_phrase(normalized, ("chua xac minh", "chua kiem tra")):
         return False
@@ -188,7 +221,7 @@ def _validate_line(line: str, fact: Dict[str, Any], question: str, *, multiple: 
     if current_price is not None and displayed_price is not None and current_price != displayed_price:
         if not _contains_phrase(normalized, ("hien tai", "catalog")) or "the" not in normalized.split():
             return False
-        positions = [(int(re.sub(r"\D", "", match.group(1))), match.start()) for match in _PRICE_RE.finditer(body)]
+        positions = [(_money_value(match), match.start()) for match in _PRICE_RE.finditer(body)]
         for value, position in positions:
             source = _last_source(body[:position])
             if value == current_price and source != "current":
@@ -231,8 +264,6 @@ def _validate_line(line: str, fact: Dict[str, Any], question: str, *, multiple: 
     negative = bool(re.match(r"^(?:\d+[.)]\s*)?da\s+khong\b", normalized))
     if only_question and requested_size and current_sizes:
         is_only = current_sizes == [requested_size]
-        if not (affirmative or negative):
-            return False
         if (affirmative or _contains_phrase(normalized, ("chi co", "co moi", "chi ghi", "chi duoc ghi"))) and not is_only:
             return False
         if negative and is_only:
@@ -251,7 +282,7 @@ def _validate_line(line: str, fact: Dict[str, Any], question: str, *, multiple: 
         normalized_size = normalize_text(requested_size)
         if re.search(rf"\bkhong\s+(?:co|ghi|liet ke)\s+size\s+{re.escape(normalized_size)}\b", normalized) and has_size:
             return False
-        if re.search(rf"\bco\s+size\s+{re.escape(normalized_size)}\b", normalized) and not has_size:
+        if re.search(rf"(?<!khong )\bco\s+size\s+{re.escape(normalized_size)}\b", normalized) and not has_size:
             return False
     # A missing catalog size list is unknown, not evidence that a size is absent.
     for match in re.finditer(
@@ -271,16 +302,31 @@ def validate_product_fact_reply(reply: Any, facts: Sequence[Dict[str, Any]], que
         return False
     if re.search(r"https?://|<[^>]+>|@", reply, re.IGNORECASE):
         return False
-    lines = [line.strip() for line in reply.splitlines() if line.strip()]
-    if len(lines) != len(facts):
+    if not facts:
         return False
-    for index, (line, fact) in enumerate(zip(lines, facts)):
-        if len(facts) > 1 and any(
-            other["name"] != fact["name"] and other["name"].casefold() in line.casefold()
-            for other_index, other in enumerate(facts) if other_index != index
-        ):
+    if len(facts) == 1:
+        return _validate_line(reply.strip(), facts[0], question, multiple=False)
+
+    # Match each product by its backend-selected name rather than requiring
+    # one line or a numbered list per product.
+    folded = reply.casefold()
+    positions = []
+    for fact in facts:
+        name = fact["name"].casefold()
+        first = folded.find(name)
+        if first < 0 or folded.find(name, first + len(name)) >= 0:
             return False
-        if not _validate_line(line, fact, question, multiple=len(facts) > 1):
+        positions.append(first)
+    if positions != sorted(positions) or len(set(positions)) != len(positions):
+        return False
+    for index, fact in enumerate(facts):
+        end = positions[index + 1] if index + 1 < len(facts) else len(reply)
+        segment = reply[positions[index]:end]
+        if index + 1 < len(facts):
+            last_break = segment.rfind("\n")
+            if last_break >= 0:
+                segment = segment[:last_break]
+        if not _validate_line(segment, fact, question, multiple=True):
             return False
     return True
 
@@ -312,7 +358,7 @@ def _provider_error_signature(exc: Exception) -> tuple[str, str]:
 def _reply_rejection_reason(reply: Any, facts: Sequence[Dict[str, Any]]) -> str:
     if not isinstance(reply, str) or not reply.strip():
         return "empty_or_invalid_reply"
-    if len([line for line in reply.splitlines() if line.strip()]) != len(facts):
+    if len(facts) > 1 and any(fact["name"].casefold() not in reply.casefold() for fact in facts):
         return "product_count_mismatch"
     return "unsupported_or_mismatched_fact"
 
@@ -327,8 +373,7 @@ def write_verified_product_reply(
         "lịch sự và tự nhiên như đang trò chuyện. Dùng 'Dạ' khi phù hợp. "
         "Khi dữ liệu hiện tại rõ ràng và không khác thẻ đã thấy, nói luôn giá hoặc size; "
         "không mở đầu bằng 'theo catalog', 'dựa vào dữ liệu', 'theo thông tin' hay giải thích quy trình tra cứu. "
-        "Ví dụ cách nói về size: 'Dạ, mẫu này được ghi size M thôi ạ.' "
-        "Nếu khách hỏi xác nhận chỉ có một size, trả lời 'Dạ đúng rồi' hoặc 'Dạ không' trước khi nêu size. "
+        "Trả lời đúng ý khách hỏi, kể cả câu xác nhận, phủ định hoặc hỏi tiếp về size khác. "
         "Danh sách size chỉ cho biết size được ghi nhận, không chứng minh còn hàng. "
         "Không dùng 'còn size', 'chỉ còn size', 'có sẵn' hoặc khẳng định hết hàng. "
         "Chỉ dùng dữ kiện đã cung cấp; không thêm giá, size, voucher, chính sách, đặc điểm thiết kế hay sản phẩm khác. "
@@ -336,11 +381,12 @@ def write_verified_product_reply(
         "Nếu chỉ có dữ liệu trên thẻ, nói rõ đó là thông tin trên thẻ và chưa xác minh được thông tin hiện tại. "
         "Nếu dữ liệu hiện tại khác thẻ, nói rõ cả hai giá trị với nguồn và thời điểm hiển thị nếu có. "
         "Nếu có compared_size và khách hỏi size khác, trả lời theo size đó và các size còn lại. "
-        "Mỗi sản phẩm đúng một dòng, đúng thứ tự; ghi tên đầy đủ khi có nhiều sản phẩm. "
-        "Viết mỗi giá bằng số đầy đủ kèm đ, không viết tắt k/tr/triệu. "
+        "Khi có nhiều sản phẩm, nói rõ tên từng mẫu để khách phân biệt; cách trình bày tùy nội dung câu hỏi. "
+        "Viết giá rõ ràng kèm đơn vị tiền tệ. "
         "Chỉ trả JSON dạng {\"reply_message\": \"...\"}."
     )
-    prompt = f"Câu hỏi: {question}\nDữ kiện: {json.dumps(list(facts), ensure_ascii=False)}"
+    prompt_facts = [{key: value for key, value in fact.items() if key != "product_id"} for fact in facts]
+    prompt = f"Câu hỏi: {question}\nDữ kiện: {json.dumps(prompt_facts, ensure_ascii=False)}"
     try:
         response = generate_content(
             contents=prompt,
@@ -363,6 +409,7 @@ def write_verified_product_reply(
         return fallback
     reply = payload.get("reply_message") if isinstance(payload, dict) else None
     if validate_product_fact_reply(reply, facts, question):
+        logger.info("[ProductFactReply] source=llm")
         return reply.strip()
     logger.warning("[ProductFactReply] fallback=%s", _reply_rejection_reason(reply, facts))
     return fallback

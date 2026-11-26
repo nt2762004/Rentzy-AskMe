@@ -5,6 +5,7 @@ Unit tests for the configured LLM model pool and failover.
 from unittest.mock import MagicMock, patch
 import time
 import pytest
+from google.genai import errors
 
 from app.services.llm import LLMServiceUnavailableError, llm_service
 from app.core.config import settings
@@ -75,6 +76,23 @@ def test_llm_service_failover_on_503():
         calls = mock_client.models.generate_content.call_args_list
         assert calls[0].kwargs["model"] == "gemini-3.1-flash-lite"
         assert calls[1].kwargs["model"] == "gemini-3.5-flash"
+
+
+def test_llm_service_failover_on_gemini_server_error_500():
+    mock_client = MagicMock()
+    mock_client.models.generate_content.side_effect = [
+        errors.ServerError(500, {"error": {"code": 500, "message": "internal error"}}),
+        MagicMock(text="Phản hồi từ model dự phòng"),
+    ]
+    with patch.object(llm_service, "_client", mock_client), patch.object(
+        settings, "GENERAL_LLM_MODEL_NAME", "gemini-3.1-flash-lite"
+    ), patch.object(settings, "GENERAL_LLM_FALLBACK_MODELS", ["gemini-3.5-flash-lite"]):
+        result = llm_service.generate_content("Test câu hỏi")
+
+    assert result.text == "Phản hồi từ model dự phòng"
+    assert [call.kwargs["model"] for call in mock_client.models.generate_content.call_args_list] == [
+        "gemini-3.1-flash-lite", "gemini-3.5-flash-lite",
+    ]
 
 
 def test_visual_failover_does_not_downgrade_to_general_model():

@@ -11,6 +11,7 @@ _DIRECT_SUPPORT_RE = re.compile(
     r"|(?:cần|muốn|nhờ)\s*(?:được\s*)?(?:nhân\s*viên|tư\s*vấn(?:\s*viên)?|chuyên\s*viên|sale|cskh)\s*"
     r"(?:liên\s*hệ|tư\s*vấn|hỗ\s*trợ|gọi\s*lại)"
     r"|(?:gọi|liên\s*lạc)\s*lại"
+    r"|(?:liên\s*hệ|gọi)\s*(?:lại\s*)?(?:cho\s*)?(?:tôi|mình|em)"
     r")\b",
     re.IGNORECASE,
 )

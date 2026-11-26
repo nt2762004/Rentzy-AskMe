@@ -61,30 +61,33 @@ async def lifespan(app: FastAPI):
         logger.info("[Startup:Begin] Initializing managed services")
         log_process_memory(logger, "startup_begin")
         try:
-            init_postgres_db()
+            await asyncio.to_thread(init_postgres_db)
             readiness_state.set("postgres", True)
             log_process_memory(logger, "postgres_ready")
         except Exception as e:
             readiness_state.set("postgres", False)
             logger.warning(f"[Lifespan Warning] Khởi tạo DB: {e}")
         try:
-            init_qdrant_collection()
+            await asyncio.to_thread(init_qdrant_collection)
             readiness_state.set("qdrant", True)
             log_process_memory(logger, "qdrant_ready")
         except Exception as e:
             readiness_state.set("qdrant", False)
             logger.warning(f"[Lifespan Warning] Khởi tạo Qdrant: {e}")
-        readiness_state.set("redis", security_token_store.ready())
+        readiness_state.set("redis", await asyncio.to_thread(security_token_store.ready))
         if readiness_state.snapshot().get("postgres") and readiness_state.snapshot().get("qdrant"):
             try:
                 from app.db.postgres import SessionLocal
                 from app.services.vector_cleanup import vector_cleanup_service
 
-                cleanup_db = SessionLocal()
-                try:
-                    vector_cleanup_service.drain(cleanup_db)
-                finally:
-                    cleanup_db.close()
+                def drain_pending_vectors():
+                    cleanup_db = SessionLocal()
+                    try:
+                        vector_cleanup_service.drain(cleanup_db)
+                    finally:
+                        cleanup_db.close()
+
+                await asyncio.to_thread(drain_pending_vectors)
             except Exception as exc:
                 logger.warning("[Startup:VectorCleanupPending] %s", exc)
         try:

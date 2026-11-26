@@ -71,6 +71,8 @@ def catalog_size_sub_intent(message: str) -> Optional[str]:
 def catalog_price_sub_intent(message: str) -> Optional[str]:
     """Recognize a direct rental-price fact question, excluding price filters."""
     text = normalize_text(message)
+    if catalog_rental_duration_sub_intent(message):
+        return None
     if not re.search(r"\b(?:gia|tien|chi phi)\b", text):
         return None
     if re.search(r"\b(?:tim|kiem|goi y|loc|duoi|tren|khoang|ngan sach|toi da)\b", text):
@@ -80,6 +82,22 @@ def catalog_price_sub_intent(message: str) -> Optional[str]:
     ):
         return "product_price"
     return None
+
+
+def catalog_rental_duration_sub_intent(message: str) -> Optional[str]:
+    """Distinguish a displayed price's rental period from its amount."""
+    text = normalize_text(message)
+    if re.search(r"\b(?:tim|kiem|goi y|loc)\b", text):
+        return None
+    asks_period = bool(
+        re.search(r"\b(?:bao nhieu|may)\s+(?:ngay|dem|tieng|gio|thang|tuan)\b", text)
+        or re.search(r"\bbao lau\b|\bthoi (?:gian|han) thue\b|\bky han thue\b", text)
+        or re.search(r"\b(?:ngay|dem)\s+(?:thue|su dung)\b", text)
+    )
+    refers_to_item_or_price = bool(re.search(
+        r"\b(?:gia|mau|san pham|vay|dam|ao|bo|cai|chiec|do)\b", text,
+    ))
+    return "product_rental_duration" if asks_period and refers_to_item_or_price else None
 
 
 def normalize_product(product: Dict[str, Any], *, position: int) -> Dict[str, Any]:
@@ -95,7 +113,7 @@ def normalize_product(product: Dict[str, Any], *, position: int) -> Dict[str, An
 
 def build_product_context(
     products: Sequence[Dict[str, Any]], *, source: str, created_at: str,
-    turn_index: Optional[int] = None,
+    turn_index: Optional[int] = None, user_turn: Optional[int] = None,
 ) -> Dict[str, Any]:
     normalized = [
         normalize_product({key: value for key, value in product.items() if key != "result_position"}, position=index)
@@ -105,6 +123,7 @@ def build_product_context(
         "source": source,
         "created_at": created_at,
         "turn_index": turn_index,
+        "user_turn": user_turn,
         "products": normalized,
     }
 
@@ -242,6 +261,8 @@ def resolve_product_references(
     message: str,
     contexts: Sequence[Dict[str, Any]],
     focused_product: Optional[Dict[str, Any]] = None,
+    *,
+    product_request_events: Sequence[Dict[str, Any]] = (),
 ) -> ProductReferenceResolution:
     """Resolve only products already present in the session; never invent catalog entities."""
     normalized_message = normalize_text(message)
@@ -250,6 +271,50 @@ def resolve_product_references(
 
     latest = _latest_products(contexts)
     all_products = _all_products(contexts)
+    # Multiple explicit identifiers in one question are a comparison, not an
+    # ambiguous single reference. Every identifier must map to one displayed ID.
+    explicit_hits: Dict[str, List[Dict[str, Any]]] = {}
+    for product in all_products:
+        identifiers = {normalize_text(product.get("product_id"))}
+        identifiers.update(
+            token for token in normalize_text(product.get("name")).split()
+            if len(token) >= 3 and any(char.isdigit() for char in token)
+        )
+        for identifier in identifiers:
+            if identifier and re.search(rf"\b{re.escape(identifier)}\b", normalized_message):
+                explicit_hits.setdefault(identifier, []).append(product)
+    if len(explicit_hits) > 1:
+        ordered_hits = sorted(explicit_hits.items(), key=lambda item: normalized_message.find(item[0]))
+        selected = []
+        for _, matches in ordered_hits:
+            unique = _unique_products(matches)
+            if len(unique) != 1:
+                selected = []
+                break
+            selected.append(unique[0])
+        selected = list(_unique_products(selected))
+        if len(selected) > 1:
+            return ProductReferenceResolution(tuple(selected), reason="multiple_catalog_identities")
+    recent_event_products: Tuple[Dict[str, Any], ...] = ()
+    if product_request_events and contexts:
+        recent_event = next((item for item in reversed(product_request_events)
+                             if isinstance(item, dict) and item.get("products")), None)
+        latest_turn = contexts[-1].get("user_turn")
+        event_turn = recent_event.get("user_turn") if recent_event else None
+        event_context_count = recent_event.get("context_count") if recent_event else None
+        event_is_current = (
+            event_context_count >= len(contexts)
+            if type(event_context_count) is int
+            else type(latest_turn) is int and type(event_turn) is int and event_turn >= latest_turn
+        )
+        if event_is_current:
+            ids = [str(item.get("product_id") or "") for item in recent_event["products"]
+                   if isinstance(item, dict)]
+            recent_event_products = _unique_products(
+                product for product_id in ids
+                for product in reversed(all_products)
+                if str(product.get("product_id")) == product_id
+            )
     scored: List[Tuple[int, int, Dict[str, Any]]] = []
     for sequence, product in enumerate(all_products):
         score = 0
@@ -351,15 +416,20 @@ def resolve_product_references(
         return ProductReferenceResolution(ambiguous_products=best, reason="ambiguous_catalog_identity")
 
     if any(marker in normalized_message for marker in LATEST_REFERENCE_MARKERS):
+        if len(recent_event_products) == 1:
+            return ProductReferenceResolution(recent_event_products, reason="recent_request_event")
+        if recent_event_products:
+            return ProductReferenceResolution(ambiguous_products=recent_event_products, reason="ambiguous_recent_request")
         if len(latest) == 1:
             return ProductReferenceResolution((latest[0],), reason="latest_displayed")
         if latest:
             return ProductReferenceResolution(ambiguous_products=tuple(latest), reason="ambiguous_latest")
 
-    if focused_product and any(marker in normalized_message for marker in FOCUSED_REFERENCE_MARKERS):
-        return ProductReferenceResolution((dict(focused_product),), reason="focused_reference")
-
     if any(marker in normalized_message for marker in FOCUSED_REFERENCE_MARKERS):
+        if len(recent_event_products) == 1:
+            return ProductReferenceResolution(recent_event_products, reason="recent_request_event")
+        if recent_event_products:
+            return ProductReferenceResolution(ambiguous_products=recent_event_products, reason="ambiguous_recent_request")
         if len(latest) == 1:
             return ProductReferenceResolution((latest[0],), reason="latest_displayed")
         if latest:

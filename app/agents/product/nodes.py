@@ -6,7 +6,6 @@ import logging
 import re
 import warnings
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
 from urllib.parse import urlsplit
 warnings.filterwarnings("ignore")
 
@@ -110,22 +109,17 @@ def _product_image_reply(state: ProductAgentState) -> Dict[str, Any]:
             if detail_url:
                 reply += f" Nàng có thể xem trang sản phẩm: {detail_url}"
     return {
-        "reply_message": reply, "products": cards, "sources": [], "actions": [],
+        "reply_message": "" if state.get("collect_evidence") else reply,
+        "reply_evidence": {
+            "kind": "product_image", "status": "shown" if cards else "unavailable",
+            "product": selected[0] if len(selected) == 1 else None,
+            "ambiguous_products": selected if len(selected) != 1 else [],
+            "detail_url": detail_url if len(selected) == 1 and not cards else None,
+        } if state.get("collect_evidence") else None,
+        "products": cards, "sources": [], "actions": [],
         "suggest_sales": False, "suggested_options": None,
         "need_clarification": len(selected) != 1, "handled_by": "product_agent",
     }
-
-
-def _valid_price(value: Any) -> Optional[int]:
-    try:
-        price = int(value)
-        return price if price > 0 else None
-    except (TypeError, ValueError):
-        return None
-
-
-def _price_text(value: int) -> str:
-    return f"{value:,}đ".replace(",", ".")
 
 
 _QUESTION_SIZE_RE = re.compile(
@@ -159,102 +153,35 @@ def _compared_size(message: str, history: List[Dict[str, Any]]) -> Optional[str]
     return _question_size(user_messages[-1]) if user_messages else None
 
 
-def _fact_line(
-    product: Dict[str, Any], detail: Optional[Dict[str, Any]], field: str,
-    message: str, compared_size: Optional[str] = None,
-) -> str:
-    name = product.get("name") or "mẫu Nàng chọn"
-    displayed_at = product.get("displayed_at")
-    try:
-        display_time = datetime.fromisoformat(str(displayed_at)).strftime("%d/%m/%Y %H:%M")
-    except (TypeError, ValueError):
-        display_time = None
-    time_note = f" lúc {display_time}" if display_time else " trong phiên này"
-    if field == "price":
-        old = _valid_price(product.get("rental_price"))
-        current = _valid_price(detail.get("rental_price")) if detail else None
-        if current is not None:
-            line = (
-                f"Dạ, giá thuê hiện tại của **{name}** là **{_price_text(current)}** ạ."
-                if old is not None and old != current else
-                f"Dạ, mẫu **{name}** thuê **{_price_text(current)}** ạ."
-            )
-            if old is not None and old != current:
-                line += f" Thẻ đã hiển thị{time_note}: **{_price_text(old)}**."
-            return line
-        if old is not None:
-            return f"Giá thuê trên thẻ **{name}** đã hiển thị{time_note}: **{_price_text(old)}**; mình chưa xác minh được giá hiện tại."
-        return f"Mình chưa xác minh được giá thuê của **{name}** lúc này."
-
-    old_sizes = list(product.get("available_sizes") or [])
-    current_sizes = list(detail.get("available_sizes") or []) if detail else []
-    if current_sizes:
-        size_text = ", ".join(current_sizes)
-        wanted = _question_size(message)
-        available = {size.upper().replace(" ", "") for size in current_sizes}
-        if _asks_about_other_sizes(message):
-            if len(available) == 1:
-                line = f"Dạ, mẫu **{name}** chỉ được ghi size **{size_text}** thôi ạ."
-            elif compared_size and compared_size in available:
-                others = [size for size in current_sizes if size.upper().replace(" ", "") != compared_size]
-                line = (
-                    f"Dạ, ngoài size **{compared_size}**, mẫu **{name}** còn được ghi "
-                    f"size **{', '.join(others)}** ạ."
-                )
-            else:
-                line = f"Dạ, mẫu **{name}** được ghi các size **{size_text}** ạ."
-        elif wanted:
-            only_question = bool(re.search(r"\b(?:có mỗi|chỉ có)\s+size\b", message, re.IGNORECASE))
-            if only_question and available == {wanted}:
-                line = f"Dạ đúng rồi, mẫu **{name}** chỉ được ghi size **{wanted}** thôi ạ."
-            elif only_question:
-                line = f"Dạ không ạ, mẫu **{name}** được ghi các size **{size_text}**."
-            else:
-                line = (
-                    f"Dạ, mẫu **{name}** được ghi size **{wanted}** ạ. Các size được ghi: **{size_text}**."
-                    if wanted in available else
-                    f"Dạ, mẫu **{name}** không ghi size **{wanted}** ạ; mẫu được ghi size **{size_text}**."
-                )
-        else:
-            line = f"Dạ, mẫu **{name}** được ghi size **{size_text}** ạ."
-        if old_sizes and old_sizes != current_sizes:
-            line = line.replace("Dạ, ", "Dạ, hiện tại ", 1)
-            line += f" Thẻ đã hiển thị{time_note}: **{', '.join(old_sizes)}**."
-        return line
-    if old_sizes:
-        return f"Size trên thẻ **{name}** đã hiển thị{time_note}: **{', '.join(old_sizes)}**; mình chưa xác minh được size hiện tại."
-    url = (detail or product).get("detail_url") or product.get("product_detail_url")
-    line = f"Mình chưa xác minh được size của **{name}** từ API Rentzy lúc này."
-    if isinstance(url, str) and url.startswith("https://rentzy.vn/"):
-        line += f" Nàng có thể xem trang sản phẩm: {url}"
-    return line
-
-
 def _product_fact_reply(state: ProductAgentState) -> Dict[str, Any]:
-    referenced = state.get("referenced_products") or ([state["focused_product"]] if state.get("focused_product") else [])
+    referenced = state.get("referenced_products") or []
     if not referenced:
         reply = "Nàng muốn hỏi mẫu nào ạ? Nàng cho mình tên, mã hoặc số thứ tự mẫu nhé."
+        facts = []
     else:
         fields = ["size"] if state.get("sub_intent") == "product_size" else ["price"]
         if state.get("sub_intent") == "product_price_size":
             fields = ["price", "size"]
+        elif state.get("sub_intent") == "product_rental_duration":
+            fields = ["rental_duration"]
         details = {str(item.get("product_id")): _catalog_product_detail(item.get("product_id")) for item in referenced}
         compared_size = _compared_size(state.get("message") or "", state.get("chat_history") or []) if len(referenced) == 1 else None
-        blocks = []
-        for index, product in enumerate(referenced, 1):
-            detail = details.get(str(product.get("product_id")))
-            lines = [_fact_line(product, detail, field, state.get("message") or "", compared_size) for field in fields]
-            blocks.append((f"{index}. " if len(referenced) > 1 else "") + " ".join(lines))
-        fallback = "\n".join(blocks)
         facts = build_product_facts(referenced, details, fields)
         if facts and len(facts) == 1 and _asks_about_other_sizes(state.get("message") or ""):
             if compared_size in facts[0].get("sizes_current", []):
                 facts[0]["compared_size"] = compared_size
-        reply = write_verified_product_reply(
-            state.get("message") or "", facts, fallback, llm_service.generate_content,
+        reply = "" if state.get("collect_evidence") else write_verified_product_reply(
+            state.get("message") or "", facts,
+            "Dạ mình chưa thể trả lời chính xác lúc này. Nàng thử lại sau giúp mình nhé.",
+            llm_service.generate_content,
         )
     return {
-        "reply_message": reply,
+        "reply_message": "" if state.get("collect_evidence") else reply,
+        "reply_evidence": {
+            "kind": "product_facts", "facts": facts,
+            "status": "found" if facts else "unresolved_product",
+            "requested_fields": fields if facts else [],
+        } if state.get("collect_evidence") else None,
         "sources": [], "products": [], "actions": [],
         "suggest_sales": False, "suggested_options": None,
         "need_clarification": not bool(referenced),
@@ -347,7 +274,7 @@ def has_concrete_criteria(message: str) -> bool:
 def is_contextual_followup(
     message: str,
     chat_history: Any = None,
-    focused_product: Any = None,
+    referenced_products: Any = None,
 ) -> bool:
     """
     Kiểm tra xem câu hỏi của người dùng có phải là câu hỏi tiếp nối / tham chiếu
@@ -379,9 +306,9 @@ def is_contextual_followup(
                 has_image_in_history = True
                 break
 
-    has_focused = bool(focused_product)
+    has_reference = bool(referenced_products)
 
-    if has_ref_keyword and (has_image_in_history or has_focused or (chat_history and len(chat_history) > 1)):
+    if has_ref_keyword and (has_image_in_history or has_reference or (chat_history and len(chat_history) > 1)):
         return True
 
     if any(q in msg for q in [
@@ -432,36 +359,33 @@ def analyze_product_query_node(state: ProductAgentState) -> Dict[str, Any]:
     if state.get("sub_intent") == "product_history":
         return {"sub_intent": "product_history", "need_clarification": False, "suggested_options": None}
 
-    if state.get("sub_intent") in {"product_price", "product_size", "product_price_size"}:
+    if state.get("sub_intent") in {"product_price", "product_size", "product_price_size", "product_rental_duration"}:
         return {
             "sub_intent": state["sub_intent"],
             "need_clarification": False,
             "suggested_options": None,
-            "focused_product": (state.get("referenced_products") or [state.get("focused_product")])[0],
         }
 
-    if state.get("referenced_products") or state.get("focused_product"):
+    if state.get("referenced_products"):
         guarded_size_intent = catalog_size_sub_intent(state["message"])
         if guarded_size_intent:
             return {
                 "sub_intent": guarded_size_intent,
                 "need_clarification": False,
                 "suggested_options": None,
-                "focused_product": (state.get("referenced_products") or [state.get("focused_product")])[0],
             }
 
     # Supervisor has already classified natural-language intent once. Keep
-    # product provenance/focus in backend, but do not classify the text again.
+    # product provenance in backend, but do not classify the text again.
     if state.get("classification_status") == "success":
         sub_intent = state.get("sub_intent") or "general"
         if state.get("referenced_products"):
-            if sub_intent not in {"product_price", "product_size", "product_price_size", "image_inquiry"}:
+            if sub_intent not in {"product_price", "product_size", "product_price_size", "product_rental_duration", "image_inquiry"}:
                 sub_intent = "image_inquiry"
             return {
                 "sub_intent": sub_intent,
                 "need_clarification": False,
                 "suggested_options": None,
-                "focused_product": state["referenced_products"][0],
             }
         return {
             "sub_intent": sub_intent,
@@ -475,15 +399,13 @@ def analyze_product_query_node(state: ProductAgentState) -> Dict[str, Any]:
             "sub_intent": "product_price" if any(word in msg for word in ["giá", "bao nhiêu", "nhiêu tiền"]) else "image_inquiry",
             "need_clarification": False,
             "suggested_options": None,
-            "focused_product": state["referenced_products"][0],
         }
 
     msg = state["message"].lower().strip()
 
     # 1. Kiểm tra câu hỏi tiếp nối ngữ cảnh / tham chiếu ảnh hoặc sản phẩm vừa trao đổi
     chat_hist = state.get("chat_history") or []
-    focused_prod = state.get("focused_product")
-    if is_contextual_followup(msg, chat_history=chat_hist, focused_product=focused_prod):
+    if is_contextual_followup(msg, chat_history=chat_hist, referenced_products=state.get("referenced_products")):
         if any(kw in msg for kw in [
             "ảnh", "hình", "vừa tra", "tra gì", "gửi gì", "hỏi gì", "nhắn gì", "nói gì",
             "vừa hỏi", "vừa tìm", "bộ nào", "váy nào", "đầm nào", "chiếc nào", "mẫu nào",
@@ -634,7 +556,8 @@ def generate_product_response_node(state: ProductAgentState) -> Dict[str, Any]:
     """
     if state.get("sub_intent") == "visual_search_guidance":
         return {
-            "reply_message": VISUAL_SEARCH_GUIDANCE_REPLY,
+            "reply_message": "" if state.get("collect_evidence") else VISUAL_SEARCH_GUIDANCE_REPLY,
+            "reply_evidence": {"kind": "visual_search_guidance", "upload_available": True} if state.get("collect_evidence") else None,
             "sources": [],
             "products": [],
             "actions": [dict(VISUAL_SEARCH_UPLOAD_ACTION)],
@@ -649,6 +572,11 @@ def generate_product_response_node(state: ProductAgentState) -> Dict[str, Any]:
 
     if state.get("sub_intent") == "product_history":
         products = state.get("referenced_products") or []
+        if state.get("collect_evidence"):
+            return {"reply_message": "", "reply_evidence": {
+                "kind": "product_history", "products": products,
+            }, "sources": [], "products": [], "actions": [], "suggest_sales": False,
+                "suggested_options": None, "need_clarification": False, "handled_by": "product_agent"}
         reply = (
             "Các mẫu Nàng đã xem trong phiên:\n" + "\n".join(
                 f"{index}. **{item.get('name') or item.get('product_id')}**"
@@ -663,6 +591,11 @@ def generate_product_response_node(state: ProductAgentState) -> Dict[str, Any]:
 
     if state.get("sub_intent") == "product_reference_ambiguous":
         candidates = state.get("ambiguous_products") or []
+        if state.get("collect_evidence"):
+            return {"reply_message": "", "reply_evidence": {
+                "kind": "product_reference_ambiguous", "candidates": candidates,
+            }, "sources": [], "products": [], "actions": [], "suggest_sales": False,
+                "suggested_options": None, "need_clarification": True, "handled_by": "product_agent"}
         names = []
         for item in candidates:
             label = item.get("name") or item.get("product_id")
@@ -679,7 +612,11 @@ def generate_product_response_node(state: ProductAgentState) -> Dict[str, Any]:
             + ", ".join(filter(None, names)) + "? Nàng cho mình tên hoặc mã mẫu nhé."
         )
         return {
-            "reply_message": reply,
+            "reply_message": "" if state.get("collect_evidence") else reply,
+            "reply_evidence": {
+                "kind": "visual_search", "status": visual_result_type or "unavailable",
+                "products": products, "recommendation_products": recommendation_products,
+            } if state.get("collect_evidence") else None,
             "sources": [],
             "products": [],
             "actions": [],
@@ -822,40 +759,31 @@ def generate_product_response_node(state: ProductAgentState) -> Dict[str, Any]:
                     len(recommendation_products),
                 )
             _hydrate_display_sizes(products, recommendation_products)
-            if products:
-                focused_prod = dict(products[0])
-            elif visual_result_type == "no_confident_match":
-                focused_prod = None
-            else:
-                focused_prod = {
-                    "name": analysis.get("model_name") or "Trang phục dạ hội",
-                    "brand": analysis.get("brand_or_designer") or "Thiết kế may đo",
-                    "category": analysis.get("category") or "Đầm dạ hội",
-                    "features": analysis.get("silhouette") or analysis.get("material", ""),
-                }
         except Exception as exc:
             logger.error("[ProductAgent:Vision] error_type=%s", type(exc).__name__)
             reply = (
                 "Dạ Rentzy đã nhận được bức ảnh từ Nàng nhưng tạm thời kết nối thị giác đang bận. "
                 "Nàng có thể gửi lại hoặc nhắn tin miêu tả thêm kiểu dáng để Rentzy tư vấn chi tiết nhé!"
             )
-            focused_prod = None
 
         return {
-            "reply_message": reply,
+            "reply_message": "" if state.get("collect_evidence") else reply,
+            "reply_evidence": {
+                "kind": "visual_search", "status": visual_result_type or "unavailable",
+                "products": products, "recommendation_products": recommendation_products,
+            } if state.get("collect_evidence") else None,
             "sources": [],
             "products": products,
             "suggest_sales": False,
             "suggested_options": None,
             "need_clarification": False,
             "handled_by": "product_agent",
-            "focused_product": focused_prod,
             "actions": [],
             "visual_result_type": visual_result_type,
             "recommendation_products": recommendation_products,
         }
 
-    if state.get("sub_intent") in {"product_size", "product_price_size", "product_price"}:
+    if state.get("sub_intent") in {"product_size", "product_price_size", "product_price", "product_rental_duration"}:
         return _product_fact_reply(state)
 
     need_clarification = state.get("need_clarification", False)
@@ -868,6 +796,12 @@ def generate_product_response_node(state: ProductAgentState) -> Dict[str, Any]:
 
     if need_clarification:
         suggested_options = state.get("suggested_options")
+        if state.get("collect_evidence"):
+            return {"reply_message": "", "reply_evidence": {
+                "kind": "product_clarification", "options": suggested_options or [],
+            }, "sources": [], "products": [], "suggest_sales": False,
+                "suggested_options": suggested_options, "need_clarification": True,
+                "handled_by": "product_agent"}
         if any(k in msg for k in [
             "tìm theo loại sự kiện", "theo loại sự kiện", "theo sự kiện", "chọn sự kiện",
             "phù hợp cho sự kiện", "cho sự kiện", "đi sự kiện", "tìm trang phục cho sự kiện",
@@ -925,13 +859,27 @@ def generate_product_response_node(state: ProductAgentState) -> Dict[str, Any]:
         for p in products:
             price_str = f"{p['rental_price']:,}đ".replace(",", ".")
             sizes_str = ", ".join(p.get("available_sizes") or []) or "Chưa có thông tin size"
-            chunks.append(f"- {p['name']} (Giá thuê: {price_str} / gói 3 ngày | Size: {sizes_str})")
+            chunks.append(f"- {p['name']} (Giá thuê: {price_str} | Size: {sizes_str})")
 
     context_str = (
         "\n".join(chunks)
         if chunks
         else "Rentzy sở hữu bộ sưu tập đa dạng các mẫu đầm dạ hội, váy tiệc thiết kế và trang phục cưới cao cấp."
     )
+
+    if state.get("collect_evidence"):
+        return {
+            "reply_message": "",
+            "reply_evidence": {
+                "kind": "product_search", "status": "found" if products else "no_result",
+                "products": products,
+                "referenced_products": state.get("referenced_products") or [],
+                "sub_intent": state.get("sub_intent", "general"),
+            },
+            "sources": [], "products": products,
+            "suggest_sales": False, "suggested_options": None,
+            "need_clarification": False, "handled_by": "product_agent", "actions": [],
+        }
 
     is_first_turn = state.get("is_first_turn", False)
     sub_intent = state.get("sub_intent", "general")
@@ -940,11 +888,6 @@ def generate_product_response_node(state: ProductAgentState) -> Dict[str, Any]:
         message=state["message"],
         sub_intent=sub_intent,
         chat_history=state.get("chat_history"),
-        focused_product=(
-            state.get("focused_product")
-            if state.get("referenced_products") or sub_intent in ("product_price", "image_inquiry")
-            else None
-        ),
         referenced_products=state.get("referenced_products"),
         is_first_turn=is_first_turn,
         contact_verified=bool(state.get("contact_verified")),
@@ -1037,6 +980,5 @@ def generate_product_response_node(state: ProductAgentState) -> Dict[str, Any]:
         "suggested_options": None,
         "need_clarification": False,
         "handled_by": "product_agent",
-        "focused_product": state.get("focused_product"),
         "actions": [],
     }

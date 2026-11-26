@@ -81,7 +81,7 @@ def test_short_consultation_does_not_guess_among_products(monkeypatch):
     assert policy.visual_interest_product(session, "tư vấn mẫu thứ 2") is not None
 
 
-def test_llm_contact_request_without_visual_result_asks_for_sample(monkeypatch):
+def test_llm_contact_request_without_visual_result_uses_general_consultation(monkeypatch):
     session = SessionState(session_id="no-visual")
     monkeypatch.setattr(graph.session_service, "get_session", lambda _: session)
     monkeypatch.setattr(graph.session_service, "save_session", lambda _: True)
@@ -91,12 +91,11 @@ def test_llm_contact_request_without_visual_result_asks_for_sample(monkeypatch):
     classified = graph.classify_intent_node({
         "session_id": session.session_id, "message": "tư vấn đi", "chat_history": [],
     })
-    assert classified["action_name"] is None
-    assert graph.route_next_step(classified) == "clarification"
-    assert "gửi ảnh" in graph.ask_clarification_node(classified)["reply_message"].lower()
+    assert classified["action_name"] == "request_consultation"
+    assert graph.route_next_step(classified) == "action_workflow"
 
 
-def test_short_consultation_without_visual_is_not_callback(monkeypatch):
+def test_short_consultation_without_visual_requests_callback(monkeypatch):
     session = SessionState(session_id="no-visual")
     monkeypatch.setattr(graph.session_service, "get_session", lambda _: session)
     monkeypatch.setattr(graph.session_service, "save_session", lambda _: True)
@@ -106,11 +105,11 @@ def test_short_consultation_without_visual_is_not_callback(monkeypatch):
     classified = graph.classify_intent_node({
         "session_id": session.session_id, "message": "tư vấn đi", "chat_history": [],
     })
-    assert classified["action_name"] is None
-    assert graph.route_next_step(classified) == "clarification"
+    assert classified["action_name"] == "request_consultation"
+    assert graph.route_next_step(classified) == "action_workflow"
 
 
-def test_llm_contact_request_with_ambiguous_visual_results_asks_which(monkeypatch):
+def test_general_consultation_with_ambiguous_visual_results_needs_no_product(monkeypatch):
     session = _session(products=[
         {"product_id": "dress-1", "name": "Váy mẫu A"},
         {"product_id": "dress-2", "name": "Váy mẫu B"},
@@ -123,9 +122,8 @@ def test_llm_contact_request_with_ambiguous_visual_results_asks_which(monkeypatc
     classified = graph.classify_intent_node({
         "session_id": session.session_id, "message": "tư vấn đi", "chat_history": [],
     })
-    assert classified["action_name"] is None
-    assert graph.route_next_step(classified) == "clarification"
-    assert "mẫu nào" in graph.ask_clarification_node(classified)["reply_message"].lower()
+    assert classified["action_name"] == "request_consultation"
+    assert graph.route_next_step(classified) == "action_workflow"
 
 
 def test_short_consultation_does_not_reuse_old_visual_context(monkeypatch):
@@ -187,7 +185,7 @@ def test_second_visual_consultation_with_saved_contact_uses_latest_product_witho
     result = graph.action_workflow_node({"session_id": session.session_id, "message": message, **prepared, **classified})
     assert result["offer_contact"] is False
     assert result["referenced_products"][0]["product_id"] == "dress-2"
-    assert session.focused_product["product_id"] == "dress-2"
+    assert session.focused_product is None
     assert session.contact_invited is False
     assert "thông tin liên hệ" in result["reply_message"].lower()
 
@@ -214,7 +212,7 @@ def test_drive_disconnected_does_not_block_grounded_contact_offer(monkeypatch):
     assert graph.action_workflow_node({"session_id": session.session_id, **decision})["offer_contact"] is True
 
 
-def test_ambiguous_consultation_resumes_after_explicit_product_choice(monkeypatch):
+def test_ambiguous_consultation_can_start_without_product_choice(monkeypatch):
     session = _session(products=[
         {"product_id": "dress-1", "name": "Váy mẫu A"},
         {"product_id": "dress-2", "name": "Váy mẫu B"},
@@ -228,22 +226,9 @@ def test_ambiguous_consultation_resumes_after_explicit_product_choice(monkeypatc
     first = graph.classify_intent_node({
         "session_id": session.session_id, "message": "vậy tư vấn đi", "chat_history": [],
     })
-    assert first["action_name"] is None
-    assert session.pending_visual_selection == ["dress-1", "dress-2"]
-
-    monkeypatch.setattr(graph.intent_classifier, "classify", lambda *_, **__: IntentClassificationResult(
-        intent="product", confidence=0.98, action_name=None,
-    ))
-    message = "mẫu thứ 2"
-    prepared = graph.preprocess_input_node({"session_id": session.session_id, "message": message})
-    second = graph.classify_intent_node({
-        "session_id": session.session_id, "message": message, **prepared,
-    })
-    assert second["action_name"] == "offer_visual_contact"
+    assert first["action_name"] == "request_consultation"
+    assert first["referenced_products"] == []
     assert session.pending_visual_selection == []
-    result = graph.action_workflow_node({"session_id": session.session_id, **second})
-    assert result["offer_contact"] is True
-    assert result["referenced_products"][0]["product_id"] == "dress-2"
 
 
 def test_only_recorded_fashion_result_can_trigger_reoffer(monkeypatch):

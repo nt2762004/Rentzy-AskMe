@@ -18,7 +18,7 @@ class OverviewAgentState(TypedDict):
     # Overview-specific fields
     sub_intent: str
     classification_status: Optional[str]
-    focused_product: Optional[Dict[str, Any]]
+    referenced_products: Optional[List[Dict[str, Any]]]
     retrieved_chunks: List[str]
     sources: List[Dict[str, Any]]
 
@@ -28,3 +28,5 @@ class OverviewAgentState(TypedDict):
     suggested_options: Optional[List[str]]
     need_clarification: bool
     handled_by: Optional[str]
+    collect_evidence: Optional[bool]
+    reply_evidence: Optional[Dict[str, Any]]

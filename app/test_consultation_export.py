@@ -32,6 +32,7 @@ def test_contact_required_before_export_and_same_file_updated(monkeypatch):
         session_id="chat_test",
         messages=[ChatMessage(role="user", content="Mẫu này còn size M không?")],
         visual_searches=[{"result_type": "no_confident_match", "products": [], "recommendations": []}],
+        contact_invited=True,
     )
     monkeypatch.setattr(service.session_service, "get_session", lambda _: session)
     monkeypatch.setattr(service, "export_enabled", lambda: True)
@@ -49,6 +50,7 @@ def test_contact_required_before_export_and_same_file_updated(monkeypatch):
 
     session.user_profile = {"phone": "0901234567"}
     session.has_contact_info = True
+    session.consultation_requested = True
     session.messages.append(ChatMessage(role="user", content="Giá thuê bao nhiêu?"))
     service.enqueue_update("chat_test", final=True)
     service.process_pending()
@@ -72,12 +74,29 @@ def test_temporary_chat_does_not_touch_export_db_until_contact(monkeypatch):
     service.enqueue_update(session.session_id)
 
 
+def test_text_only_consultation_is_exported_after_confirmed_request(monkeypatch):
+    factory = _db(monkeypatch)
+    session = SessionState(
+        session_id="text-only-consultation",
+        messages=[ChatMessage(role="user", content="Nhờ nhân viên tư vấn giúp mình")],
+        pending_action=PendingAction(name="request_consultation", source="heuristic", missing_fields=["phone"]),
+    )
+    monkeypatch.setattr(service.session_service, "get_session", lambda _: session)
+    service.enqueue_contact(session.session_id, phone="0901234567", name=None, email=None)
+    with factory() as db:
+        row = db.get(ConsultationExport, session.session_id)
+        assert row.snapshot["visual_searches"] == []
+        assert "Nhờ nhân viên tư vấn giúp mình" in service._render_txt(row)
+        assert "CÁC LẦN TRA ẢNH" not in service._render_txt(row)
+
+
 def test_contact_waits_in_outbox_while_drive_is_disconnected(monkeypatch):
     factory = _db(monkeypatch)
     session = SessionState(
         session_id="drive-offline",
         messages=[ChatMessage(role="user", content="Tôi muốn tư vấn mẫu này")],
         visual_searches=[{"result_type": "exact_match", "products": [{"product_id": "10879", "name": "LAVIE20"}], "recommendations": []}],
+        contact_invited=True,
     )
     monkeypatch.setattr(service.session_service, "get_session", lambda _: session)
     connected = False
@@ -175,11 +194,11 @@ def test_contact_endpoint_records_phone_only_after_visual_search(monkeypatch):
     from app.services import drive_oauth
 
     calls = []
-    session = SessionState(session_id="chat_one")
+    session = SessionState(session_id="chat_one", visual_searches=[{"products": []}], contact_invited=True)
+    monkeypatch.setattr(chat_api, "_contact_reply", lambda *_: "Dạ, Rentzy đã ghi nhận thông tin liên hệ của Nàng ạ.")
     monkeypatch.setattr(drive_oauth, "ready", lambda: False)
     monkeypatch.setattr(chat_api, "require_session_access", lambda *_: None)
     monkeypatch.setattr(chat_api, "validate_session_token", lambda *_: True)
-    monkeypatch.setattr(chat_api, "has_visual_search", lambda _: True)
     monkeypatch.setattr(chat_api.session_service, "get_session", lambda _: session)
     monkeypatch.setattr(chat_api.session_service, "set_user_profile", lambda *args, **kwargs: calls.append((args, kwargs)))
     monkeypatch.setattr(chat_api.session_service, "add_message", lambda _, role, content, **kwargs: session.messages.append(ChatMessage(role=role, content=content)))
@@ -187,7 +206,7 @@ def test_contact_endpoint_records_phone_only_after_visual_search(monkeypatch):
     monkeypatch.setattr(chat_api, "enqueue_update", lambda *args, **kwargs: calls.append((args, kwargs)))
     response = chat_api.submit_visual_contact(ChatContactRequest(session_id="chat_one", phone="0901234567"), "token")
     assert response.accepted is True
-    assert response.reply_message == chat_api.CONTACT_CONFIRMATION_MESSAGE
+    assert response.reply_message == "Dạ, Rentzy đã ghi nhận thông tin liên hệ của Nàng ạ."
     assert len(calls) == 3
     assert calls[0][1]["name"] is None
     assert calls[0][1]["phone"] == "0901234567"
@@ -197,6 +216,7 @@ def test_contact_endpoint_records_phone_only_after_visual_search(monkeypatch):
 
 def test_typed_phone_uses_same_confirmation_and_persists_it(monkeypatch):
     session = SessionState(session_id="chat_one")
+    monkeypatch.setattr(chat_api, "_contact_reply", lambda *_: "Dạ, Rentzy đã ghi nhận thông tin liên hệ của Nàng ạ.")
     monkeypatch.setattr(chat_api, "require_session_access", lambda *_: None)
     monkeypatch.setattr(chat_api, "_capture_offered_contact", lambda *args: True)
     monkeypatch.setattr(chat_api.session_service, "add_message", lambda _, role, content, **kwargs: session.messages.append(ChatMessage(role=role, content=content)))
@@ -204,17 +224,18 @@ def test_typed_phone_uses_same_confirmation_and_persists_it(monkeypatch):
 
     response = chat_api.chat_with_askme(chat_api.ChatRequest(session_id="chat_one", message="0901234567"), "token")
 
-    assert response.reply_message == chat_api.CONTACT_CONFIRMATION_MESSAGE
+    assert response.reply_message == "Dạ, Rentzy đã ghi nhận thông tin liên hệ của Nàng ạ."
     assert response.has_contact_info is True
     assert session.messages[-1].content == response.reply_message
 
 
-def test_contact_endpoint_does_not_confirm_when_recording_fails(monkeypatch):
+def test_contact_endpoint_does_not_confirm_when_recording_fails(monkeypatch, caplog):
     messages = []
     monkeypatch.setattr(chat_api, "require_session_access", lambda *_: None)
     monkeypatch.setattr(chat_api, "validate_session_token", lambda *_: True)
-    monkeypatch.setattr(chat_api, "has_visual_search", lambda _: True)
-    monkeypatch.setattr(chat_api.session_service, "get_session", lambda _: SessionState(session_id="chat_one"))
+    monkeypatch.setattr(chat_api.session_service, "get_session", lambda _: SessionState(
+        session_id="chat_one", visual_searches=[{"products": []}], contact_invited=True,
+    ))
     monkeypatch.setattr(chat_api.session_service, "add_message", lambda *args, **kwargs: messages.append(args))
     monkeypatch.setattr(chat_api, "enqueue_contact", lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("db unavailable")))
 
@@ -223,6 +244,28 @@ def test_contact_endpoint_does_not_confirm_when_recording_fails(monkeypatch):
 
     assert exc.value.status_code == 503
     assert messages == []
+    assert "ContactEnqueueFailed" in caplog.text
+    assert "0901234567" not in caplog.text
+
+
+def test_contact_endpoint_distinguishes_session_failure_after_outbox_commit(monkeypatch, caplog):
+    stored = []
+    monkeypatch.setattr(chat_api, "require_session_access", lambda *_: None)
+    monkeypatch.setattr(chat_api, "validate_session_token", lambda *_: True)
+    monkeypatch.setattr(chat_api.session_service, "get_session", lambda _: SessionState(
+        session_id="chat_one", consultation_requested=True,
+    ))
+    monkeypatch.setattr(chat_api, "enqueue_contact", lambda *args, **kwargs: stored.append((args, kwargs)))
+    monkeypatch.setattr(chat_api.session_service, "set_user_profile", lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("redis unavailable")))
+
+    with pytest.raises(HTTPException) as exc:
+        chat_api.submit_visual_contact(ChatContactRequest(session_id="chat_one", phone="0901234567"), "token")
+
+    assert len(stored) == 1
+    assert exc.value.status_code == 503
+    assert "đã được tiếp nhận" in exc.value.detail
+    assert "ContactSessionFailed" in caplog.text
+    assert "0901234567" not in caplog.text
 
 
 def test_phone_only_completes_contact_name_stays_optional():
@@ -321,6 +364,23 @@ def test_llm_product_question_is_bound_only_by_backend_turn(monkeypatch):
     assert "Nguyễn An" not in prompts[0]
     assert "5313" not in prompts[0]
     assert "trích xuất nhu cầu tư vấn" in configs[0].system_instruction
+
+
+def test_multiple_product_questions_in_one_turn_keep_their_own_meaning():
+    from app.services.consultation_export import _product_question_lines
+
+    snapshot = {"product_request_events": [
+        {"user_turn": 1, "task_index": 0, "sub_intent": "product_price",
+         "products": [{"product_id": "A", "name": "Mẫu A"}]},
+        {"user_turn": 1, "task_index": 1, "sub_intent": "product_size",
+         "products": [{"product_id": "B", "name": "Mẫu B"}]},
+    ]}
+    lines, bound = _product_question_lines(snapshot, {
+        "product_questions": {1: "Khách hỏi giá mẫu A"},
+    })
+    assert bound == {1}
+    assert "Mã A — Mẫu A: Khách hỏi giá thuê mẫu này" in lines[0]
+    assert "Mã B — Mẫu B: Khách hỏi size của mẫu này" in lines[1]
 
 
 def test_legacy_snapshot_keeps_unlinked_question_without_guessing_product(monkeypatch):

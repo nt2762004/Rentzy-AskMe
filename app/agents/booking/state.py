@@ -17,3 +17,5 @@ class BookingAgentState(TypedDict):
     suggest_sales: bool
     suggested_options: Optional[List[str]]
     handled_by: Optional[str]
+    collect_evidence: Optional[bool]
+    reply_evidence: Optional[Dict[str, Any]]

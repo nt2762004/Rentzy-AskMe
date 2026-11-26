@@ -37,6 +37,18 @@ def generate_booking_response_node(state: BookingAgentState) -> Dict[str, Any]:
     Phản hồi thông tin tính năng Booking / Enroll (Upcoming) kèm hướng dẫn hotline/showroom.
     """
     booking_type = state.get("booking_type", "rental_booking")
+    if state.get("collect_evidence"):
+        return {
+            "reply_message": "",
+            "reply_evidence": {
+                "kind": "booking", "booking_type": booking_type,
+                "chat_feature_status": "not_available",
+                "hotline": "0798969040",
+                "showroom": "51 đường số 41, phường Khánh Hội, TP. Hồ Chí Minh",
+            },
+            "suggest_sales": False, "suggested_options": None,
+            "handled_by": "booking_agent",
+        }
     if booking_type == "membership_enrollment":
         reply = MEMBERSHIP_ENROLL_REPLY
         suggested = ["Xem quyền lợi gói Membership", "Tìm hiểu chính sách thuê", "Gặp chuyên viên tư vấn"]

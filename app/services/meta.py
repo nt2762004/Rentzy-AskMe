@@ -126,6 +126,9 @@ class MetaService:
         - Gửi câu trả lời về cho khách qua Meta Send API.
         """
         import asyncio
+        from app.services.reply_writer import write_reply
+        from app.services.turn_orchestrator import run_turn_tasks
+        from app.core.pii import mask_phone
 
         session_id = f"meta_{sender_id}"
         logger.info("\n" + "=" * 60)
@@ -140,14 +143,26 @@ class MetaService:
             asyncio.run(self.send_sender_action(sender_id, "typing_on"))
 
             message_for_agent = message_text
-            reply_prefix = ""
             identity_flow = customer_identity_service.process_message(session_id, message_text)
             if identity_flow.handled:
-                asyncio.run(self.send_text_message(sender_id, identity_flow.reply))
+                current = session_service.get_session(session_id)
+                choices = ["Đồng ý", "Hủy"] if identity_flow.intent == "contact_update_confirmation" else []
+                reply = write_reply(message_text, [{
+                    "kind": "identity_confirmation" if choices else "identity_result",
+                    "status": identity_flow.intent,
+                    "identity_updated": identity_flow.identity_updated,
+                    "masked_phone": mask_phone((current.user_profile or {}).get("phone")),
+                    "candidate_masked": (current.profile_update or {}).get("candidate_masked"),
+                    "phone_format": "10 số, bắt đầu bằng 0",
+                    "required_choices": choices,
+                }], agent="support", profile=current.user_profile)
+                if current.messages and current.messages[-1].role == "assistant":
+                    current.messages[-1].content = reply
+                    session_service.save_session(current)
+                asyncio.run(self.send_text_message(sender_id, reply))
                 return
             if identity_flow.resume_request:
                 message_for_agent = identity_flow.resume_request
-                reply_prefix = identity_flow.confirmation_prefix
             if not identity_flow.message_saved:
                 # 2. Ghi nhận tin nhắn người dùng vào session
                 session_service.add_message(session_id, role="user", content=message_text)
@@ -157,12 +172,17 @@ class MetaService:
                 "session_id": session_id,
                 "message": redact_pii_for_llm(message_for_agent),
             }
-            graph_output = dialogue_graph.invoke(state_input)
+            graph_output = run_turn_tasks(
+                session_id, state_input["message"], dialogue_graph.invoke,
+                profile=session_service.get_session(session_id).user_profile,
+                extra_evidence=[{"kind": "identity_result", "status": "contact_recorded"}]
+                if identity_flow.resume_request else None,
+            )
 
             intent_code = graph_output.get("intent", "out_of_scope")
-            reply = reply_prefix + graph_output.get(
+            reply = graph_output.get(
                 "reply_message",
-                "Dạ Rentzy xin chào Nàng! Rentzy có thể hỗ trợ gì cho Nàng hôm nay ạ?",
+                "Dạ mình chưa thể xác nhận câu trả lời lúc này. Nàng thử lại giúp mình nhé.",
             )
             suggested_options = graph_output.get("suggested_options")
             handled_by = graph_output.get("handled_by", "supervisor")

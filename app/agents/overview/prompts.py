@@ -46,7 +46,7 @@ OVERVIEW_SUB_INTENT_FOCUS: Dict[str, str] = {
     "business_model": (
         "Hãy giải thích mô hình thuê váy/trang phục tiệc của Rentzy qua các bước tiện lợi:\n"
         "1. **Chọn mẫu & Đặt lịch:** Chọn đầm yêu thích online hoặc ghé showroom thử đồ trực tiếp.\n"
-        "2. **Tỏa sáng trong sự kiện:** Nhận đồ tận nơi, mặc đẹp với gói tiêu chuẩn 3 ngày 2 đêm.\n"
+        "2. **Sử dụng trang phục:** Nhận đồ và sử dụng theo thời hạn thuê được Rentzy xác nhận.\n"
         "3. **Hoàn trả thảnh thơi:** Trả đồ cho shipper hoặc tại showroom, Rentzy lo trọn gói khâu giặt ủi.\n"
         "Lưu ý: Nàng hoàn toàn không cần giặt hấp trước khi trả đồ."
     ),
@@ -63,7 +63,7 @@ OVERVIEW_SUB_INTENT_FOCUS: Dict[str, str] = {
     ),
     "rental_pricing": (
         "Khách hàng hỏi về bảng giá thuê, thời gian thuê hoặc phí trễ hạn. "
-        "Dựa vào [Thông tin chính thức Rentzy], nêu rõ gói thuê tiêu chuẩn 3 ngày 2 đêm và quy định tính phí phát sinh."
+        "Chỉ nêu thời hạn thuê và phí phát sinh nếu thông tin chính thức được truy hồi có ghi rõ."
     ),
     "receive_and_return": (
         "Khách hàng hỏi về quy trình nhận, đổi trả hoặc giặt ủi. "
@@ -101,7 +101,7 @@ def build_overview_prompt(
     message: str,
     sub_intent: str,
     is_first_turn: bool = True,
-    focused_product: Optional[Dict[str, Any]] = None,
+    referenced_products: Optional[List[Dict[str, Any]]] = None,
     chat_history: Optional[List[Dict[str, str]]] = None,
     contact_verified: bool = False,
 ) -> str:
@@ -113,6 +113,6 @@ def build_overview_prompt(
     ))
     return build_agent_contents(
         question=message, sub_intent=sub_intent, history=chat_history,
-        retrieved=context_str, products=[focused_product] if focused_product and refers_to_product else [],
+        retrieved=context_str, products=referenced_products if refers_to_product else [],
         contact_verified=contact_verified,
     )

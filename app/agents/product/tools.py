@@ -139,7 +139,7 @@ def search_rentzy_catalog(
             sizes_str = ", ".join(p.get("available_sizes") or []) or "Chưa có thông tin size"
             formatted_lines.append(
                 f"{idx}. {p['name']} (Mã SKU: {p['product_id']})\n"
-                f"   - Giá thuê: {price_str} / gói 3 ngày\n"
+                f"   - Giá thuê: {price_str}\n"
                 f"   - Size được liệt kê: {sizes_str}\n"
                 f"   - Màu sắc: {p.get('color') or 'Tiêu chuẩn'} | Phân loại: {p.get('category')}\n"
             )

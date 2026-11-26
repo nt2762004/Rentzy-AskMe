@@ -22,7 +22,8 @@ from app.core.pii import sanitize_chat_history_for_llm
 from app.services.search import search_service
 from app.services.llm import llm_service
 from app.services.agent_instructions import GENERAL_SYSTEM_INSTRUCTION
-from app.services.llm_prompt import build_agent_contents, prepare_history, reply_rejection_reason, trusted_product_urls
+from app.services.reply_evidence import action_result_evidence
+from app.services.llm_prompt import build_agent_contents, prepare_history, redact_profile_values, reply_rejection_reason, trusted_product_urls
 from app.core.actions import ActionRequest
 from app.services.action_workflow import action_workflow_service
 from app.schemas.knowledge import SearchRequest, SearchFilter
@@ -32,6 +33,7 @@ from app.agents import overview, product, booking, support
 from app.services.product_context import (
     _all_products,
     catalog_price_sub_intent,
+    catalog_rental_duration_sub_intent,
     catalog_size_sub_intent,
     is_product_history_request,
     is_product_image_request,
@@ -64,8 +66,8 @@ class AgentState(TypedDict):
     is_greeting: Optional[bool]
     secondary_intents: Optional[List[str]]
     is_compound: Optional[bool]
-    focused_product: Optional[Dict[str, Any]]
     product_contexts: Optional[List[Dict[str, Any]]]
+    product_request_events: Optional[List[Dict[str, Any]]]
     referenced_products: Optional[List[Dict[str, Any]]]
     ambiguous_products: Optional[List[Dict[str, Any]]]
     intent_detail: Optional[str]
@@ -84,6 +86,8 @@ class AgentState(TypedDict):
     fact_followup_sub_intent: Optional[str]
     product_history_request: Optional[bool]
     contact_verified: Optional[bool]
+    collect_evidence: Optional[bool]
+    reply_evidence: Optional[Dict[str, Any]]
 
 
 # ---------------------------------------------------------------------------
@@ -95,7 +99,7 @@ def preprocess_input_node(state: AgentState) -> Dict[str, Any]:
     - Đọc chat history từ session store
     - Xác định lượt đầu tiên (is_first_turn): True nếu chưa có câu trả lời nào của assistant trong session
     - Kiểm tra xem có phải câu chào hỏi đơn giản (is_greeting) để áp dụng Fast Reply không cần gọi LLM
-    - Lấy thông tin focused_product nếu có từ session
+    - Nạp toàn bộ nhóm sản phẩm và sự kiện tham chiếu từ session
     """
     session = session_service.get_session(state["session_id"])
     chat_history_dicts = prepare_history(
@@ -106,11 +110,10 @@ def preprocess_input_node(state: AgentState) -> Dict[str, Any]:
     # Do widget luôn có câu chào đầu tiên (Welcome bubble), nên các lượt sau mặc định không còn là first turn
     is_first_turn = False
     is_greeting = is_simple_greeting(state["message"])
-    focused_product = session.focused_product
     resolution = resolve_product_references(
         state["message"],
         session.product_contexts,
-        focused_product,
+        product_request_events=session.product_request_events,
     )
     referenced_products = list(resolution.referenced_products)
     ambiguous_products = list(resolution.ambiguous_products)
@@ -129,8 +132,6 @@ def preprocess_input_node(state: AgentState) -> Dict[str, Any]:
             resolution_reason = "unresolved_count"
     else:
         resolution_reason = resolution.reason
-    if resolution_reason.startswith("unresolved_"):
-        focused_product = None
     normalized_message = normalize_text(state["message"])
     last_fact = session.last_product_fact_request or {}
     correction = (
@@ -149,7 +150,6 @@ def preprocess_input_node(state: AgentState) -> Dict[str, Any]:
         )
     )
     if referenced_products:
-        focused_product = referenced_products[0]
         logger.info(
             "[ProductContext:Resolved] Products=%s Reason=%s",
             [item.get("product_id") or item.get("name") for item in referenced_products],
@@ -161,11 +161,14 @@ def preprocess_input_node(state: AgentState) -> Dict[str, Any]:
             [item.get("product_id") or item.get("name") for item in ambiguous_products],
         )
 
+    safe_preview = redact_profile_values(state["message"], session.user_profile)
+    safe_preview = " ".join(safe_preview.split())[:180]
     logger.info(
         "\n============================================================\n"
-        "[Supervisor:Inbound] Session=%s | MessageLength=%d | FirstTurn=%s | FastGreeting=%s",
+        "[Supervisor:Inbound] Session=%s | MessageLength=%d | MessagePreview=%r | FirstTurn=%s | FastGreeting=%s",
         state["session_id"],
         len(state["message"]),
+        safe_preview,
         is_first_turn,
         is_greeting,
     )
@@ -175,8 +178,8 @@ def preprocess_input_node(state: AgentState) -> Dict[str, Any]:
         "contact_verified": session.has_contact_info,
         "is_first_turn": is_first_turn,
         "is_greeting": is_greeting,
-        "focused_product": focused_product,
         "product_contexts": session.product_contexts,
+        "product_request_events": session.product_request_events,
         "referenced_products": referenced_products,
         "ambiguous_products": ambiguous_products,
         "reference_reason": resolution_reason,
@@ -195,6 +198,13 @@ def fast_reply_greeting_node(state: AgentState) -> Dict[str, Any]:
     """
     session_service.reset_fallback_count(state["session_id"])
     is_first = state.get("is_first_turn", False)
+    if state.get("collect_evidence"):
+        return {
+            "intent": IntentEnum.RENTZY_OVERVIEW.value,
+            "reply_message": "",
+            "reply_evidence": {"kind": "greeting", "first_turn": bool(is_first)},
+            "handled_by": "fast_reply_greeting",
+        }
     reply = FAST_REPLY_GREETING_MESSAGE if is_first else FAST_REPLY_CONTINUATION_GREETING_MESSAGE
 
     logger.info("[Supervisor:FastReply] Phản hồi trực tiếp câu chào (FirstTurn=%s, Zero LLM)", is_first)
@@ -237,15 +247,16 @@ def classify_intent_node(state: AgentState) -> Dict[str, Any]:
         "content": str(classifier_context),
         "context": classifier_context,
     }]
-    guarded_size_intent = catalog_size_sub_intent(state["message"])
+    guarded_duration_intent = catalog_rental_duration_sub_intent(state["message"]) if session.product_contexts else None
+    guarded_size_intent = catalog_size_sub_intent(state["message"]) if not guarded_duration_intent else None
     guarded_price_intent = catalog_price_sub_intent(state["message"]) if session.product_contexts else None
     image_request = is_product_image_request(state["message"]) and bool(session.product_contexts)
     inherited_fact_intent = state.get("fact_followup_sub_intent")
-    if image_request or guarded_size_intent or guarded_price_intent or inherited_fact_intent or state.get("product_history_request"):
+    if image_request or guarded_duration_intent or guarded_size_intent or guarded_price_intent or inherited_fact_intent or state.get("product_history_request"):
         selected_sub_intent = (
             "product_image" if image_request else
             "product_history" if state.get("product_history_request") else
-            guarded_size_intent or guarded_price_intent or inherited_fact_intent
+            guarded_duration_intent or guarded_size_intent or guarded_price_intent or inherited_fact_intent
         )
         result = IntentClassificationResult(
             intent="product",
@@ -288,12 +299,24 @@ def classify_intent_node(state: AgentState) -> Dict[str, Any]:
             result.failure_reason,
         )
 
-    from app.services.visual_contact_interest import is_product_detail_request, visual_interest_product
+    from app.services.visual_contact_interest import is_product_detail_request, is_standalone_interest, visual_interest_product
+    from app.services.consultation_flow import consultation_decision
 
     action_name = result.action_name
     action_arguments = result.action_arguments
-    catalog_fact_intent = result.intent == "product" and result.sub_intent in {
-        "product_size", "product_price_size", "product_price",
+    normalized_consultation = normalize_text(state["message"])
+    asks_for_consultation = "tu van" in normalized_consultation or "lien he" in normalized_consultation
+    consultation_request = (
+        is_direct_support_request(state["message"])
+        or (consultation_decision(state["message"]) == "accepted"
+            and is_standalone_interest(state["message"]))
+        or (action_name in {"offer_visual_contact", "request_consultation"}
+            and asks_for_consultation and is_standalone_interest(state["message"]))
+    )
+    if consultation_request:
+        action_name = "request_consultation"
+    catalog_fact_intent = not consultation_request and result.intent == "product" and result.sub_intent in {
+        "product_size", "product_price_size", "product_price", "product_rental_duration",
     }
     fact_references = list(state.get("referenced_products") or [])
     fact_ambiguous = list(state.get("ambiguous_products") or [])
@@ -303,14 +326,12 @@ def classify_intent_node(state: AgentState) -> Dict[str, Any]:
         action_name = None
         result.need_clarification = False
         if not fact_references and not fact_ambiguous and not str(state.get("reference_reason") or "").startswith("unresolved_"):
-            if session.focused_product:
-                fact_references = [session.focused_product]
-            elif session.product_contexts:
-                latest = list(session.product_contexts[-1].get("products") or [])
-                if len(latest) == 1:
-                    fact_references = latest
-                elif latest:
-                    fact_ambiguous = latest
+            implied = resolve_product_references(
+                "mẫu đó", session.product_contexts,
+                product_request_events=session.product_request_events,
+            )
+            fact_references = list(implied.referenced_products)
+            fact_ambiguous = list(implied.ambiguous_products)
         session_service.set_last_product_fact_request(state["session_id"], result.sub_intent)
     image_references = list(state.get("referenced_products") or [])
     image_ambiguous = list(state.get("ambiguous_products") or [])
@@ -339,9 +360,7 @@ def classify_intent_node(state: AgentState) -> Dict[str, Any]:
         and action_name in {"offer_visual_contact", "request_consultation"}
         else None
     )
-    if action_name in {"offer_visual_contact", "request_consultation"} and interested_product is None and (
-        action_name == "offer_visual_contact" or not is_direct_support_request(state["message"])
-    ):
+    if action_name in {"offer_visual_contact", "request_consultation"} and interested_product is None and not consultation_request:
         action_name = None
         if classifier_context["has_visual_result"] and not session.has_contact_info:
             latest_visual = visual_groups[-1]["products"]
@@ -369,6 +388,12 @@ def classify_intent_node(state: AgentState) -> Dict[str, Any]:
             session_service.set_pending_visual_selection(state["session_id"], [])
         action_name = "offer_visual_contact"
         action_arguments = {"message": state["message"], "intent_confirmed": True}
+        clarification_prompt = None
+    elif consultation_request:
+        # A human consultation needs no visual result or single product. Keep
+        # product association optional; the transcript remains available for handoff.
+        action_name = "request_consultation"
+        action_arguments = {}
         clarification_prompt = None
     else:
         if pending_ids and result.intent != "product":
@@ -422,12 +447,11 @@ def action_workflow_node(state: AgentState) -> Dict[str, Any]:
             confidence=state.get("confidence"),
         ),
     )
-    if result.status == "success" and result.data.get("product"):
-        session_service.set_focused_product(state["session_id"], result.data["product"])
     return {
         "intent": action_workflow_service.intent_for(action_name),
         "confidence": state.get("confidence", 1.0),
-        "reply_message": result.reply_message,
+        "reply_message": "" if state.get("collect_evidence") else result.reply_message,
+        "reply_evidence": action_result_evidence(action_name, result) if state.get("collect_evidence") else None,
         "actions": result.actions,
         "need_clarification": False,
         "require_contact_info": result.status == "requires_information",
@@ -477,8 +501,6 @@ def product_agent_node(state: AgentState) -> Dict[str, Any]:
             contextual_products,
             source="text_product_search",
         )
-    if len(state.get("referenced_products") or []) == 1 and not state.get("ambiguous_products"):
-        session_service.set_focused_product(state["session_id"], state["referenced_products"][0])
     return output
 
 
@@ -528,6 +550,7 @@ def retrieve_knowledge_node(state: AgentState) -> Dict[str, Any]:
         logger.warning("[Supervisor:Knowledge] Non-policy/product query reached policy node; skip Qdrant")
         return {
             "reply_message": "Mình chưa có thông tin xác thực để trả lời chính xác câu hỏi này ạ.",
+            "reply_evidence": {"kind": "knowledge", "status": "not_applicable", "facts": []} if state.get("collect_evidence") else None,
             "sources": [], "fallback_count": 0, "suggest_sales": False,
             "suggested_options": None, "handled_by": "supervisor_no_data",
         }
@@ -555,6 +578,7 @@ def retrieve_knowledge_node(state: AgentState) -> Dict[str, Any]:
                 "Nàng có thể liên hệ trực tiếp Hotline CSKH **0798969040** hoặc ghé Showroom tại **51 đường số 41, phường Khánh Hội, TP. Hồ Chí Minh** để chuyên viên tư vấn hỗ trợ chi tiết nhé!"
             ),
             "sources": [],
+            "reply_evidence": {"kind": "knowledge", "status": "no_evidence", "facts": []} if state.get("collect_evidence") else None,
             "fallback_count": 0,
             "suggest_sales": True,
             "suggested_options": None,
@@ -572,6 +596,14 @@ def retrieve_knowledge_node(state: AgentState) -> Dict[str, Any]:
             "score": item.score,
             "source_url": item.metadata.source_url,
         })
+
+    if state.get("collect_evidence"):
+        return {
+            "reply_message": "",
+            "reply_evidence": {"kind": "knowledge", "status": "found", "facts": context_texts, "sources": sources},
+            "sources": sources, "fallback_count": 0, "suggest_sales": False,
+            "suggested_options": None, "handled_by": "general_knowledge_agent",
+        }
 
     is_first_turn = state.get("is_first_turn", False)
     prompt = build_agent_contents(
@@ -618,6 +650,12 @@ def retrieve_knowledge_node(state: AgentState) -> Dict[str, Any]:
 def ask_clarification_node(state: AgentState) -> Dict[str, Any]:
     """Sinh câu hỏi làm rõ nhu cầu khi yêu cầu mơ hồ hoặc có nhiều ý định."""
     logger.info("[Supervisor:Worker] Yêu cầu mơ hồ -> Kích hoạt [ClarificationNode]")
+    if state.get("collect_evidence"):
+        return {"reply_message": "", "reply_evidence": {
+            "kind": "clarification", "reason": "ambiguous_request",
+            "options": state.get("suggested_options") or [],
+        }, "need_clarification": True, "suggest_sales": False,
+            "suggested_options": state.get("suggested_options"), "handled_by": "supervisor_clarification"}
     if state.get("clarification_prompt"):
         return {
             "reply_message": state["clarification_prompt"],
@@ -651,6 +689,11 @@ def handle_fallback_node(state: AgentState) -> Dict[str, Any]:
     """Xử lý khi độ tin cậy thấp hoặc không hiểu nhu cầu."""
     current_count = session_service.increment_fallback_count(state["session_id"])
     logger.info("[Supervisor:Worker] Độ tin cậy thấp -> [FallbackNode] (lần %d)", current_count)
+    if state.get("collect_evidence"):
+        return {"reply_message": "", "reply_evidence": {
+            "kind": "clarification", "reason": "low_confidence", "attempts": current_count,
+        }, "suggest_sales": current_count >= 2, "fallback_count": current_count,
+            "suggested_options": None, "handled_by": "supervisor_fallback"}
 
     if current_count >= 2:
         reply = (
@@ -675,6 +718,12 @@ def contact_sales_node(state: AgentState) -> Dict[str, Any]:
     """Xử lý Intent Liên hệ Sales."""
     session_service.reset_fallback_count(state["session_id"])
     logger.info("[Supervisor:Worker] Yêu cầu liên hệ -> [ContactSalesNode]")
+    if state.get("collect_evidence"):
+        return {"reply_message": "", "reply_evidence": {
+            "kind": "support_channels", "hotline": "0798969040",
+            "showroom": "51 đường số 41, phường Khánh Hội, TP. Hồ Chí Minh",
+        }, "suggest_sales": True, "fallback_count": 0,
+            "suggested_options": None, "handled_by": "support_sales_agent"}
     reply = (
         "Dạ Nàng! Để được tư vấn trực tiếp từ đội ngũ Rentzy, Nàng có thể liên hệ qua:\n\n"
         "- Hotline CSKH & Sales: 0798969040\n"
@@ -690,6 +739,11 @@ def out_of_scope_node(state: AgentState) -> Dict[str, Any]:
     """Xử lý các câu hỏi ngoài phạm vi."""
     current_count = session_service.increment_fallback_count(state["session_id"])
     logger.info("[Supervisor:Worker] Ngoài phạm vi -> [OutOfScopeGuardrail] (lần %d)", current_count)
+    if state.get("collect_evidence"):
+        return {"reply_message": "", "reply_evidence": {
+            "kind": "out_of_scope", "supported_topics": ["sản phẩm", "dịch vụ thuê", "chính sách Rentzy"],
+        }, "suggest_sales": current_count >= 2, "fallback_count": current_count,
+            "suggested_options": None, "handled_by": "supervisor_guardrail"}
 
     if current_count >= 2:
         reply = (
@@ -714,6 +768,11 @@ def out_of_scope_node(state: AgentState) -> Dict[str, Any]:
 def system_busy_node(state: AgentState) -> Dict[str, Any]:
     """Return a deterministic retryable response without blaming the user intent."""
     session = session_service.get_session(state["session_id"])
+    if state.get("collect_evidence"):
+        return {"reply_message": "", "reply_evidence": {
+            "kind": "service_status", "status": "temporarily_unavailable",
+        }, "suggest_sales": False, "fallback_count": session.fallback_count,
+            "suggested_options": None, "handled_by": "supervisor_system_busy"}
     logger.warning(
         "[Supervisor:SystemBusy] Session=%s Retryable=True Reason=%s",
         state["session_id"],
@@ -740,6 +799,11 @@ def upcoming_feature_node(state: AgentState) -> Dict[str, Any]:
     session_service.reset_fallback_count(state["session_id"])
     intent_info = INTENT_CATALOG.get(state["intent"], {})
     title = intent_info.get("title", state["intent"])
+    if state.get("collect_evidence"):
+        return {"reply_message": "", "reply_evidence": {
+            "kind": "feature_status", "feature": title, "status": "not_available_in_chat",
+        }, "sources": [], "fallback_count": 0, "suggest_sales": False,
+            "suggested_options": None, "handled_by": "supervisor_upcoming"}
     logger.info("[Supervisor:Worker] Tính năng đang phát triển -> [UpcomingFeatureNode] ('%s')", title)
 
     suggested = ["Giới thiệu về Rentzy", "Xem các gói Membership", "Gặp chuyên viên tư vấn"]

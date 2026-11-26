@@ -139,6 +139,13 @@ def sanitize_url_for_brand_matching(url: str) -> str:
 class RentzyBrandService:
     """Service đối chiếu thương hiệu đối tác Rentzy."""
 
+    @staticmethod
+    def _rss_label() -> str:
+        from app.core.runtime_memory import process_rss_mb
+
+        rss = process_rss_mb()
+        return f"{rss:.1f}MiB" if rss is not None else "unavailable"
+
     def __init__(self, data_path: Optional[str] = None):
         if data_path:
             self.data_path = Path(data_path)
@@ -154,6 +161,8 @@ class RentzyBrandService:
         self._sorted_aliases: List[Tuple[str, Dict[str, Any]]] = []
         self._registry_version = 0
         self._last_version_check = 0.0
+        self._catalog_products_scanned = 0
+        self._catalog_products_total: Optional[int] = None
 
         self._load_brands()
 
@@ -245,6 +254,8 @@ class RentzyBrandService:
         session = SessionLocal()
         inserted = 0
         updated = 0
+        alias_changed = 0
+        deactivated = 0
         now = datetime.now(timezone.utc)
         try:
             valid = {
@@ -269,17 +280,24 @@ class RentzyBrandService:
                     row = RentzyBrand(brand_id=brand_id)
                     session.add(row)
                     inserted += 1
-                else:
-                    updated += 1
-                row.name = name
-                row.normalized_name = normalize_brand_key(name)
                 logo = item.get("logo") or item.get("logoUrl")
-                row.logo_url = f"https://img.rentzy.vn{logo}" if str(logo or "").startswith("/") else logo
-                row.website_url = item.get("website") or item.get("websiteUrl")
-                row.source_payload = json.dumps(item, ensure_ascii=False)
-                row.is_active = bool(item.get("isEnabled", True))
-                row.source_updated_at = str(item.get("updatedAt") or "") or None
-                row.synced_at = now
+                logo_url = f"https://img.rentzy.vn{logo}" if str(logo or "").startswith("/") else logo
+                values = {
+                    "name": name,
+                    "normalized_name": normalize_brand_key(name),
+                    "logo_url": logo_url,
+                    "website_url": item.get("website") or item.get("websiteUrl"),
+                    "source_payload": json.dumps(item, ensure_ascii=False, sort_keys=True),
+                    "is_active": bool(item.get("isEnabled", True)),
+                    "source_updated_at": str(item.get("updatedAt") or "") or None,
+                }
+                changed = any(getattr(row, field) != value for field, value in values.items())
+                if changed:
+                    for field, value in values.items():
+                        setattr(row, field, value)
+                    row.synced_at = now
+                    if brand_id in existing:
+                        updated += 1
 
                 alias_rows = aliases_by_brand.get(brand_id, {})
                 generated = self._generated_aliases(name)
@@ -293,13 +311,21 @@ class RentzyBrandService:
                             alias_type="generated",
                         )
                         session.add(alias_row)
-                    alias_row.is_active = True
+                        alias_changed += 1
+                    elif not alias_row.is_active:
+                        alias_row.is_active = True
+                        alias_changed += 1
                 for alias_key, alias_row in alias_rows.items():
                     if alias_row.alias_type == "generated" and alias_key not in generated:
-                        alias_row.is_active = False
+                        if alias_row.is_active:
+                            alias_row.is_active = False
+                            alias_changed += 1
 
             if complete_snapshot and valid:
-                session.query(RentzyBrand).filter(~RentzyBrand.brand_id.in_(list(valid))).update(
+                deactivated = session.query(RentzyBrand).filter(
+                    ~RentzyBrand.brand_id.in_(list(valid)),
+                    RentzyBrand.is_active.is_(True),
+                ).update(
                     {RentzyBrand.is_active: False},
                     synchronize_session=False,
                 )
@@ -315,10 +341,12 @@ class RentzyBrandService:
                 state.brands_processed = len(valid)
                 state.inserted = inserted
                 state.updated = updated
+                state.deactivated = deactivated
                 state.last_error = None
                 state.finished_at = now
                 state.updated_at = now
-            state.registry_version = int(state.registry_version or 0) + 1
+            if inserted or updated or alias_changed or deactivated:
+                state.registry_version = int(state.registry_version or 0) + 1
             session.commit()
             self._registry_version = int(state.registry_version or 0)
             if complete_sync:
@@ -329,7 +357,7 @@ class RentzyBrandService:
                     updated,
                     self._registry_version,
                 )
-            return {"inserted": inserted, "updated": updated, "total": len(valid)}
+            return {"inserted": inserted, "updated": updated, "deactivated": deactivated, "total": len(valid)}
         except Exception:
             session.rollback()
             raise
@@ -430,10 +458,13 @@ class RentzyBrandService:
             state.updated_at = datetime.now(timezone.utc)
             session.commit()
             logger.info(
-                "[RentzyBrandService:Progress] Phase=%s Processed=%d/%d",
+                "[RentzyBrandService:Progress] phase=%s brands=%d/%d catalog_products=%d/%s rss=%s",
                 state.phase,
                 int(state.brands_processed or 0),
                 int(state.brands_total or 0),
+                self._catalog_products_scanned,
+                self._catalog_products_total or "unknown",
+                self._rss_label(),
             )
         except Exception:
             session.rollback()
@@ -442,6 +473,7 @@ class RentzyBrandService:
             session.close()
 
     def sync_status(self) -> Dict[str, Any]:
+        from app.core.runtime_memory import process_rss_mb
         from app.core.config import settings
         from app.db.postgres import SessionLocal
         from app.models.rentzy_brand import BrandSyncState, RentzyBrand, RentzyBrandAlias
@@ -497,6 +529,9 @@ class RentzyBrandService:
                 "finished_at": state.finished_at.isoformat() if state and state.finished_at else None,
                 "heartbeat_at": heartbeat.isoformat() if heartbeat else None,
                 "stale_after_seconds": stale_after,
+                "catalog_products_scanned": self._catalog_products_scanned,
+                "catalog_products_total": self._catalog_products_total,
+                "rss_mb": process_rss_mb(),
             }
         finally:
             session.close()
@@ -674,6 +709,9 @@ class RentzyBrandService:
         Tự động phát hiện các brand ID chưa có trong danh bạ và nạp bổ sung.
         """
         import httpx
+        started = time.perf_counter()
+        self._catalog_products_scanned = 0
+        self._catalog_products_total = None
         if not already_claimed and not self._begin_persistent_sync():
             return {
                 "success": False,
@@ -681,6 +719,11 @@ class RentzyBrandService:
                 "new_brands": 0,
                 "total_brands": len(self._brands),
             }
+        from app.services.sync_coordinator import sync_coordinator
+        if not sync_coordinator.claim("brands"):
+            active = sync_coordinator.active()
+            self._mark_sync_error(RuntimeError(f"another sync is running: {active}"))
+            return {"success": False, "reason": "other_sync_running", "active_sync": active}
         logger.info("[RentzyBrandService:Sync] Bắt đầu đồng bộ danh mục thương hiệu từ Rentzy API...")
         try:
             with httpx.Client(timeout=10.0) as client:
@@ -719,12 +762,18 @@ class RentzyBrandService:
                     from app.services.rentzy_catalog import rentzy_catalog_service
 
                     try:
-                        catalog_brands = rentzy_catalog_service.list_catalog_brand_references(
-                            progress_callback=lambda _products, _brands, _total_products: self._update_sync_progress(
+                        def track_discovery(products_scanned, _brands, total_products):
+                            self._catalog_products_scanned = products_scanned
+                            if total_products is not None:
+                                self._catalog_products_total = total_products
+                            self._update_sync_progress(
                                 "catalog_discovery",
                                 brands_total=max(total, len(merged)),
                                 brands_processed=len(merged),
                             )
+
+                        catalog_brands = rentzy_catalog_service.list_catalog_brand_references(
+                            progress_callback=track_discovery
                         )
                     except Exception as discovery_exc:
                         # Keep the last complete registry usable when the catalog
@@ -772,6 +821,14 @@ class RentzyBrandService:
                     complete_snapshot=bool(total and len(self._brands) >= total),
                     complete_sync=True,
                 )
+                logger.info(
+                    "[RentzyBrandService:SyncTiming] elapsed=%.1fs scanned=%d inserted=%d updated=%d rss=%s",
+                    time.perf_counter() - started,
+                    self._catalog_products_scanned,
+                    persist_result["inserted"],
+                    persist_result["updated"],
+                    self._rss_label(),
+                )
 
                 return {
                     "success": True,
@@ -787,6 +844,8 @@ class RentzyBrandService:
             self._mark_sync_error(exc)
             logger.error("[RentzyBrandService:SyncError] Lỗi khi đồng bộ thương hiệu: %s", exc)
             return {"success": False, "error": str(exc), "new_brands": 0, "total_brands": len(self._brands)}
+        finally:
+            sync_coordinator.release("brands")
 
     def get_all_brands(self) -> List[Dict[str, Any]]:
         """Trả về toàn bộ danh sách thương hiệu đối tác của Rentzy."""

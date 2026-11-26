@@ -18,6 +18,7 @@ from app.core.config import settings
 from app.core.runtime_memory import process_rss_mb
 from app.db.postgres import SessionLocal
 from app.models.product_visual_fingerprint import ProductVisualFingerprint
+from app.services.sync_coordinator import sync_coordinator
 from app.services.visual_embedding_store import (
     EmbeddingQuotaExhausted,
     GeminiCachedEmbeddingProvider,
@@ -50,6 +51,7 @@ class CatalogVisualRetrievalService:
         self._matrix: Optional[np.ndarray] = None
         self._metadata: Tuple[Dict[str, Any], ...] = ()
         self._status_lock = threading.Lock()
+        self._phase_started = time.perf_counter()
         self._status: Dict[str, Any] = {
             "running": False,
             "phase": "idle",
@@ -74,6 +76,9 @@ class CatalogVisualRetrievalService:
             "pause_reason": None,
             "resume_after": None,
             "last_result": None,
+            "phase_durations_seconds": {},
+            "phase_started_at": None,
+            "rss_mb": process_rss_mb(),
         }
 
     def _provider(self) -> GeminiCachedEmbeddingProvider:
@@ -84,6 +89,17 @@ class CatalogVisualRetrievalService:
 
     def _update_status(self, **values: Any) -> None:
         with self._status_lock:
+            phase = values.get("phase")
+            if phase and phase != self._status.get("phase"):
+                now = time.perf_counter()
+                durations = dict(self._status.get("phase_durations_seconds") or {})
+                previous = self._status.get("phase")
+                if previous and previous != "idle":
+                    durations[previous] = round(durations.get(previous, 0.0) + now - self._phase_started, 2)
+                values.setdefault("phase_durations_seconds", durations)
+                values.setdefault("phase_started_at", datetime.now(timezone.utc).isoformat())
+                values.setdefault("rss_mb", process_rss_mb())
+                self._phase_started = now
             self._status.update(values)
 
     def status(self) -> Dict[str, Any]:
@@ -163,6 +179,12 @@ class CatalogVisualRetrievalService:
         return selected, total_products
 
     def reload_from_cache(self, *, max_products: Optional[int] = None) -> Dict[str, Any]:
+        try:
+            return self._reload_from_cache_unchecked(max_products=max_products)
+        finally:
+            self._update_status(reloading=False)
+
+    def _reload_from_cache_unchecked(self, *, max_products: Optional[int] = None) -> Dict[str, Any]:
         started = time.perf_counter()
         logger.info("[CatalogRetrieval:MatrixStart] rss=%s", _rss_label())
         rows, total_products = self._representative_rows(max_products=max_products)
@@ -177,6 +199,13 @@ class CatalogVisualRetrievalService:
         for index, row in enumerate(rows):
             indexes_by_hash.setdefault(row["content_sha256"], []).append(index)
 
+        # Release the previous matrix before allocating its replacement on
+        # small Render instances. Fingerprint lookup remains available.
+        self._update_status(reloading=True)
+        with self._matrix_lock:
+            self._matrix = None
+            self._metadata = ()
+        gc.collect()
         matrix_buffer = np.empty(
             (len(rows), int(settings.CATALOG_RETRIEVAL_DIMENSION)),
             dtype=np.float32,
@@ -209,7 +238,9 @@ class CatalogVisualRetrievalService:
             matrix = matrix_buffer
             metadata = tuple(rows)
         else:
-            matrix = np.ascontiguousarray(matrix_buffer[valid_indexes])
+            for target, source in enumerate(valid_indexes):
+                matrix_buffer[target] = matrix_buffer[source]
+            matrix = matrix_buffer[:len(valid_indexes)]
             metadata = tuple(rows[index] for index in valid_indexes.tolist())
 
         with self._matrix_lock:
@@ -229,6 +260,7 @@ class CatalogVisualRetrievalService:
             and coverage >= settings.CATALOG_RETRIEVAL_MIN_COVERAGE
         )
         self._update_status(
+            reloading=False,
             catalog_products=total_products,
             selected_products=selected_products,
             images_total=len(rows),
@@ -255,6 +287,9 @@ class CatalogVisualRetrievalService:
     def sync(self, *, max_products: Optional[int] = None) -> Dict[str, Any]:
         if not self._sync_lock.acquire(blocking=False):
             return {"success": False, "reason": "sync_already_running", **self.status()}
+        if not sync_coordinator.claim("embedding"):
+            self._sync_lock.release()
+            return {"success": False, "reason": "other_sync_running", "active_sync": sync_coordinator.active()}
 
         started_at = datetime.now(timezone.utc).isoformat()
         self._update_status(
@@ -269,13 +304,20 @@ class CatalogVisualRetrievalService:
             pause_reason=None,
             resume_after=None,
             last_result=None,
+            phase_durations_seconds={},
         )
         try:
+            prepare_started = time.perf_counter()
             rows, total_products = self._representative_rows(max_products=max_products)
             selected_products = len({row["product_id"] for row in rows})
             provider = self._provider()
-            cached = provider.load_many([row["content_sha256"] for row in rows])
+            cached = provider.existing_hashes([row["content_sha256"] for row in rows])
             missing = [row for row in rows if row["content_sha256"] not in cached]
+            logger.info(
+                "[CatalogRetrieval:Prepare] products=%d images=%d cached=%d missing=%d elapsed=%.1fs rss=%s",
+                selected_products, len(rows), len(rows) - len(missing), len(missing),
+                time.perf_counter() - prepare_started, _rss_label(),
+            )
             self._update_status(
                 phase="embedding_catalog",
                 catalog_products=total_products,
@@ -345,6 +387,7 @@ class CatalogVisualRetrievalService:
                         images_embedded=embedded,
                         images_failed=failed,
                         images_remaining=max(0, len(rows) - processed),
+                        rss_mb=process_rss_mb(),
                     )
             if pending:
                 provider.save_many(pending)
@@ -390,8 +433,20 @@ class CatalogVisualRetrievalService:
                 )
                 return {**result, **paused_result}
 
-            self._update_status(phase="loading_matrix")
-            result = self.reload_from_cache(max_products=max_products)
+            with self._matrix_lock:
+                matrix_unchanged = (
+                    embedded == 0
+                    and failed == 0
+                    and len(rows) == len(self._metadata)
+                    and self._matrix is not None
+                    and all(left == right for left, right in zip(rows, self._metadata))
+                )
+            if matrix_unchanged:
+                result = self.status()
+                logger.info("[CatalogRetrieval:MatrixSkipped] unchanged=true rss=%s", _rss_label())
+            else:
+                self._update_status(phase="loading_matrix")
+                result = self.reload_from_cache(max_products=max_products)
             finished_at = datetime.now(timezone.utc).isoformat()
             final_result = {
                 "success": True,
@@ -406,6 +461,7 @@ class CatalogVisualRetrievalService:
                 "matrix_products": result.get("matrix_products", 0),
                 "coverage": result.get("coverage", 0.0),
                 "ready": result.get("ready", False),
+                "matrix_reloaded": not matrix_unchanged,
             }
             self._update_status(
                 running=False,
@@ -429,6 +485,7 @@ class CatalogVisualRetrievalService:
             return {"success": False, "error": str(exc), **self.status()}
         finally:
             self._sync_lock.release()
+            sync_coordinator.release("embedding")
 
     def search(
         self,
@@ -440,6 +497,8 @@ class CatalogVisualRetrievalService:
         if not settings.CATALOG_RETRIEVAL_ENABLED:
             return []
         snapshot = self.status()
+        if snapshot.get("reloading"):
+            return []
         if not snapshot.get("matrix_vectors"):
             self.reload_from_cache()
             snapshot = self.status()

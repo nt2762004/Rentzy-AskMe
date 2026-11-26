@@ -68,6 +68,11 @@ def _looks_like_contact_payload(message: str) -> bool:
         return False
     remainder = PHONE_CANDIDATE_RE.sub(" ", message or "")
     remainder = EMAIL_RE.sub(" ", remainder)
+    if "?" in remainder or re.search(
+        r"\b(?:giá|size|kích cỡ|mẫu|sản phẩm|chính sách|cọc|đổi|thuê|tìm|xem|tư vấn|liên hệ)\b",
+        remainder, re.IGNORECASE,
+    ):
+        return False
     remainder = re.sub(r"[^\wÀ-ỹ]+", " ", remainder, flags=re.UNICODE).strip()
     return len(remainder.split()) <= 6
 

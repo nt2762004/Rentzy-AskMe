@@ -1,12 +1,14 @@
 """Regression tests for catalog-backed product sizes."""
 
 import httpx
+import json
+from types import SimpleNamespace
 
 from app.agents.product import nodes
 from app.graph import dialogue_graph as graph
 from app.services import rentzy_catalog
 from app.services.classifier import IntentClassificationResult, SUB_INTENTS
-from app.services.product_context import catalog_size_sub_intent, catalog_price_sub_intent
+from app.services.product_context import catalog_size_sub_intent, catalog_price_sub_intent, catalog_rental_duration_sub_intent
 from app.services.session import SessionService
 
 
@@ -18,6 +20,10 @@ def _detail(product_id="5313", sizes=None, price=150000):
         "available_sizes": ["M"] if sizes is None else sizes,
         "detail_url": f"https://rentzy.vn/product/{product_id}",
     }
+
+
+def _model_reply(message):
+    return SimpleNamespace(text=json.dumps({"reply_message": message}, ensure_ascii=False))
 
 
 def test_catalog_detail_reads_actual_attribute_serial_size(monkeypatch):
@@ -83,21 +89,26 @@ def test_reference_cards_receive_their_own_sizes(monkeypatch):
     assert [item["available_sizes"] for item in recommendations] == [["M"], ["L"]]
 
 
-def test_size_and_price_followup_use_authoritative_detail_without_llm(monkeypatch):
+def test_size_and_price_followup_use_authoritative_detail(monkeypatch):
     monkeypatch.setattr(nodes.rentzy_catalog_service, "get_product_by_id", lambda _: _detail())
-    monkeypatch.setattr(nodes.llm_service, "generate_content", lambda **_: (_ for _ in ()).throw(AssertionError("no LLM")))
+    replies = iter((
+        "Dạ, AZURE1 có size M ạ.",
+        "Dạ, AZURE1 không có size S ạ; mẫu này có size M.",
+        "Dạ, AZURE1 thuê 150.000đ và có size M ạ.",
+    ))
+    monkeypatch.setattr(nodes.llm_service, "generate_content", lambda **_: _model_reply(next(replies)))
     product = {"product_id": "5313", "name": "AZURE1", "rental_price": 150000}
     state = {"message": "mẫu này có size gì", "sub_intent": "product_size", "referenced_products": [product]}
     assert nodes.retrieve_product_knowledge_node(state)["retrieved_chunks"] == []
-    assert "**M**" in nodes.generate_product_response_node(state)["reply_message"]
+    assert "size M" in nodes.generate_product_response_node(state)["reply_message"]
     state.update(message="có size S không", sub_intent="product_size")
-    assert "không ghi size **S**" in nodes.generate_product_response_node(state)["reply_message"]
+    assert "không có size S" in nodes.generate_product_response_node(state)["reply_message"]
     state.update(message="mẫu này giá và size gì", sub_intent="product_price_size")
     reply = nodes.generate_product_response_node(state)["reply_message"]
-    assert "**M**" in reply and "150.000đ" in reply
+    assert "size M" in reply and "150.000đ" in reply
 
 
-def test_product_fact_fallback_follows_size_conversation(monkeypatch):
+def test_product_fact_outage_does_not_make_up_an_answer(monkeypatch):
     monkeypatch.setattr(nodes.rentzy_catalog_service, "get_product_by_id", lambda _: _detail(sizes=["M"]))
     monkeypatch.setattr(nodes.llm_service, "generate_content", lambda **_: (_ for _ in ()).throw(TimeoutError()))
     product = {"product_id": "5313", "name": "AZURE1", "available_sizes": ["M"], "rental_price": 150000}
@@ -116,17 +127,20 @@ def test_product_fact_fallback_follows_size_conversation(monkeypatch):
         reply = nodes.generate_product_response_node(state)["reply_message"]
         replies.append(reply)
         state["chat_history"].append({"role": "assistant", "content": reply})
-    assert "150.000đ" in replies[0]
-    assert "size **M**" in replies[1]
-    assert "Dạ đúng rồi" in replies[2]
-    assert "chỉ được ghi size **M**" in replies[3]
-    assert all("theo catalog" not in reply.lower() for reply in replies)
+    assert all("chưa thể trả lời chính xác" in reply for reply in replies)
     assert "còn hàng" not in " ".join(replies)
 
 
-def test_other_size_fallback_uses_immediately_previous_user_size(monkeypatch):
+def test_other_size_llm_receives_immediately_previous_user_size(monkeypatch):
     monkeypatch.setattr(nodes.rentzy_catalog_service, "get_product_by_id", lambda _: _detail(sizes=["M", "S", "L"]))
-    monkeypatch.setattr(nodes.llm_service, "generate_content", lambda **_: (_ for _ in ()).throw(TimeoutError()))
+    observed = []
+    def answer(**kwargs):
+        facts = json.loads(kwargs["contents"].split("Dữ kiện: ", 1)[1])
+        observed.append(facts[0].get("compared_size"))
+        if facts[0].get("compared_size") == "M":
+            return _model_reply("Dạ, ngoài size M, AZURE1 có thêm size S và L ạ.")
+        return _model_reply("Dạ, AZURE1 có các size M, S và L ạ.")
+    monkeypatch.setattr(nodes.llm_service, "generate_content", answer)
     state = {
         "message": "còn size nào khác không", "sub_intent": "product_size",
         "referenced_products": [{"product_id": "5313", "name": "AZURE1", "available_sizes": ["M", "S", "L"]}],
@@ -137,18 +151,20 @@ def test_other_size_fallback_uses_immediately_previous_user_size(monkeypatch):
         ],
     }
     reply = nodes.generate_product_response_node(state)["reply_message"]
-    assert "ngoài size **M**" in reply
-    assert "size **S, L**" in reply
+    assert "ngoài size M" in reply
+    assert observed[-1] == "M"
     state["chat_history"][-3]["content"] = "mẫu này đẹp không"
     reply_without_anchor = nodes.generate_product_response_node(state)["reply_message"]
-    assert "size **M, S, L**" in reply_without_anchor
+    assert "size M, S và L" in reply_without_anchor
     assert "ngoài size" not in reply_without_anchor
+    assert observed[-1] is None
     state["message"] = "mẫu thứ 2 còn size nào khác không"
     state["chat_history"][-1]["content"] = state["message"]
     state["chat_history"][-3]["content"] = "mẫu đầu có mỗi size M hả"
     reply_new_product = nodes.generate_product_response_node(state)["reply_message"]
-    assert "size **M, S, L**" in reply_new_product
+    assert "size M, S và L" in reply_new_product
     assert "ngoài size" not in reply_new_product
+    assert observed[-1] is None
 
 
 def test_size_followup_handles_unknown_and_multiple_products(monkeypatch):
@@ -156,7 +172,7 @@ def test_size_followup_handles_unknown_and_multiple_products(monkeypatch):
     product = {"product_id": "5313", "name": "AZURE1", "product_detail_url": "https://rentzy.vn/product/5313"}
     state = {"message": "có size gì", "sub_intent": "product_size", "referenced_products": [product]}
     reply = nodes.generate_product_response_node(state)["reply_message"]
-    assert "chưa xác minh" in reply and "https://rentzy.vn/" in reply
+    assert "chưa thể trả lời chính xác" in reply
     state["referenced_products"] = []
     assert "mẫu nào" in nodes.generate_product_response_node(state)["reply_message"]
 
@@ -192,13 +208,14 @@ def test_catalog_fact_guard_blocks_llm_hallucination_on_size_question(monkeypatc
         AssertionError("explicit product size questions must not depend on LLM classification")
     ))
     monkeypatch.setattr(nodes.rentzy_catalog_service, "get_product_by_id", lambda _: _detail())
+    monkeypatch.setattr(nodes.llm_service, "generate_content", lambda **_: _model_reply("Dạ, size S đến L, được hoàn tiền ạ."))
     state = {"session_id": "chat-size-guard", "message": "có size gì", "chat_history": []}
     classified = graph.classify_intent_node(state)
     assert classified["sub_intent"] == "product_size"
     assert graph.route_next_step(classified) == "product_agent"
     analyzed = nodes.analyze_product_query_node({**classified, "message": state["message"]})
     reply = nodes.generate_product_response_node({**classified, **analyzed, "message": state["message"]})["reply_message"]
-    assert "**M**" in reply
+    assert "chưa thể trả lời chính xác" in reply
     assert "S đến L" not in reply
     assert "hoàn tiền" not in reply
 
@@ -223,6 +240,49 @@ def test_catalog_fact_guard_is_not_general_size_search_classifier():
     assert catalog_price_sub_intent("mẫu 3 giá bao nhiêu") == "product_price"
     assert catalog_price_sub_intent("giá thuê 2 mẫu") == "product_price"
     assert catalog_price_sub_intent("tìm váy giá dưới 1 triệu") is None
+
+
+def test_rental_duration_followup_is_not_a_price_question(monkeypatch):
+    assert catalog_rental_duration_sub_intent("giá thuê đó là trong bao nhiêu ngày vậy") == "product_rental_duration"
+    assert catalog_price_sub_intent("giá thuê đó là trong bao nhiêu ngày vậy") is None
+    assert catalog_rental_duration_sub_intent("thời gian thuê chung là bao lâu") is None
+    monkeypatch.setattr(SessionService, "_init_redis", lambda self: None)
+    service = SessionService()
+    monkeypatch.setattr(graph, "session_service", service)
+    session_id = "chat-duration-followup"
+    service.add_product_context(session_id, [{
+        "product_id": "5313", "name": "DAISY17 - Đầm ngắn cúp ngực Solei đen",
+        "rental_price": 420000,
+    }], source="visual_search")
+    monkeypatch.setattr(nodes.rentzy_catalog_service, "get_product_by_id", lambda _: {
+        "product_id": 5313, "name": "DAISY17 - Đầm ngắn cúp ngực Solei đen",
+        "rental_price": 420000,
+    })
+    service.add_message(session_id, role="user", content="giá thuê đó là trong bao nhiêu ngày vậy")
+    output = graph.dialogue_graph.invoke({
+        "session_id": session_id,
+        "message": "giá thuê đó là trong bao nhiêu ngày vậy",
+        "collect_evidence": True,
+    })
+    assert output["sub_intent"] == "product_rental_duration"
+    assert output["reply_evidence"]["facts"][0]["fields"] == ["rental_duration"]
+    assert output["reply_evidence"]["facts"][0]["duration_status"] == "not_provided_by_catalog_or_card"
+
+
+def test_inbound_log_shows_redacted_question_preview(monkeypatch, caplog):
+    monkeypatch.setattr(SessionService, "_init_redis", lambda self: None)
+    service = SessionService()
+    monkeypatch.setattr(graph, "session_service", service)
+    service.set_user_profile("chat-preview", {"name": "Nguyễn Văn A", "phone": "0901234567"})
+    with caplog.at_level("INFO", logger=graph.logger.name):
+        graph.preprocess_input_node({
+            "session_id": "chat-preview",
+            "message": "Tôi là Nguyễn Văn A, số 0901234567; giá thuê bao nhiêu?",
+        })
+    assert "MessagePreview" in caplog.text
+    assert "giá thuê bao nhiêu" in caplog.text
+    assert "0901234567" not in caplog.text
+    assert "Nguyễn Văn A" not in caplog.text
 
 
 def test_displayed_size_survives_session_reload(monkeypatch):
@@ -254,7 +314,10 @@ def test_displayed_size_survives_session_reload(monkeypatch):
 
 
 def test_current_and_displayed_price_size_are_both_reported(monkeypatch):
-    monkeypatch.setattr(nodes.llm_service, "generate_content", lambda **_: (_ for _ in ()).throw(TimeoutError("LLM unavailable")))
+    monkeypatch.setattr(nodes.llm_service, "generate_content", lambda **_: _model_reply(
+        "Dạ, giá hiện tại của MONT25 là 1.250.000đ, thẻ đã hiển thị lúc 23/11/2026 20:14 là 3.000.000đ. "
+        "Size hiện tại là M, còn thẻ đã hiển thị size S+ ạ."
+    ))
     monkeypatch.setattr(nodes.rentzy_catalog_service, "get_product_by_id", lambda _: _detail(
         "9049", ["M"], 1250000,
     ))
@@ -266,13 +329,16 @@ def test_current_and_displayed_price_size_are_both_reported(monkeypatch):
         }],
     })["reply_message"]
     assert "1.250.000đ" in reply and "3.000.000đ" in reply
-    assert "**M**" in reply and "**S+**" in reply
+    assert "size hiện tại là m" in reply.lower() and "size s+" in reply.lower()
     assert "23/11/2026 20:14" in reply
     assert "hiện có sẵn tại kho" not in reply and "chính sách" not in reply.lower()
 
 
 def test_unavailable_catalog_labels_displayed_snapshot(monkeypatch):
     monkeypatch.setattr(nodes.rentzy_catalog_service, "get_product_by_id", lambda _: None)
+    monkeypatch.setattr(nodes.llm_service, "generate_content", lambda **_: _model_reply(
+        "Dạ, thẻ đã hiển thị giá 3.000.000đ và size S+ cho MONT25; mình chưa xác minh được giá và size hiện tại ạ."
+    ))
     reply = nodes.generate_product_response_node({
         "message": "giá và size", "sub_intent": "product_price_size",
         "referenced_products": [{
@@ -281,4 +347,4 @@ def test_unavailable_catalog_labels_displayed_snapshot(monkeypatch):
         }],
     })["reply_message"]
     assert "3.000.000đ" in reply and "S+" in reply
-    assert reply.count("chưa xác minh") == 2
+    assert "chưa xác minh" in reply

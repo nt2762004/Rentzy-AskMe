@@ -50,6 +50,7 @@ def run(state: Dict[str, Any]) -> Dict[str, Any]:
         "session_id": state.get("session_id", ""),
         "message": state.get("message", ""),
         "chat_history": state.get("chat_history", []),
+        "referenced_products": state.get("referenced_products") or [],
         "is_first_turn": state.get("is_first_turn", False),
         "sub_intent": state.get("sub_intent") or "",
         "classification_status": state.get("classification_status"),
@@ -60,6 +61,7 @@ def run(state: Dict[str, Any]) -> Dict[str, Any]:
         "suggested_options": None,
         "need_clarification": False,
         "handled_by": None,
+        "collect_evidence": state.get("collect_evidence", False),
     }
 
     output = overview_graph.invoke(sub_input)
@@ -68,6 +70,7 @@ def run(state: Dict[str, Any]) -> Dict[str, Any]:
 
     return {
         "reply_message": output["reply_message"],
+        "reply_evidence": output.get("reply_evidence"),
         "sources": output["sources"],
         "suggest_sales": output["suggest_sales"],
         "suggested_options": output["suggested_options"],

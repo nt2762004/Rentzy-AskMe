@@ -8,6 +8,7 @@ import json
 import logging
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from difflib import SequenceMatcher
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 import httpx
@@ -356,7 +357,55 @@ class RentzyCatalogService:
             if owned_client:
                 active_client.close()
 
-    def list_all_products(self, page_size: int = 10, max_pages: int = 2000) -> List[Dict[str, Any]]:
+    def _catalog_pages(self, client: httpx.Client, page_size: int, max_pages: int):
+        """Fetch bounded groups of pages when the API supplies a reliable total."""
+        def fetch(page: int):
+            response = client.post(
+                self._search_url,
+                json={"search": "", "pagination": {"page": page, "pageSize": page_size}},
+            )
+            response.raise_for_status()
+            data = response.json()
+            items = data.get("items", []) if isinstance(data, dict) else []
+            if not items and isinstance(data, dict) and isinstance(data.get("data"), dict):
+                items = data["data"].get("items", []) or data["data"].get("content", []) or []
+            return page, data, items
+
+        first = fetch(1)
+        yield first
+        data, items = first[1], first[2]
+        total = data.get("total") if isinstance(data, dict) else None
+        if total is None and isinstance(data, dict) and isinstance(data.get("pagination"), dict):
+            total = data["pagination"].get("total")
+        try:
+            total = int(total or 0)
+        except (TypeError, ValueError):
+            total = 0
+        if not items:
+            return
+        if total > 0:
+            effective_page_size = min(len(items), 10)
+            last_page = min(max_pages, (total + effective_page_size - 1) // effective_page_size)
+            with ThreadPoolExecutor(max_workers=3) as executor:
+                for start in range(2, last_page + 1, 3):
+                    pages = list(range(start, min(start + 3, last_page + 1)))
+                    for result in executor.map(fetch, pages):
+                        yield result
+        else:
+            for page in range(2, max_pages + 1):
+                result = fetch(page)
+                if not result[2]:
+                    break
+                yield result
+                if len(result[2]) < 10:
+                    break
+
+    def list_all_products(
+        self,
+        page_size: int = 10,
+        max_pages: int = 2000,
+        progress_callback: Optional[Callable[[int, int, Optional[int]], None]] = None,
+    ) -> List[Dict[str, Any]]:
         """Read the complete live catalog for background fingerprint sync.
 
         This uses the same consumer endpoint as keyword search but deliberately
@@ -364,20 +413,10 @@ class RentzyCatalogService:
         """
         products: List[Dict[str, Any]] = []
         seen_ids = set()
+        listing_started = time.perf_counter()
+        expected_total = None
         with httpx.Client(timeout=max(self.timeout, 20.0)) as client:
-            for page in range(1, max_pages + 1):
-                payload = {
-                    "search": "",
-                    "pagination": {"page": page, "pageSize": page_size},
-                }
-                response = client.post(self._search_url, json=payload)
-                response.raise_for_status()
-                data = response.json()
-                raw_items = data.get("items", []) if isinstance(data, dict) else []
-                if not raw_items and isinstance(data, dict):
-                    nested = data.get("data")
-                    if isinstance(nested, dict):
-                        raw_items = nested.get("items", []) or nested.get("content", []) or []
+            for page, data, raw_items in self._catalog_pages(client, page_size, max_pages):
                 if not raw_items:
                     break
 
@@ -419,12 +458,24 @@ class RentzyCatalogService:
                 total = data.get("total") if isinstance(data, dict) else None
                 if total is None and isinstance(data, dict) and isinstance(data.get("pagination"), dict):
                     total = data["pagination"].get("total")
+                if total:
+                    expected_total = int(total)
+                if page == 1 or page % 20 == 0:
+                    logger.info(
+                        "[RentzyCatalog:Listing] page=%d products=%d total=%s elapsed=%.1fs",
+                        page, len(seen_ids), expected_total or "unknown",
+                        time.perf_counter() - listing_started,
+                    )
+                    if progress_callback:
+                        progress_callback(page, len(seen_ids), expected_total)
                 if total and len(seen_ids) >= int(total):
                     break
-                # The consumer API currently caps pages at 10 even when a larger
-                # pageSize is requested, so use the actual server page size.
-                if len(raw_items) < 10:
-                    break
+        if expected_total and len(seen_ids) < expected_total:
+            raise RuntimeError(
+                f"Incomplete catalog listing: {len(seen_ids)}/{expected_total} products"
+            )
+        if progress_callback:
+            progress_callback(page if products else 0, len(seen_ids), expected_total)
 
         if not products:
             # Some deployments reject an empty search term. Fall back to the
@@ -465,17 +516,9 @@ class RentzyCatalogService:
         """
         brands: Dict[int, Optional[str]] = {}
         seen_products: Set[str] = set()
+        expected_total = None
         with httpx.Client(timeout=max(self.timeout, 20.0)) as client:
-            for page in range(1, max_pages + 1):
-                response = client.post(
-                    self._search_url,
-                    json={"search": "", "pagination": {"page": page, "pageSize": page_size}},
-                )
-                response.raise_for_status()
-                data = response.json()
-                raw_items = data.get("items", []) if isinstance(data, dict) else []
-                if not raw_items and isinstance(data, dict) and isinstance(data.get("data"), dict):
-                    raw_items = data["data"].get("items", []) or data["data"].get("content", []) or []
+            for page, data, raw_items in self._catalog_pages(client, page_size, max_pages):
                 if not raw_items:
                     break
 
@@ -496,6 +539,8 @@ class RentzyCatalogService:
                 total = data.get("total") if isinstance(data, dict) else None
                 if total is None and isinstance(data, dict) and isinstance(data.get("pagination"), dict):
                     total = data["pagination"].get("total")
+                if total:
+                    expected_total = int(total)
                 if progress_callback and (page == 1 or page % 10 == 0):
                     progress_callback(
                         len(seen_products),
@@ -504,8 +549,10 @@ class RentzyCatalogService:
                     )
                 if total and len(seen_products) >= int(total):
                     break
-                if len(raw_items) < 10:
-                    break
+        if expected_total and len(seen_products) < expected_total:
+            raise RuntimeError(
+                f"Incomplete brand discovery: {len(seen_products)}/{expected_total} products"
+            )
         if progress_callback:
             progress_callback(len(seen_products), len(brands), None)
         return brands

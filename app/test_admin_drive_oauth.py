@@ -60,7 +60,7 @@ def _google_response(monkeypatch, email="anyone@gmail.com", refresh="secret-refr
                     "id_token": "signed-id", "scope": drive_oauth.DRIVE_SCOPE}
     monkeypatch.setattr(drive_oauth.httpx, "post", lambda *args, **kwargs: TokenResponse())
     monkeypatch.setattr(drive_oauth.id_token, "verify_oauth2_token",
-                        lambda *args: {"email": email, "email_verified": verified})
+                        lambda *args, **kwargs: {"email": email, "email_verified": verified})
     monkeypatch.setattr(drive_oauth, "_build_drive", lambda *args, **kwargs: object())
     monkeypatch.setattr(drive_oauth, "_ensure_folder", lambda _: "folder-one")
 
@@ -112,6 +112,30 @@ def test_oauth_uses_initiating_admin_session_not_an_exclusive_slot(setup, monkey
     assert drive_oauth.finish(state, nonce, "code") == "anyone@gmail.com"
     with db() as session:
         assert session.get(DriveConnection, "primary").google_email == "anyone@gmail.com"
+
+
+def test_oauth_verifies_google_identity_with_small_clock_skew(setup, monkeypatch):
+    client, db, _, token = setup
+    _google_response(monkeypatch)
+    observed = {}
+
+    def verify(token_value, request, audience, *, clock_skew_in_seconds):
+        observed.update(token=token_value, audience=audience, skew=clock_skew_in_seconds)
+        return {"email": "anyone@gmail.com", "email_verified": True}
+
+    monkeypatch.setattr(drive_oauth.id_token, "verify_oauth2_token", verify)
+    start = client.post("/admin/drive/oauth/start", headers=_header(token))
+    state = parse_qs(urlparse(start.json()["authorization_url"]).query)["state"][0]
+    nonce = client.cookies.get("rentzy_drive_oauth_browser")
+
+    assert drive_oauth.finish(state, nonce, "code") == "anyone@gmail.com"
+    assert observed == {
+        "token": "signed-id",
+        "audience": "client-id",
+        "skew": drive_oauth.ID_TOKEN_CLOCK_SKEW_SECONDS,
+    }
+    with db() as session:
+        assert session.get(DriveConnection, "primary") is not None
 
 
 def test_oauth_rejects_logged_out_initiating_admin(setup):

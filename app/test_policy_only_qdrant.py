@@ -34,6 +34,99 @@ def test_overview_queries_qdrant_only_for_policy(monkeypatch):
     assert len(searches) == 1
 
 
+def test_membership_benefit_search_keeps_question_and_document_identity(monkeypatch):
+    searches = []
+
+    def fake_search(request):
+        searches.append(request)
+        return SimpleNamespace(results=[SimpleNamespace(
+            chunk_id="chunk-1", content="Gói 20M: tặng phụ kiện",
+            score=0.9, metadata=SimpleNamespace(
+                document_title="Gói Hợp Tác", document_id="doc-1",
+                record_id="record-1", source_url="",
+            ),
+        )])
+
+    monkeypatch.setattr(overview_nodes.search_service, "search_knowledge", fake_search)
+    result = overview_nodes.retrieve_overview_knowledge_node({
+        "message": "gói nào được tặng phụ kiện", "sub_intent": "membership_info",
+    })
+
+    assert "phụ kiện" in searches[0].query
+    assert "voucher" not in searches[0].query
+    assert "Tài liệu: Gói Hợp Tác" in result["retrieved_chunks"][0]
+    assert result["sources"][0]["document_title"] == "Gói Hợp Tác"
+
+
+def test_membership_list_expands_summary_before_answering(monkeypatch):
+    def item(index, content, *, document_id="summary", topic="Gói thành viên", content_type="table"):
+        return SimpleNamespace(
+            chunk_id=f"{document_id}-{index}", content=content, score=0.8,
+            metadata=SimpleNamespace(
+                document_id=document_id, document_title="Gói thành viên tổng hợp",
+                record_id=None, source_url="", topic=topic, content_type=content_type,
+            ),
+        )
+
+    summary = item(0, "Tóm tắt", content_type="summary")
+    table = item(1, "| Gói 1.000.000 | Gói 2.000.000 | Gói 3.000.000 | Gói 4.000.000 |")
+    irrelevant = item(0, "Thông tin chuyển khoản", document_id="payment", topic="Thanh toán")
+    monkeypatch.setattr(
+        overview_nodes.search_service, "search_knowledge",
+        lambda request: SimpleNamespace(results=[summary, irrelevant]),
+    )
+    expanded_ids = []
+
+    def expand(document_id):
+        expanded_ids.append(document_id)
+        return [summary, table]
+
+    monkeypatch.setattr(overview_nodes.search_service, "get_document_chunks", expand)
+    result = overview_nodes.retrieve_overview_knowledge_node({
+        "message": "Các gói thành viên gồm những gì?", "sub_intent": "membership_info",
+    })
+
+    assert expanded_ids == ["summary"]
+    assert len(result["retrieved_chunks"]) == 2
+    assert all(f"Gói {amount}.000.000" in result["retrieved_chunks"][1] for amount in (1, 2, 3, 4))
+    assert all("payment" != source["document_id"] for source in result["sources"])
+
+
+def test_money_unit_is_a_system_instruction():
+    from app.services.agent_instructions import OVERVIEW_SYSTEM_INSTRUCTION
+
+    assert "1.000.000đ" in OVERVIEW_SYSTEM_INSTRUCTION
+    assert "dấu chấm phân tách hàng nghìn" in OVERVIEW_SYSTEM_INSTRUCTION
+
+
+def test_document_expansion_reads_active_chunks_in_source_order():
+    from app.services.search import KnowledgeSearchService
+
+    calls = []
+
+    class Client:
+        def scroll(self, **kwargs):
+            calls.append(kwargs)
+            def point(index):
+                return SimpleNamespace(
+                    id=f"point-{index}", payload={
+                        "document_id": "doc-1", "document_title": "Gói tổng hợp",
+                        "chunk_index": index, "content": f"Đoạn {index}",
+                        "topic": "Gói thành viên", "source_url": "",
+                        "updated_at": "2026-01-01", "approver": "Rentzy", "status": "active",
+                    },
+                )
+            return ([point(2), point(0)], "next") if kwargs["offset"] is None else ([point(1)], None)
+
+    chunks = KnowledgeSearchService(qdrant_client=Client()).get_document_chunks("doc-1")
+
+    assert [item.metadata.chunk_index for item in chunks] == [0, 1, 2]
+    assert [call["offset"] for call in calls] == [None, "next"]
+    assert {condition.key: condition.match.value for condition in calls[0]["scroll_filter"].must} == {
+        "status": "active", "document_id": "doc-1",
+    }
+
+
 def test_support_and_generic_nonpolicy_queries_skip_qdrant(monkeypatch):
     from app.services.search import search_service
 

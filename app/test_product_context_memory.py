@@ -1,5 +1,8 @@
 """Displayed catalog products stay separate from the customer's selected product."""
 
+import json
+from types import SimpleNamespace
+
 from app.services.product_context import build_product_context, resolve_product_references, is_product_image_request
 from app.services.session import SessionService
 
@@ -12,6 +15,10 @@ def _group(source, *products, turn):
 
 def _ids(products):
     return [product["product_id"] for product in products]
+
+
+def _model_reply(message):
+    return SimpleNamespace(text=json.dumps({"reply_message": message}, ensure_ascii=False))
 
 
 def test_second_model_after_two_single_result_image_searches():
@@ -99,7 +106,9 @@ def test_image_followup_replays_displayed_card_without_new_context(monkeypatch):
     monkeypatch.setattr(SessionService, "_init_redis", lambda self: None)
     service = SessionService()
     monkeypatch.setattr(graph, "session_service", service)
-    monkeypatch.setattr(nodes.llm_service, "generate_content", lambda **_: (_ for _ in ()).throw(AssertionError("no LLM")))
+    monkeypatch.setattr(nodes.llm_service, "generate_content", lambda **_: _model_reply(
+        "Dạ, thẻ MONT25 đã hiển thị giá 3.000.000đ và size S+; mình chưa xác minh được giá và size hiện tại ạ."
+    ))
     card = {
         "product_id": "9049", "name": "MONT25", "rental_price": 3000000,
         "primary_image_url": "https://img.rentzy.vn/mont25.jpg",
@@ -222,7 +231,7 @@ def test_session_keeps_each_display_group_without_automatic_focus(monkeypatch):
     service.set_focused_product(session_id, {"product_id": "not-displayed"})
     assert service.get_session(session_id).focused_product is None
     service.set_focused_product(session_id, {"product_id": "5313"})
-    assert service.get_session(session_id).focused_product["product_id"] == "5313"
+    assert service.get_session(session_id).focused_product is None
     assert len(service.get_session(session_id).product_contexts) == 2
 
     service.add_product_context(session_id, [{"product_id": "7001", "name": "Another dress"}], source="text_product_search")
@@ -230,7 +239,7 @@ def test_session_keeps_each_display_group_without_automatic_focus(monkeypatch):
     assert len(service.get_session(session_id).product_contexts) == 3
 
 
-def test_product_agent_stores_every_card_but_focuses_only_explicit_selection(monkeypatch):
+def test_product_agent_stores_every_card_without_mutating_session_focus(monkeypatch):
     from app.graph import dialogue_graph as graph
 
     monkeypatch.setattr(SessionService, "_init_redis", lambda self: None)
@@ -258,7 +267,7 @@ def test_product_agent_stores_every_card_but_focuses_only_explicit_selection(mon
         "referenced_products": list(selected.referenced_products),
         "ambiguous_products": [],
     })
-    assert service.get_session(session_id).focused_product["product_id"] == "5313"
+    assert service.get_session(session_id).focused_product is None
 
 
 def test_second_image_followup_reaches_product_inquiry_not_generic_menu(monkeypatch):
@@ -331,14 +340,20 @@ def test_full_visual_cards_survive_session_reload(monkeypatch):
         "product_id": "9049", "name": "MONT25", "brand_name": "MONTSAND",
         "rental_price": 3000000, "available_sizes": ["S+"],
         "description": "Nude dress", "similarity_score": 0.9,
+        "primary_image_url": "https://img.rentzy.vn/9049.jpg",
         "product_detail_url": "https://rentzy.vn/product/9049",
     }
+    writer.add_message("chat-full-card", role="user", content="giá và size mẫu này")
     writer.add_product_context("chat-full-card", [{**card, "display_kind": "matched"}], source="visual_search")
     writer.record_visual_search("chat-full-card", "similar_match", [card], [])
+    writer.record_asked_products("chat-full-card", [card], sub_intent="product_price", task_index=0)
+    writer.record_asked_products("chat-full-card", [card], sub_intent="product_size", task_index=1)
     reader = SessionService()
     reader._redis_client = store
     restored = reader.get_session("chat-full-card")
     assert restored.product_contexts[0]["products"][0]["description"] == "Nude dress"
+    assert restored.product_contexts[0]["products"][0]["primary_image_url"] == card["primary_image_url"]
+    assert [event["task_index"] for event in restored.product_request_events] == [0, 1]
     assert restored.visual_searches[0]["products"][0] == card
 
 
@@ -349,7 +364,9 @@ def test_corrected_code_keeps_previous_price_and_size_request(monkeypatch):
     service = SessionService()
     monkeypatch.setattr(graph, "session_service", service)
     monkeypatch.setattr(nodes.rentzy_catalog_service, "get_product_by_id", lambda _: None)
-    monkeypatch.setattr(nodes.llm_service, "generate_content", lambda **_: (_ for _ in ()).throw(AssertionError("no LLM")))
+    monkeypatch.setattr(nodes.llm_service, "generate_content", lambda **_: _model_reply(
+        "Dạ, thẻ MONT25 đã hiển thị giá 3.000.000đ và size S+; mình chưa xác minh được giá và size hiện tại ạ."
+    ))
     session_id = "chat-corrected-product"
     service.add_product_context(session_id, [{
         "product_id": "9049", "name": "MONT25", "rental_price": 3000000,
@@ -386,6 +403,10 @@ def test_price_of_two_displayed_models(monkeypatch):
         need_clarification=False, classification_status="success",
     ))
     monkeypatch.setattr(nodes.rentzy_catalog_service, "get_product_by_id", lambda _: None)
+    monkeypatch.setattr(nodes.llm_service, "generate_content", lambda **_: _model_reply(
+        "MONT25: thẻ đã hiển thị giá 3.000.000đ; mình chưa xác minh giá hiện tại.\n"
+        "DATT63: thẻ đã hiển thị giá 1.480.000đ; mình chưa xác minh giá hiện tại."
+    ))
     for product_id, name, price in (("9049", "MONT25", 3000000), ("8517", "DATT63", 1480000)):
         service.add_product_context("chat-two-prices", [{"product_id": product_id, "name": name, "rental_price": price}], source="visual_search")
     message = "giá thuê 2 mẫu"
@@ -412,7 +433,7 @@ def test_history_list_is_grounded_and_out_of_range_does_not_reuse_focus(monkeypa
     reply = nodes.generate_product_response_node({**classified, "message": message})["reply_message"]
     assert "1. **First**" in reply and "2. **Second**" in reply
     invalid = graph.preprocess_input_node({"session_id": "chat-history-list", "message": "mẫu 9 giá bao nhiêu"})
-    assert invalid["focused_product"] is None
+    assert not invalid["referenced_products"]
     assert invalid["reference_reason"] == "unresolved_ordinal"
     service.add_product_context("chat-history-list", [{"product_id": "3", "name": "Third"}], source="visual_search")
     partial_count = graph.preprocess_input_node({"session_id": "chat-history-list", "message": "giá 2 mẫu"})
@@ -420,11 +441,15 @@ def test_history_list_is_grounded_and_out_of_range_does_not_reuse_focus(monkeypa
     assert not partial_count["referenced_products"]
 
 
-def test_grounded_price_uses_catalog_value_without_llm_or_generic_range(monkeypatch):
+def test_grounded_price_is_sent_to_llm_without_generic_range(monkeypatch):
     from app.agents.product.nodes import generate_product_response_node, retrieve_product_knowledge_node
     from app.services.llm import llm_service
 
-    monkeypatch.setattr(llm_service, "generate_content", lambda **_: (_ for _ in ()).throw(AssertionError("LLM not needed")))
+    from app.agents.product import nodes
+    monkeypatch.setattr(nodes.rentzy_catalog_service, "get_product_by_id", lambda _: None)
+    monkeypatch.setattr(llm_service, "generate_content", lambda **_: _model_reply(
+        "Dạ, thẻ LAVIE20 đã hiển thị giá 2.190.000đ; mình chưa xác minh được giá hiện tại ạ."
+    ))
     state = {
         "message": "mẫu này giá thuê nhiêu vậy",
         "sub_intent": "product_price",
@@ -449,7 +474,10 @@ def test_short_price_followup_uses_only_displayed_visual_card(monkeypatch):
         intent="product", sub_intent="product_price", confidence=1.0,
         need_clarification=False, classification_status="success",
     ))
-    monkeypatch.setattr(nodes.llm_service, "generate_content", lambda **_: (_ for _ in ()).throw(AssertionError("no LLM")))
+    monkeypatch.setattr(nodes.llm_service, "generate_content", lambda **_: _model_reply(
+        "Dạ, thẻ AZURE1 đã hiển thị giá 150.000đ; mình chưa xác minh được giá hiện tại ạ."
+    ))
+    monkeypatch.setattr(nodes.rentzy_catalog_service, "get_product_by_id", lambda _: None)
     from app.services.search import search_service
     monkeypatch.setattr(search_service, "search_knowledge", lambda _: (_ for _ in ()).throw(AssertionError("no Qdrant")))
     session_id = "chat-visual-price"
@@ -477,7 +505,10 @@ def test_price_followup_asks_when_multiple_cards_or_price_missing(monkeypatch):
         intent="product", sub_intent="product_price", confidence=1.0,
         need_clarification=False, classification_status="success",
     ))
-    monkeypatch.setattr(nodes.llm_service, "generate_content", lambda **_: (_ for _ in ()).throw(AssertionError("no LLM")))
+    monkeypatch.setattr(nodes.llm_service, "generate_content", lambda **_: _model_reply(
+        "Mình chưa xác minh được giá thuê của Third lúc này ạ."
+    ))
+    monkeypatch.setattr(nodes.rentzy_catalog_service, "get_product_by_id", lambda _: None)
     session_id = "chat-multiple-prices"
     service.add_product_context(session_id, [
         {"product_id": "1", "name": "First", "rental_price": 150000},

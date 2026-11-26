@@ -57,11 +57,22 @@ def has_visual_search(session_id: str) -> bool:
     return bool(session_service.get_session(session_id).visual_searches)
 
 
-def enqueue_contact(session_id: str, *, phone: str, name: str | None, email: str | None) -> None:
+def can_capture_consultation(session_id: str) -> bool:
+    """A contact form follows either visual interest or an authorized request."""
+    session = session_service.get_session(session_id)
+    pending = session.pending_action
+    return bool(
+        (session.visual_searches and session.contact_invited) or session.consultation_requested
+        or (pending and pending.name == "request_consultation" and pending.status == "waiting_for_information")
+    )
+
+
+def enqueue_contact(session_id: str, *, phone: str, name: str | None, email: str | None,
+                    authorized: bool = False) -> None:
     """Commit the initial outbox row before acknowledging contact to the client."""
     snapshot = _snapshot(session_id)
-    if not snapshot["visual_searches"]:
-        raise ValueError("Phiên chưa có kết quả tra ảnh trang phục.")
+    if not authorized and not can_capture_consultation(session_id):
+        raise ValueError("Phiên chưa có yêu cầu tư vấn được xác nhận.")
     with SessionLocal() as db:
         row = db.get(ConsultationExport, session_id)
         if row is None:
@@ -82,7 +93,7 @@ def enqueue_update(session_id: str, *, final: bool = False) -> None:
     """Persist a full snapshot so reset/Redis expiry cannot lose pending work."""
     session = session_service.get_session(session_id)
     profile = session.user_profile or {}
-    if not session.has_contact_info or not profile.get("phone") or not session.visual_searches:
+    if not session.has_contact_info or not profile.get("phone") or not session.consultation_requested:
         return
     with SessionLocal() as db:
         row = db.get(ConsultationExport, session_id)
@@ -176,6 +187,10 @@ def _product_question_lines(snapshot: dict, notes: dict) -> tuple[list[str], set
     bound_turns = set()
     seen = set()
     wording = notes.get("product_questions") or {}
+    event_counts: dict[int, int] = {}
+    for event in snapshot.get("product_request_events", []):
+        if isinstance(event, dict) and type(event.get("user_turn")) is int and event.get("products"):
+            event_counts[event["user_turn"]] = event_counts.get(event["user_turn"], 0) + 1
     for event in snapshot.get("product_request_events", []):
         if not isinstance(event, dict) or type(event.get("user_turn")) is not int:
             continue
@@ -184,18 +199,21 @@ def _product_question_lines(snapshot: dict, notes: dict) -> tuple[list[str], set
             continue
         turn = event["user_turn"]
         bound_turns.add(turn)
-        summary = wording.get(turn)
+        # A summary keyed only by user turn cannot safely describe several
+        # different product questions in that same message.
+        summary = wording.get(turn) if event_counts[turn] == 1 else None
         if not summary:
             summary = {
                 "offer_visual_contact": "Khách muốn nhân viên tư vấn mẫu này",
                 "request_consultation": "Khách muốn nhân viên tư vấn mẫu này",
             }.get(event.get("action_name"))
         if not summary:
-            summary = (
-                "Khách hỏi giá thuê mẫu này"
-                if event.get("sub_intent") == "product_price"
-                else "Khách hỏi thêm thông tin về mẫu này"
-            )
+            summary = {
+                "product_price": "Khách hỏi giá thuê mẫu này",
+                "product_size": "Khách hỏi size của mẫu này",
+                "product_price_size": "Khách hỏi giá thuê và size của mẫu này",
+                "product_image": "Khách muốn xem ảnh mẫu này",
+            }.get(event.get("sub_intent"), "Khách hỏi thêm thông tin về mẫu này")
         for product in products:
             if not isinstance(product, dict):
                 continue
@@ -220,8 +238,9 @@ def _render_txt(row: ConsultationExport) -> str:
         f"Tên: {row.name or 'Chưa cung cấp'}",
         f"Email: {row.email or 'Chưa cung cấp'}",
         "",
-        "CÁC LẦN TRA ẢNH VÀ MẪU ĐÃ HIỂN THỊ",
     ]
+    if snapshot.get("visual_searches"):
+        lines.append("CÁC LẦN TRA ẢNH VÀ MẪU ĐÃ HIỂN THỊ")
     for index, search in enumerate(snapshot.get("visual_searches", []), 1):
         label = {
             "exact_match": "Khớp mẫu trong catalog",

@@ -47,6 +47,7 @@ def run(state: Dict[str, Any]) -> Dict[str, Any]:
         "suggest_sales": False,
         "suggested_options": None,
         "handled_by": "booking_agent",
+        "collect_evidence": state.get("collect_evidence", False),
     }
 
     result = booking_graph.invoke(sub_state)
@@ -55,6 +56,7 @@ def run(state: Dict[str, Any]) -> Dict[str, Any]:
 
     return {
         "reply_message": result.get("reply_message", ""),
+        "reply_evidence": result.get("reply_evidence"),
         "sources": [],
         "products": None,
         "fallback_count": 0,
