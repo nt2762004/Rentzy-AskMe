@@ -232,7 +232,7 @@ def test_chat_http_error_does_not_echo_exception_content(monkeypatch, caplog):
     monkeypatch.setattr(reply_writer.llm_service, "generate_content", lambda **_: (_ for _ in ()).throw(RuntimeError("provider unavailable")))
     response = TestClient(app).post("/api/v1/chat", json={"session_id": "prompt-security-test", "message": "Tư vấn mẫu váy"})
     assert response.status_code == 200
-    assert response.json()["reply_message"] == ""
+    assert response.json()["reply_message"] == reply_writer.SAFE_REPLY_FALLBACK
     assert response.json()["reply_error"] == "reply_generation_failed"
     assert "private-token" not in response.text
     assert "private-token" not in caplog.text

@@ -19,6 +19,7 @@ from typing import Generator
 import logging
 
 import os
+from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
@@ -38,7 +39,7 @@ try:
     elif "?channel_binding=require" in db_url:
         db_url = db_url.replace("?channel_binding=require", "")
 
-    connect_args = {}
+    connect_args = {"check_same_thread": False} if db_url.startswith("sqlite") else {}
     if "postgresql" in db_url:
         connect_args["connect_timeout"] = 5
         connect_args.update({
@@ -62,8 +63,9 @@ try:
     logger.info("Kết nối thành công PostgreSQL!")
 except Exception as e:
     logger.warning(f"Không thể kết nối PostgreSQL ({e}). Tự động fallback sang SQLite local!")
-    os.makedirs("db", exist_ok=True)
-    sqlite_url = "sqlite:///./db/rentzy_kb.db"
+    fallback_path = Path(settings.SQLITE_FALLBACK_PATH).expanduser().resolve()
+    fallback_path.parent.mkdir(parents=True, exist_ok=True)
+    sqlite_url = f"sqlite:///{fallback_path.as_posix()}"
     engine = create_engine(
         sqlite_url,
         connect_args={"check_same_thread": False},

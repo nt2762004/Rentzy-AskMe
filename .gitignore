@@ -19,9 +19,10 @@ __pycache__/
 *.so
 
 # Testing & Coverage
-tests/
 tools/
 .pytest_cache/
+.pytest_tmp/
+.test-tmp/
 .coverage
 htmlcov/
 .tox/
@@ -52,6 +53,12 @@ docs/*
 
 # Database backups
 /backups/
+
+# Runtime databases (restore locally from an approved backup)
+/db/*.db
+/db/*.db-wal
+/db/*.db-shm
+/db/*.db-journal
 
 # CodeGraph & Knowledge Graph Indexing
 .codegraph/

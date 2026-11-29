@@ -245,6 +245,19 @@ def classify_intent_node(state: AgentState) -> Dict[str, Any]:
         result = intent_classifier.classify(
             state["message"], chat_history=classifier_history,
         )
+
+    # A classifier outage must not discard a product reference that the
+    # backend already resolved from cards displayed in this session. The
+    # product agent can safely acknowledge that identity without guessing a
+    # business action or any missing product fact.
+    if result.classification_status == "service_unavailable" and (
+        state.get("referenced_products") or state.get("ambiguous_products")
+    ):
+        result.intent = IntentEnum.PRODUCT.value
+        result.sub_intent = "product_reference"
+        result.confidence = 1.0
+        result.need_clarification = False
+        result.reasoning = "Backend resolved displayed product context while classifier was unavailable"
     intent_info = INTENT_CATALOG.get(result.intent, {})
     intent_title = intent_info.get("title", "Không xác định")
 
@@ -368,7 +381,11 @@ def classify_intent_node(state: AgentState) -> Dict[str, Any]:
     else:
         if pending_ids and result.intent != "product":
             session_service.set_pending_visual_selection(state["session_id"], [])
-        clarification_prompt = None
+        if result.classification_status == "service_unavailable":
+            result.need_clarification = True
+            clarification_prompt = "classifier_unavailable"
+        else:
+            clarification_prompt = None
 
     logger.info(
         "[Supervisor:Decision] Intent=%s SubIntent=%s ProposedAction=%s Action=%s Source=%s VisualContext=%s",
@@ -671,9 +688,16 @@ DOMAIN_AGENT_MAP: Dict[str, str] = {
 def route_next_step(state: AgentState) -> str:
     if state.get("action_name"):
         target = "action_workflow"
-    # Infrastructure failures are not user intent failures.
+    # A classifier provider outage is not a full service outage. Preserve a
+    # backend-resolved product reference; otherwise ask the customer to
+    # restate the request instead of claiming the whole service is down.
     elif state.get("classification_status") == "service_unavailable":
-        target = "system_busy"
+        if state.get("intent") == IntentEnum.PRODUCT.value and (
+            state.get("referenced_products") or state.get("ambiguous_products")
+        ):
+            target = "product_agent"
+        else:
+            target = "clarification"
     # 1. Fallback & Guardrails
     elif state["intent"] == IntentEnum.FALLBACK.value:
         target = "out_of_scope"

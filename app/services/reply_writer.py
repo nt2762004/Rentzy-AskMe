@@ -20,6 +20,7 @@ from app.services.agent_instructions import (
 from app.services.llm import llm_service
 from app.services.llm_prompt import redact_profile_values
 from app.agents.support.contact import SUPPORT_PHONE, SUPPORT_PHONE_DISPLAY
+from app.core.observability import record_failure
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +43,26 @@ class ReplyWriterError(RuntimeError):
     """The model did not produce a usable answer; callers must expose an error state."""
 
     code = "reply_generation_failed"
+
+    def __init__(self, detail: str = "reply_generation_failed") -> None:
+        self.detail = detail
+        record_failure("reply_writer", detail)
+        super().__init__(detail)
+
+
+SAFE_REPLY_FALLBACK = (
+    "Xin lỗi, mình chưa thể tạo câu trả lời lúc này. "
+    "Bạn có thể thử lại sau ít phút hoặc chọn kết nối với nhân viên Rentzy."
+)
+
+
+def safe_reply_fallback() -> str:
+    """Return a non-authoritative response when phrasing fails.
+
+    The fallback intentionally contains no product, availability, customer, or
+    action claims. Backend callers keep the structured error code separately.
+    """
+    return SAFE_REPLY_FALLBACK
 
 
 def _approved_urls(value: Any) -> set[str]:
@@ -127,6 +148,8 @@ def write_reply(
         "Với required_choices, giữ nguyên nhãn lựa chọn để khách thao tác được. "
         "Khi backend đã ghi nhận liên hệ và cung cấp consultation_follow_up, hãy thông báo nhân viên sẽ liên hệ "
         "trong đúng số giờ làm việc và trước đúng thời hạn được cung cấp. Không tự đổi, tính lại hoặc hứa một thời hạn khác. "
+        "Khi clarification có reason classifier_unavailable, hãy hỏi khách diễn đạt lại yêu cầu theo cách tự nhiên; "
+        "không nói toàn bộ dịch vụ hoặc hệ thống đang không khả dụng. "
         "Tự chọn lời văn và độ dài phù hợp với câu hỏi, không cần dùng mẫu câu cố định. "
         'Chỉ trả JSON dạng {"reply_message":"..."}.'
     )
@@ -174,10 +197,10 @@ def render_node_evidence(state: Mapping[str, Any], result: Mapping[str, Any], *,
         )
         output["reply_error"] = None
     except ReplyWriterError as exc:
-        output["reply_message"] = ""
+        output["reply_message"] = safe_reply_fallback()
         output["reply_error"] = exc.code
     except Exception as exc:
         logger.error("[ReplyWriter:NodeError] type=%s", type(exc).__name__)
-        output["reply_message"] = ""
+        output["reply_message"] = safe_reply_fallback()
         output["reply_error"] = "reply_generation_failed"
     return output

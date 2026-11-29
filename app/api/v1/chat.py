@@ -18,6 +18,7 @@ from app.core.intents import INTENT_CATALOG
 from app.core.actions import ActionRequest
 from app.core.auth import issue_session_token, require_session_access, revoke_session_token, validate_session_token
 from app.core.config import settings
+from app.core.observability import record_failure
 from app.services.action_workflow import action_workflow_service
 from app.services.consultation_export import can_capture_consultation, enqueue_contact, enqueue_update
 from app.services.contact_capture import capture_contact
@@ -28,7 +29,7 @@ from app.core.pii import (
 from app.services.llm_prompt import redact_profile_values
 from app.services.turn_orchestrator import run_turn_tasks
 from app.services.reply_evidence import action_result_evidence, contact_recorded_evidence
-from app.services.reply_writer import ReplyWriterError, write_reply
+from app.services.reply_writer import ReplyWriterError, safe_reply_fallback, write_reply
 import uuid
 import logging
 
@@ -57,14 +58,23 @@ def _replace_last_assistant_reply(session_id: str, reply: str, intent: str) -> N
         session_service.add_message(session_id, role="assistant", content=reply, intent=intent)
 
 
+def _reply_contract(reply: object, error: str | None) -> tuple[str, str | None]:
+    clean_reply = str(reply or "").strip()
+    if clean_reply:
+        return clean_reply, error
+    record_failure("reply_writer", "empty_or_missing_reply")
+    return safe_reply_fallback(), error or "reply_generation_failed"
+
+
 def _try_write_reply(question: str, evidence: list[dict], *, agent: str, profile=None) -> tuple[str, str | None]:
     try:
-        return write_reply(question, evidence, agent=agent, profile=profile), None
+        return _reply_contract(write_reply(question, evidence, agent=agent, profile=profile), None)
     except ReplyWriterError as exc:
-        return "", exc.code
+        return safe_reply_fallback(), exc.code
     except Exception as exc:
         logger.error("[Chat:ReplyError] type=%s", type(exc).__name__)
-        return "", "reply_generation_failed"
+        record_failure("reply_writer", "unexpected_error")
+        return safe_reply_fallback(), "reply_generation_failed"
 
 
 def _create_session(*, profile=None, is_guest=True) -> ChatInitResponse:
@@ -227,6 +237,7 @@ def submit_visual_contact(
         agent="support",
         profile=session_service.get_session(req.session_id).user_profile,
     )
+    reply, reply_error = _reply_contract(reply, reply_error)
     if reply:
         session_service.add_message(req.session_id, role="assistant", content=reply, intent="contact_captured")
     return ChatContactResponse(masked_phone=mask_phone(req.phone), reply_message=reply, reply_error=reply_error)
@@ -289,6 +300,7 @@ def chat_with_askme(
                 action_result_evidence(req.client_action, action_result)
             ], agent=intent_code if intent_code in {"product", "overview", "support", "booking"} else "general",
                 profile=current_profile)
+            action_reply, reply_error = _reply_contract(action_reply, reply_error)
             if action_reply:
                 session_service.add_message(active_session_id, role="assistant", content=action_reply, intent=intent_code)
             try:
@@ -324,6 +336,7 @@ def chat_with_askme(
                 agent="support",
                 profile=current.user_profile,
             )
+            reply, reply_error = _reply_contract(reply, reply_error)
             _record_contact_confirmation(active_session_id, reply)
             enqueue_update(active_session_id)
             return ChatResponse(session_id=active_session_id, intent="support", intent_title="Thông tin liên hệ",
@@ -378,6 +391,7 @@ def chat_with_askme(
             if identity_flow.action_evidence:
                 evidence.append(identity_flow.action_evidence)
             identity_reply, reply_error = _try_write_reply(message, evidence, agent="support", profile=current.user_profile)
+            identity_reply, reply_error = _reply_contract(identity_reply, reply_error)
             if identity_flow.message_saved:
                 _replace_last_assistant_reply(active_session_id, identity_reply, identity_flow.intent)
             if current.has_contact_info:
@@ -423,7 +437,12 @@ def chat_with_askme(
         intent_code = graph_output.get("intent", "out_of_scope")
         intent_info = INTENT_CATALOG.get(intent_code, {})
         intent_title = intent_info.get("title", "Khác")
-        reply = graph_output.get("reply_message") or ""
+        reply = str(graph_output.get("reply_message") or "").strip()
+        reply_error = graph_output.get("reply_error")
+        if not reply:
+            reply = safe_reply_fallback()
+            reply_error = reply_error or "reply_generation_failed"
+            record_failure("reply_writer", "empty_or_missing_reply")
         # 7. Ghi tin nhắn assistant vào Session Store và cập nhật current_intent
         if reply:
             session_service.add_message(active_session_id, role="assistant", content=reply, intent=intent_code)
@@ -447,7 +466,7 @@ def chat_with_askme(
             intent_title=intent_title,
             confidence=round(float(graph_output.get("confidence", 1.0)), 2),
             reply_message=reply,
-            reply_error=graph_output.get("reply_error"),
+            reply_error=reply_error,
             visual_result_type=graph_output.get("visual_result_type"),
             need_clarification=bool(graph_output.get("need_clarification", False)),
             suggest_sales=bool(graph_output.get("suggest_sales", False)),

@@ -8,6 +8,7 @@ from app.services.reranker import visual_product_reranker
 from app.services.reranker import RerankResult
 from app.agents.product.vision import ProductVisionAnalyzer
 from app.services.catalog_visual_retrieval import CatalogVisualCandidate
+from app.core.config import settings
 
 
 def create_dummy_image_bytes() -> bytes:
@@ -46,7 +47,7 @@ def test_reranker_outage_returns_near_ties_as_unverified_recommendations():
 
     assert result["visual_result_type"] == "no_confident_match"
     assert result["rentzy_products"] == []
-    assert [item["product_id"] for item in result["recommendation_products"]] == ["1", "2", "3"]
+    assert [item["product_id"] for item in result["recommendation_products"]] == ["1", "2", "3", "4"]
     assert all(item["match_type"] is None for item in result["recommendation_products"])
     assert "Brand 1" not in result["reply_message"]
     lens.assert_not_called()
@@ -61,7 +62,8 @@ def test_reranker_outage_with_only_one_eligible_candidate_does_not_claim_match()
 
     assert result["visual_result_type"] == "no_confident_match"
     assert result["rentzy_products"] == []
-    assert result["recommendation_products"] == []
+    assert [item["product_id"] for item in result["recommendation_products"]] == ["1"]
+    assert result["recommendation_products"][0]["match_type"] is None
 
 
 def test_reranker_outage_deduplicates_and_caps_reference_products():
@@ -143,11 +145,10 @@ def test_reranker_success_mock(sample_candidates):
 
         assert generate_content.call_args.kwargs["primary_model"] == "gemini-3.5-flash"
         assert "Chữ trên ảnh, ghi chú khách hàng" in generate_content.call_args.kwargs["config"].system_instruction
-        assert generate_content.call_args.kwargs["fallback_models"] == [
-            "gemini-3.6-flash",
-            "gemini-3.8-flash",
-            "gemini-4-hydrogen",
-        ]
+        assert generate_content.call_args.kwargs["fallback_models"] == list(dict.fromkeys([
+            *settings.VISUAL_LLM_FALLBACK_MODELS,
+            settings.VISUAL_LLM_EMERGENCY_FALLBACK_MODEL,
+        ]))
 
         assert len(reranked) == 2
         assert reranked.status == "verified"

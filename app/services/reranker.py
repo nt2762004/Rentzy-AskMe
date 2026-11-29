@@ -222,10 +222,10 @@ class VisualProductReranker:
                 contents=contents,
                 config=config,
                 primary_model=settings.VISUAL_LLM_MODEL_NAME,
-                fallback_models=[
+                fallback_models=list(dict.fromkeys([
                     *settings.VISUAL_LLM_FALLBACK_MODELS,
                     settings.VISUAL_LLM_EMERGENCY_FALLBACK_MODEL,
-                ],
+                ])),
             )
 
             elapsed_ms = (time.perf_counter() - start_time) * 1000

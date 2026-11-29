@@ -18,6 +18,7 @@ class Settings(BaseSettings):
     POSTGRES_DB: str = "rentzy_kb"
     DATABASE_URL: str = "postgresql+psycopg2://postgres:postgres@localhost:5432/rentzy_kb"
     DB_POOL_RECYCLE_SECONDS: int = 300
+    SQLITE_FALLBACK_PATH: str = "./db/rentzy_kb.db"
 
     # Qdrant Config
     QDRANT_HOST: str = "localhost"
@@ -33,9 +34,9 @@ class Settings(BaseSettings):
     REDIS_DB: int = 0
     REDIS_TTL: int = 86400
     ADMIN_TOKEN_TTL_SECONDS: int = 7 * 86400
-    # Rollout switch: issue capability tokens immediately, enforce them only
-    # after the updated widget has been verified in production.
-    SESSION_AUTH_ENFORCED: bool = False
+    # Secure by default. Tests or local troubleshooting may opt out explicitly,
+    # but production validation below never permits that bypass.
+    SESSION_AUTH_ENFORCED: bool = True
 
     # Gemini & Embedding Config
     GEMINI_API_KEY: Optional[str] = None
@@ -195,6 +196,8 @@ class Settings(BaseSettings):
                 )
 
         if self.is_production:
+            if not self.SESSION_AUTH_ENFORCED:
+                raise ValueError("SESSION_AUTH_ENFORCED must be true in production")
             gate_password = str(self.ADMIN_PASSWORD or "").strip()
             if len(gate_password) < 16 or gate_password.lower() in {
                 "use_a_strong_local_password", "a-strong-production-password", "rentzy@admin2026",

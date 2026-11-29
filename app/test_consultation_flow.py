@@ -41,7 +41,7 @@ def test_missing_facts_offer_consultation_and_consent_opens_form_despite_writer_
         record_asked=lambda *_, **__: None,
     )
     assert first["suggested_options"] == ["Đồng ý tư vấn", "Chưa cần"]
-    assert first["reply_message"] == ""
+    assert first["reply_message"] == reply_writer.SAFE_REPLY_FALLBACK
     assert first["reply_error"] == "reply_generation_failed"
     assert first["offer_contact"] is False
     assert sessions.get_session("chat-offer").pending_consultation_offer
@@ -51,7 +51,7 @@ def test_missing_facts_offer_consultation_and_consent_opens_form_despite_writer_
         lambda _: pytest.fail("Consent must not be reclassified as product facts"),
     )
     assert second["require_contact_info"] is True
-    assert second["reply_message"] == ""
+    assert second["reply_message"] == reply_writer.SAFE_REPLY_FALLBACK
     assert second["reply_error"] == "reply_generation_failed"
     assert sessions.get_session("chat-offer").pending_action.name == "request_consultation"
     assert sessions.get_session("chat-offer").pending_consultation_offer is None
@@ -249,7 +249,7 @@ def test_typed_phone_for_pending_consultation_queues_once(monkeypatch, sessions)
         ChatRequest(session_id="chat-typed-phone", message="0901234567"), "token",
     )
     assert response.identity_updated is True
-    assert response.reply_message == ""
+    assert response.reply_message == reply_writer.SAFE_REPLY_FALLBACK
     assert response.reply_error == "reply_generation_failed"
     assert len(queued) == 1
     assert sessions.get_session("chat-typed-phone").consultation_requested is True

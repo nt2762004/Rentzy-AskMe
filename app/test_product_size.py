@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 from app.agents.product import nodes
 from app.graph import dialogue_graph as graph
-from app.services import rentzy_catalog
+from app.services import rentzy_catalog, reply_writer
 from app.services.classifier import IntentClassificationResult, SUB_INTENTS
 from app.services.product_context import catalog_size_sub_intent, catalog_price_sub_intent, catalog_rental_duration_sub_intent
 from app.services.session import SessionService
@@ -127,7 +127,7 @@ def test_product_fact_outage_does_not_make_up_an_answer(monkeypatch):
         reply = nodes.generate_product_response_node(state)["reply_message"]
         replies.append(reply)
         state["chat_history"].append({"role": "assistant", "content": reply})
-    assert replies == [""] * len(questions)
+    assert replies == [reply_writer.SAFE_REPLY_FALLBACK] * len(questions)
     assert nodes.generate_product_response_node(state)["reply_error"] == "reply_generation_failed"
 
 

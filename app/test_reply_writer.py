@@ -92,6 +92,25 @@ def test_contact_confirmation_receives_backend_working_hour_sla(monkeypatch):
     assert "Không tự đổi, tính lại hoặc hứa một thời hạn khác" in calls[0]["config"].system_instruction
 
 
+def test_classifier_outage_clarification_does_not_claim_service_is_down(monkeypatch):
+    calls = []
+
+    def generate_content(**kwargs):
+        calls.append(kwargs)
+        return SimpleNamespace(text=json.dumps({
+            "reply_message": "Dạ, mình chưa hiểu rõ ý bạn lắm. Bạn nói lại giúp mình nhé.",
+        }, ensure_ascii=False))
+
+    monkeypatch.setattr(reply_writer.llm_service, "generate_content", generate_content)
+    evidence = [{"kind": "clarification", "reason": "classifier_unavailable", "options": []}]
+
+    result = reply_writer.write_reply("ý tôi là cái kia", evidence, agent="general")
+
+    assert "nói lại" in result
+    instruction = calls[0]["config"].system_instruction
+    assert "không nói toàn bộ dịch vụ hoặc hệ thống đang không khả dụng" in instruction
+
+
 def test_writer_does_not_replace_a_valid_reply_with_a_generic_error(monkeypatch):
     monkeypatch.setattr(reply_writer.llm_service, "generate_content", lambda **_: SimpleNamespace(
         text=json.dumps({"reply_message": "Dạ, size M ạ."}, ensure_ascii=False)

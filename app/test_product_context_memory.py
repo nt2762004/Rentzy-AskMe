@@ -629,3 +629,66 @@ def test_compound_product_question_stays_on_product_agent():
         "is_compound": True,
         "confidence": 1.0,
     }) == "product_agent"
+
+
+def test_classifier_outage_keeps_backend_resolved_product_reference(monkeypatch):
+    from app.agents.product import nodes
+    from app.graph import dialogue_graph as graph
+    from app.services.classifier import IntentClassificationResult
+
+    monkeypatch.setattr(SessionService, "_init_redis", lambda self: None)
+    service = SessionService()
+    monkeypatch.setattr(graph, "session_service", service)
+    monkeypatch.setattr(graph.intent_classifier, "classify", lambda *_, **__: IntentClassificationResult(
+        intent="fallback", confidence=0.0, classification_status="service_unavailable",
+        failure_reason="llm_service_unavailable",
+    ))
+    service.add_product_context("chat-degraded-selection", [{
+        "product_id": "7219", "name": "COL15K - Áo khoác cardigan len đỏ",
+        "display_kind": "recommendation",
+    }], source="visual_recommendation")
+
+    message = "oh thôi vậy tôi chọn mẫu đầu tiên đi"
+    prepared = graph.preprocess_input_node({
+        "session_id": "chat-degraded-selection", "message": message,
+    })
+    classified = graph.classify_intent_node({
+        **prepared, "session_id": "chat-degraded-selection", "message": message,
+    })
+
+    assert classified["intent"] == "product"
+    assert classified["classification_status"] == "service_unavailable"
+    assert _ids(classified["referenced_products"]) == ["7219"]
+    assert graph.route_next_step(classified) == "product_agent"
+    analyzed = nodes.analyze_product_query_node({**classified, "message": message})
+    evidence = nodes.generate_product_response_node({
+        **classified, **analyzed, "message": message, "products": [],
+        "collect_evidence": True,
+    })["reply_evidence"]
+    assert evidence["kind"] == "product_reference"
+    assert _ids(evidence["products"]) == ["7219"]
+
+
+def test_classifier_outage_without_backend_route_asks_for_clarification(monkeypatch):
+    from app.graph import dialogue_graph as graph
+    from app.services.classifier import IntentClassificationResult
+
+    monkeypatch.setattr(SessionService, "_init_redis", lambda self: None)
+    service = SessionService()
+    monkeypatch.setattr(graph, "session_service", service)
+    monkeypatch.setattr(graph.intent_classifier, "classify", lambda *_, **__: IntentClassificationResult(
+        intent="fallback", confidence=0.0, classification_status="service_unavailable",
+        failure_reason="llm_service_unavailable",
+    ))
+
+    message = "ý tôi là cái kia"
+    prepared = graph.preprocess_input_node({"session_id": "chat-degraded-unclear", "message": message})
+    classified = graph.classify_intent_node({
+        **prepared, "session_id": "chat-degraded-unclear", "message": message,
+    })
+
+    assert classified["need_clarification"] is True
+    assert classified["clarification_prompt"] == "classifier_unavailable"
+    assert graph.route_next_step(classified) == "clarification"
+    evidence = graph.ask_clarification_node({**classified, "collect_evidence": True})["reply_evidence"]
+    assert evidence == {"kind": "clarification", "reason": "classifier_unavailable", "options": []}

@@ -260,7 +260,7 @@ def run_turn_tasks(
         evidence.append({"kind": "consultation_offer", "status": "available", "reasons": missing})
         if not session.has_contact_info:
             suggested_options.extend(["Đồng ý tư vấn", "Chưa cần"])
-    from app.services.reply_writer import ReplyWriterError, write_reply
+    from app.services.reply_writer import ReplyWriterError, safe_reply_fallback, write_reply
     agents = {str(item.get("handled_by") or "") for item in outputs}
     agent_map = {
         "product_agent": "product", "overview_agent": "overview",
@@ -280,11 +280,13 @@ def run_turn_tasks(
     try:
         reply = write_reply(message, evidence, agent=agent, profile=profile)
     except ReplyWriterError as exc:
-        reply = ""
+        reply = safe_reply_fallback()
         reply_error = exc.code
     except Exception as exc:
         logger.error("[TurnOrchestrator:ReplyError] type=%s", type(exc).__name__)
-        reply = ""
+        from app.core.observability import record_failure
+        record_failure("reply_writer", "unexpected_error")
+        reply = safe_reply_fallback()
         reply_error = "reply_generation_failed"
     if missing:
         session_service.set_consultation_offer(session_id, new_consultation_offer(missing))

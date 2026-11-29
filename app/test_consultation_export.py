@@ -8,6 +8,7 @@ from sqlalchemy.orm import sessionmaker
 from app.models.consultation_export import ConsultationExport, utc_now
 from app.models.document import Base
 from app.services import consultation_export as service
+from app.services import reply_writer
 from app.schemas.chat import ChatMessage, SessionState
 from app.api.v1 import chat as chat_api
 from app.schemas.chat import ChatContactRequest
@@ -246,9 +247,10 @@ def test_contact_is_accepted_even_when_reply_writer_fails(monkeypatch):
         ChatContactRequest(session_id="chat_reply_failure", phone="0901234567"), "token",
     )
     assert response.accepted is True
-    assert response.reply_message == ""
+    assert response.reply_message == reply_writer.SAFE_REPLY_FALLBACK
     assert response.reply_error == "reply_generation_failed"
-    assert all(message.role != "assistant" for message in session.messages)
+    assert session.messages[-1].role == "assistant"
+    assert session.messages[-1].content == reply_writer.SAFE_REPLY_FALLBACK
 
 
 def test_contact_endpoint_does_not_confirm_when_recording_fails(monkeypatch, caplog):

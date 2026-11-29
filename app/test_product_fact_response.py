@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 from app.agents.product import nodes
 from app.services.product_fact_response import build_product_facts
+from app.services.reply_writer import SAFE_REPLY_FALLBACK
 
 
 def _state(message="m?u n?y c? size g?", sub_intent="product_size", products=None):
@@ -53,7 +54,7 @@ def test_writer_failure_is_an_error_and_does_not_replace_facts(monkeypatch):
     monkeypatch.setattr(nodes.rentzy_catalog_service, "get_product_by_id", lambda _: None)
     monkeypatch.setattr(nodes.llm_service, "generate_content", lambda **_: (_ for _ in ()).throw(TimeoutError()))
     result = nodes.generate_product_response_node(_state())
-    assert result["reply_message"] == ""
+    assert result["reply_message"] == SAFE_REPLY_FALLBACK
     assert result["reply_error"] == "reply_generation_failed"
     assert result["reply_evidence"]["facts"][0]["sizes_displayed"] == ["S"]
 

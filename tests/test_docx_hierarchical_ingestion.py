@@ -1,11 +1,13 @@
 import io
 
 import docx
+import pytest
 from docx.oxml import parse_xml
 from docx.oxml.ns import nsdecls
 from fastapi.testclient import TestClient
 
 from app.main import app
+from app.core import auth as admin_auth
 from app.schemas.knowledge import DocumentCreate, DocumentMetadata
 from app.services.chunker import HierarchicalChunker, hierarchical_chunker
 from app.services.docx_extractor import docx_extractor
@@ -15,6 +17,15 @@ client = TestClient(app)
 DOCX_MIME = (
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 )
+
+
+@pytest.fixture(autouse=True)
+def authenticated_admin_client():
+    token = admin_auth.generate_admin_token()
+    client.headers.update({"Authorization": f"Bearer {token}"})
+    yield
+    admin_auth.revoke_admin_token(token)
+    client.headers.pop("Authorization", None)
 
 
 def _docx_bytes() -> bytes:

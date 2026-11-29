@@ -7,14 +7,10 @@ if hasattr(sys.stdout, "reconfigure"):
 if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
-# Cấu hình logging hiển thị trực tiếp ra Terminal (chỉ giữ log Agent, ẩn log HTTP của thư viện thứ 3)
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(message)s",
-    handlers=[logging.StreamHandler(sys.stdout)],
-    force=True,
-)
-logging.getLogger("app").setLevel(logging.INFO)
+from app.core.observability import RequestObservabilityMiddleware, configure_logging
+
+# Structured logs remain readable by collectors and never inspect request bodies.
+configure_logging()
 logger = logging.getLogger(__name__)
 
 # Ẩn hoàn toàn log HTTP và warning từ các thư viện ngoài
@@ -40,7 +36,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from app.core.config import settings
 from app.core.runtime_memory import log_process_memory
-from app.api.v1.health import router as health_router
+from app.api.v1.health import metrics as metrics_endpoint, router as health_router
 from app.api.v1.knowledge import router as knowledge_router
 from app.api.v1.chat import router as chat_router
 from app.api.v1.products import router as products_router
@@ -142,6 +138,9 @@ app = FastAPI(
     debug=settings.DEBUG,
     lifespan=lifespan
 )
+
+app.add_middleware(RequestObservabilityMiddleware)
+app.add_api_route("/metrics", metrics_endpoint, include_in_schema=False)
 
 # CORS configuration
 app.add_middleware(

@@ -1,4 +1,3 @@
-import asyncio
 import json
 from io import BytesIO
 from types import SimpleNamespace
@@ -181,7 +180,7 @@ def test_batch_quota_marks_current_and_remaining_files_pending(monkeypatch):
 
     monkeypatch.setattr("app.api.v1.knowledge.ingestion_service.ingest_document", _ingest)
 
-    result = asyncio.run(upload_docx_batch(files=files, db=fake_db))
+    result = upload_docx_batch(files=files, db=fake_db)
 
     assert result["successful_count"] == 1
     assert result["failed_count"] == 0
