@@ -167,6 +167,16 @@ function removeAdminToken() {
   } catch (_) {}
 }
 
+async function fetchAdminAuth(url, options = {}) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 15000);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 function showAdminAuthOverlay() {
   adminAuthenticated = false;
   documentsCacheReady = false;
@@ -224,9 +234,14 @@ async function checkAdminAuth() {
   }
 
   try {
-    const res = await fetch("/api/v1/auth/admin-verify", {
+    const res = await fetchAdminAuth("/api/v1/auth/admin-verify", {
       headers: { "Authorization": `Bearer ${token}` }
     });
+    if (res.status === 401) {
+      removeAdminToken();
+      showAdminAuthOverlay();
+      return false;
+    }
     if (!res.ok) throw new Error("Verify failed");
     const data = await res.json();
     if (data.valid) {
@@ -238,8 +253,8 @@ async function checkAdminAuth() {
       return false;
     }
   } catch (_) {
-    removeAdminToken();
     showAdminAuthOverlay();
+    setAuthError("Không thể kiểm tra phiên Admin lúc này. Vui lòng thử lại.");
     return false;
   }
 }
@@ -268,7 +283,7 @@ async function handleAdminLogin() {
   }
 
   try {
-    const res = await fetch("/api/v1/auth/admin-login", {
+    const res = await fetchAdminAuth("/api/v1/auth/admin-login", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ password: pwd })
@@ -413,17 +428,16 @@ function renderBrandSyncStatus(status) {
   const phase = status.phase || "idle";
   const processed = Number(status.brands_processed || 0);
   const total = Number(status.brands_total || status.registry_brands_total || 0);
-  const percent = Number(status.progress_percent || 0);
   const phaseLabel = BRAND_SYNC_PHASE_LABELS[phase] || phase;
   syncBtn.disabled = running;
   syncBtn.textContent = running
-    ? `Đang đồng bộ ${percent}%`
+    ? "Đang đồng bộ..."
     : "Đồng bộ thương hiệu";
   syncBtn.title = running
     ? `${phaseLabel}: ${processed.toLocaleString("vi-VN")}/${total.toLocaleString("vi-VN")} thương hiệu`
     : `${phaseLabel}. Registry hiện có ${Number(status.registry_brands_total || 0).toLocaleString("vi-VN")} thương hiệu.`;
   document.getElementById("brandSyncSummary").textContent = running
-    ? `${phaseLabel}: ${processed.toLocaleString("vi-VN")}/${total.toLocaleString("vi-VN")} thương hiệu (${percent}%).`
+    ? `${phaseLabel}: ${processed.toLocaleString("vi-VN")}/${total.toLocaleString("vi-VN")} thương hiệu${phase === "catalog_discovery" ? ` · Đã quét ${formatCatalogNumber(status.catalog_products_scanned)} sản phẩm` : ""} · ${formatSyncElapsed(status.started_at)} · ${formatSyncRss(status.rss_mb)}.`
     : `${phaseLabel}. Registry hiện có ${Number(status.registry_brands_total || 0).toLocaleString("vi-VN")} thương hiệu.`;
 
   if (brandSyncWasRunning && !running) {
@@ -483,6 +497,8 @@ function initBrandSyncListener() {
       }
       if (data.accepted === false && data.reason === "sync_already_running") {
         showToast("Tiến trình đồng bộ thương hiệu đang chạy.", "info");
+      } else if (data.accepted === false && data.reason === "other_sync_running") {
+        showToast(`Đang đồng bộ ${data.active_sync || "dữ liệu khác"}. Hãy đợi hoàn tất rồi thử lại.`, "info");
       } else {
         showToast(data.message || "Đã bắt đầu đồng bộ thương hiệu.", "info");
       }
@@ -521,6 +537,21 @@ function formatCatalogDate(value) {
   return Number.isNaN(date.getTime()) ? "--" : date.toLocaleString("vi-VN");
 }
 
+function formatSyncElapsed(startedAt, finishedAt) {
+  if (!startedAt) return "--";
+  const start = new Date(startedAt).getTime();
+  const end = finishedAt ? new Date(finishedAt).getTime() : Date.now();
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return "--";
+  const seconds = Math.max(0, Math.floor((end - start) / 1000));
+  return seconds >= 60 ? `${Math.floor(seconds / 60)} phút ${seconds % 60} giây` : `${seconds} giây`;
+}
+
+function formatSyncRss(value) {
+  return Number.isFinite(Number(value)) && value != null
+    ? `${Number(value).toFixed(0)} MB RAM`
+    : "RAM chưa đo được";
+}
+
 function catalogProgressPercent(status) {
   const phase = status.phase || "idle";
   const ratio = (processed, total) => {
@@ -530,23 +561,20 @@ function catalogProgressPercent(status) {
     return Math.max(0, Math.min(1, safeProcessed / safeTotal));
   };
 
-  if (phase === "catalog_listing") return 1;
+  if (phase === "catalog_listing" || phase === "cache_reload") return null;
   if (phase === "product_enrichment") {
-    return 1 + Math.round(ratio(status.products_processed, status.products_total) * 4);
+    return null;
   }
   if (phase === "image_fingerprinting") {
-    // Image processing is by far the largest workload. Keep 5% for catalog
-    // preparation and derive the next 90% from actual completed image jobs.
-    return 5 + Math.round(ratio(status.images_processed, status.images_total) * 90);
+    return Math.round(ratio(status.images_processed, status.images_total) * 100);
   }
   if (phase === "database_update") {
-    return Math.round(
-      (95 + ratio(status.database_batches_processed, status.database_batches_total) * 3) * 10
-    ) / 10;
+    return status.database_batches_total
+      ? Math.round(ratio(status.database_batches_processed, status.database_batches_total) * 100)
+      : null;
   }
-  if (phase === "cache_reload") return 99;
   if (phase === "complete") return 100;
-  return 0;
+  return null;
 }
 
 function renderCatalogSyncStatus(status) {
@@ -573,6 +601,9 @@ function renderCatalogSyncStatus(status) {
     } else if (hasError) {
       badge.classList.add("is-error");
       badge.textContent = "Có lỗi";
+    } else if (cache.memory_limited) {
+      badge.classList.add("is-paused");
+      badge.textContent = "Giới hạn RAM";
     } else if (phase === "complete" || Number(cache.fingerprint_count || 0) > 0) {
       badge.classList.add("is-success");
       badge.textContent = "Sẵn sàng";
@@ -584,9 +615,13 @@ function renderCatalogSyncStatus(status) {
 
   const percent = catalogProgressPercent(status);
   if (progress) progress.hidden = !running;
-  if (progressFill) progressFill.style.width = `${percent}%`;
-  if (percentEl) percentEl.textContent = `${percent.toLocaleString("vi-VN")}%`;
-  if (progressbar) progressbar.setAttribute("aria-valuenow", String(percent));
+  if (progressFill) progressFill.style.width = `${percent ?? 0}%`;
+  if (percentEl) percentEl.textContent = percent == null ? "Đang xử lý" : `${percent.toLocaleString("vi-VN")}%`;
+  if (progressbar) {
+    if (percent == null) progressbar.removeAttribute("aria-valuenow");
+    else progressbar.setAttribute("aria-valuenow", String(percent));
+    progressbar.setAttribute("aria-valuetext", CATALOG_PHASE_LABELS[phase] || phase);
+  }
   if (phaseEl) phaseEl.textContent = CATALOG_PHASE_LABELS[phase] || phase;
   if (syncBtn) syncBtn.disabled = running;
   if (forceBtn) forceBtn.disabled = running;
@@ -609,14 +644,18 @@ function renderCatalogSyncStatus(status) {
     if (hasError) {
       messageEl.textContent = `Lỗi gần nhất: ${status.last_error || "Không xác định"}`;
     } else if (running) {
-      const productProgress = `${formatCatalogNumber(status.products_processed)}/${formatCatalogNumber(status.products_total)}`;
+      const productTotal = phase === "product_enrichment" ? status.products_enrichment_total : status.products_total;
+      const productProgress = `${formatCatalogNumber(status.products_processed)}/${formatCatalogNumber(productTotal)}`;
       const imageProgress = `${formatCatalogNumber(status.images_processed)}/${formatCatalogNumber(status.images_total)}`;
+      const listingProgress = phase === "catalog_listing" ? ` · Trang ${formatCatalogNumber(status.catalog_pages_processed)}` : "";
       const databaseProgress = phase === "database_update"
         ? ` · Batch PostgreSQL ${formatCatalogNumber(status.database_batches_processed)}/${formatCatalogNumber(status.database_batches_total)}`
         : "";
-      messageEl.textContent = `${CATALOG_PHASE_LABELS[phase] || phase} · Sản phẩm ${productProgress} · Ảnh ${imageProgress}${databaseProgress}`;
+      messageEl.textContent = `${CATALOG_PHASE_LABELS[phase] || phase} (${formatSyncElapsed(status.phase_started_at)})${listingProgress} · Sản phẩm ${productProgress} · Ảnh ${imageProgress} · Bỏ qua ${formatCatalogNumber(status.images_skipped)}${databaseProgress} · Tổng ${formatSyncElapsed(status.last_started_at)} · ${formatSyncRss(status.rss_mb)}`;
     } else if (result.success) {
-      messageEl.textContent = `Hoàn tất: thêm ${formatCatalogNumber(result.inserted)} và cập nhật ${formatCatalogNumber(result.updated)} fingerprint.`;
+      messageEl.textContent = cache.memory_limited
+        ? "Đã lưu catalog. Cache fingerprint tạm ngừng để tránh vượt RAM; tìm ảnh vẫn dùng embedding."
+        : `Hoàn tất: thêm ${formatCatalogNumber(result.inserted)} và cập nhật ${formatCatalogNumber(result.updated)} fingerprint · ${formatSyncElapsed(status.last_started_at, status.last_finished_at)}.`;
     } else {
       messageEl.textContent = "Catalog chưa được đồng bộ. Hãy chạy đồng bộ incremental lần đầu.";
     }
@@ -683,6 +722,12 @@ async function startCatalogSync(forceRefresh = false) {
         renderCatalogSyncStatus(data);
         return;
       }
+      if (data.reason === "other_sync_running") {
+        showToast(`Đang đồng bộ ${data.active_sync || "dữ liệu khác"}. Hãy đợi hoàn tất rồi thử lại.`, "info");
+        if (syncBtn) syncBtn.disabled = false;
+        if (forceBtn) forceBtn.disabled = false;
+        return;
+      }
       throw new Error(data.detail || data.message || "Không thể bắt đầu đồng bộ catalog");
     }
     showToast(forceRefresh ? "Đã bắt đầu làm mới toàn bộ catalog." : "Đã bắt đầu đồng bộ catalog.", "success");
@@ -705,8 +750,8 @@ function initCatalogSyncListeners() {
 }
 
 const CATALOG_VISUAL_PHASE_LABELS = {
-  embedding_catalog: "Creating Gemini embeddings",
-  loading_matrix: "Loading NumPy matrix",
+  embedding_catalog: "Đang tạo embedding cho ảnh mới",
+  loading_matrix: "Đang nạp ma trận tìm kiếm",
   idle: "Sẵn sàng",
   preparing: "Đang đọc catalog",
   paused_quota: "Tạm dừng do hết quota embedding",
@@ -716,12 +761,11 @@ const CATALOG_VISUAL_PHASE_LABELS = {
 
 function catalogVisualProgressPercent(status) {
   if (status.phase === "complete") return 100;
-  if (status.phase === "loading_matrix") return 99;
-  if (status.phase === "preparing") return 1;
+  if (status.phase === "loading_matrix" || status.phase === "preparing") return null;
   const total = Number(status.images_total || 0);
   const processed = Number(status.images_processed || 0);
-  if (total <= 0) return 2;
-  return Math.max(2, Math.min(98, Math.round((processed / total) * 96 + 2)));
+  if (total <= 0) return null;
+  return Math.max(0, Math.min(100, Math.round((processed / total) * 100)));
 }
 
 function renderCatalogVisualSyncStatus(status) {
@@ -761,9 +805,13 @@ function renderCatalogVisualSyncStatus(status) {
 
   const percent = catalogVisualProgressPercent(status);
   if (progress) progress.hidden = !(running || pausedQuota);
-  if (fill) fill.style.width = `${percent}%`;
-  if (percentEl) percentEl.textContent = `${percent}%`;
-  if (progressbar) progressbar.setAttribute("aria-valuenow", String(percent));
+  if (fill) fill.style.width = `${percent ?? 0}%`;
+  if (percentEl) percentEl.textContent = percent == null ? "Đang xử lý" : `${percent}%`;
+  if (progressbar) {
+    if (percent == null) progressbar.removeAttribute("aria-valuenow");
+    else progressbar.setAttribute("aria-valuenow", String(percent));
+    progressbar.setAttribute("aria-valuetext", CATALOG_VISUAL_PHASE_LABELS[phase] || phase);
+  }
   if (phaseEl) phaseEl.textContent = CATALOG_VISUAL_PHASE_LABELS[phase] || phase;
   if (syncBtn) syncBtn.disabled = running;
 
@@ -785,7 +833,7 @@ function renderCatalogVisualSyncStatus(status) {
     if (hasError) {
       messageEl.textContent = `Lỗi gần nhất: ${status.last_error || "Không xác định"}`;
     } else if (running) {
-      messageEl.textContent = `${CATALOG_VISUAL_PHASE_LABELS[phase] || phase} · Ảnh ${formatCatalogNumber(status.images_processed)}/${formatCatalogNumber(status.images_total)} · Cache ${formatCatalogNumber(status.images_cached)}`;
+      messageEl.textContent = `${CATALOG_VISUAL_PHASE_LABELS[phase] || phase} (${formatSyncElapsed(status.phase_started_at)}) · Ảnh ${formatCatalogNumber(status.images_processed)}/${formatCatalogNumber(status.images_total)} · Đã có vector ${formatCatalogNumber(status.images_cached)} · Tổng ${formatSyncElapsed(status.last_started_at)} · ${formatSyncRss(status.rss_mb)}`;
     } else if (pausedQuota) {
       const resumeText = status.resume_after
         ? ` Có thể thử tiếp sau ${formatCatalogDate(status.resume_after)}.`
@@ -841,6 +889,11 @@ async function startCatalogVisualSync() {
       if (data.reason === "sync_already_running") {
         renderCatalogVisualSyncStatus(data);
         showToast("Catalog retrieval đang được đồng bộ.", "info");
+        return;
+      }
+      if (data.reason === "other_sync_running") {
+        showToast(`Đang đồng bộ ${data.active_sync || "dữ liệu khác"}. Hãy đợi hoàn tất rồi thử lại.`, "info");
+        if (syncBtn) syncBtn.disabled = false;
         return;
       }
       throw new Error(data.detail || data.message || "Không thể bắt đầu visual sync");

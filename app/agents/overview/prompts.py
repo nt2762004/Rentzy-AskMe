@@ -4,6 +4,7 @@ Phụ trách giải đáp toàn diện tri thức Rentzy từ Qdrant (thương h
 """
 
 from typing import Any, Dict, List, Optional
+from app.services.llm_prompt import build_agent_contents
 
 SHOWROOM_ADDRESS = "51 đường số 41, phường Khánh Hội, TP. Hồ Chí Minh"
 HOTLINE_NUMBER = "0798969040"
@@ -45,7 +46,7 @@ OVERVIEW_SUB_INTENT_FOCUS: Dict[str, str] = {
     "business_model": (
         "Hãy giải thích mô hình thuê váy/trang phục tiệc của Rentzy qua các bước tiện lợi:\n"
         "1. **Chọn mẫu & Đặt lịch:** Chọn đầm yêu thích online hoặc ghé showroom thử đồ trực tiếp.\n"
-        "2. **Tỏa sáng trong sự kiện:** Nhận đồ tận nơi, mặc đẹp với gói tiêu chuẩn 3 ngày 2 đêm.\n"
+        "2. **Sử dụng trang phục:** Nhận đồ và sử dụng theo thời hạn thuê được Rentzy xác nhận.\n"
         "3. **Hoàn trả thảnh thơi:** Trả đồ cho shipper hoặc tại showroom, Rentzy lo trọn gói khâu giặt ủi.\n"
         "Lưu ý: Nàng hoàn toàn không cần giặt hấp trước khi trả đồ."
     ),
@@ -62,7 +63,7 @@ OVERVIEW_SUB_INTENT_FOCUS: Dict[str, str] = {
     ),
     "rental_pricing": (
         "Khách hàng hỏi về bảng giá thuê, thời gian thuê hoặc phí trễ hạn. "
-        "Dựa vào [Thông tin chính thức Rentzy], nêu rõ gói thuê tiêu chuẩn 3 ngày 2 đêm và quy định tính phí phát sinh."
+        "Chỉ nêu thời hạn thuê và phí phát sinh nếu thông tin chính thức được truy hồi có ghi rõ."
     ),
     "receive_and_return": (
         "Khách hàng hỏi về quy trình nhận, đổi trả hoặc giặt ủi. "
@@ -89,91 +90,23 @@ OVERVIEW_SUB_INTENT_FOCUS: Dict[str, str] = {
     ),
 }
 
-OVERVIEW_FALLBACK_REPLY = (
-    "Dạ Rentzy là dịch vụ cho thuê thời trang cao cấp với hàng ngàn mẫu váy tiệc, đầm dạ hội sang trọng. "
-    f"Nàng có thể liên hệ Hotline {HOTLINE_NUMBER} hoặc ghé Showroom tại {SHOWROOM_ADDRESS} để được tư vấn chu đáo nhất ạ!"
-)
-
-
 def build_overview_prompt(
     context_str: str,
     message: str,
     sub_intent: str,
     is_first_turn: bool = True,
-    focused_product: Optional[Dict[str, Any]] = None,
+    referenced_products: Optional[List[Dict[str, Any]]] = None,
     chat_history: Optional[List[Dict[str, str]]] = None,
+    contact_verified: bool = False,
 ) -> str:
-    """
-    Tạo prompt chuẩn cho Overview Agent (Universal Knowledge Agent).
-    """
-    focus = OVERVIEW_SUB_INTENT_FOCUS.get(sub_intent, OVERVIEW_SUB_INTENT_FOCUS["general"])
-
-    greeting_instruction = (
-        "- Đây là lượt trao đổi TIẾP THEO trong phiên hội thoại. TUYỆT ĐỐI KHÔNG mở đầu bằng câu chào hỏi (như 'Chào Nàng,', 'Dạ chào Nàng,', 'Rentzy xin chào Nàng,'). Hãy trả lời trực tiếp vào nội dung câu hỏi."
-        if not is_first_turn
-        else "- Nếu mở đầu bằng lời chào, chỉ chào ngắn gọn 1 lần ở đầu câu (ví dụ 'Chào Nàng,')."
-    )
-
-    product_section = ""
-    if focused_product:
-        p_name = focused_product.get("name", "")
-        p_rental = focused_product.get("rental_price", 0)
-        p_brand = focused_product.get("brand_price", 0)
-        msg_lower = message.lower()
-        has_product_ref = any(kw in msg_lower for kw in ["này", "đầm này", "váy này", "chiếc này", "mẫu này", "sản phẩm"])
-        if has_product_ref:
-            p_brand_fmt = f"{p_brand:,.0f}đ".replace(",", ".") if p_brand else "chưa có giá niêm yết"
-            p_rental_fmt = f"{p_rental:,.0f}đ".replace(",", ".") if p_rental else "liên hệ"
-            product_section = (
-                f"\n[Sản phẩm khách hàng đang quan tâm / chọn xem]:\n"
-                f"- Tên sản phẩm: {p_name}\n"
-                f"- Giá niêm yết hãng (brand_price / giá cọc tham chiếu): {p_brand_fmt}\n"
-                f"- Giá thuê tham khảo: {p_rental_fmt}\n"
-                f"(Hãy liên hệ và áp dụng chính sách tương ứng của Rentzy trực tiếp cho sản phẩm này khi giải đáp)\n"
-            )
-
-    history_section = ""
-    if chat_history and len(chat_history) > 0:
-        clean_msgs = list(chat_history)
-        if clean_msgs and clean_msgs[-1].get("content") == message:
-            clean_msgs = clean_msgs[:-1]
-        if clean_msgs:
-            h_lines = ["\n[Toàn bộ lịch sử hội thoại trong phiên]:"]
-            for m in clean_msgs:
-                role_label = "Khách hàng" if m.get("role") == "user" else "Rentzy"
-                h_lines.append(f"{role_label}: {m.get('content', '')}")
-            history_section = "\n".join(h_lines) + "\n"
-
-    return (
-        "Bạn là Trợ lý AI AskMe của thương hiệu thời trang Rentzy — chuyên gia giải đáp thông tin & quy chế dịch vụ toàn diện (Overview Agent).\n\n"
-        f"[Nhiệm vụ chính]: {focus}\n\n"
-        "[Yêu cầu phong cách & Trình bày]:\n"
-        "- Xưng 'Rentzy' hoặc 'mình', gọi khách là 'Nàng'.\n"
-        f"{greeting_instruction}\n"
-        "- Trả lời NGẮN GỌN, TRỰC TIẾP, SÚC TÍCH, DỰA VÀO NGUỒN TIN CHÍNH THỨC BÊN DƯỚI.\n"
-        "- Phân cấp rõ ràng giữa Ý chính và Ý con/Tiểu mục:\n"
-        "  + Tiêu đề mục/bước chính: Đánh số in đậm viết trên CÙNG MỘT DÒNG, ví dụ '1. **...**', '2. **...**'. TUYỆT ĐỐI KHÔNG để số '1.' đứng riêng lẻ trên một dòng rồi mới xuống dòng.\n"
-        "  + Chi tiết bên dưới: Thụt đầu dòng 2 khoảng trắng và dùng gạch ngang, ví dụ '  - ...'.\n"
-        "  + Lưu ý quan trọng: Đặt riêng trên một dòng với cú pháp 'Lưu ý: ...'.\n"
-        "- TUYỆT ĐỐI KHÔNG XUẤT BẢNG MARKDOWN (|---|---|) vì giao diện chat điện thoại hẹp sẽ bị tràn ngang và vỡ khung chữ. "
-        "BẮT BUỘC chuyển hóa mọi dữ liệu bảng biểu/so sánh thành DẠNG THẺ DANH SÁCH PHÂN CẤP (Card List).\n"
-        "- TUYỆT ĐỐI KHÔNG in lặp lại thông tin, không xuất 2 lần cùng một danh sách/nội dung.\n"
-        "- TUYỆT ĐỐI KHÔNG gộp phẳng tất cả tiêu đề và ý con thành cùng một danh sách gạch đầu dòng ngang hàng.\n"
-        "- Nếu khách hàng hỏi lại nội dung vừa trao đổi hoặc câu hỏi ở lượt trước, hãy dựa vào [Lịch sử hội thoại gần đây] để trả lời chính xác, trung thực.\n"
-        f"{history_section}"
-        "- CHỈ đưa số Hotline hoặc Địa chỉ Showroom nếu câu hỏi của khách hàng CÓ YÊU CẦU trực tiếp (như hỏi địa chỉ ở đâu, showroom ở đâu, số điện thoại hotline). Nếu khách chỉ hỏi về chính sách cọc, bảng giá, hàng nhập mới hay gói hội viên, TUYỆT ĐỐI KHÔNG tự ý đưa hotline và showroom ra.\n"
-        "- Khi có yêu cầu nhắc đến Hotline hoặc Địa chỉ Showroom, BẮT BUỘC tách riêng từng dòng như sau:\n"
-        f"  - Hotline: {HOTLINE_NUMBER}\n"
-        f"  - Địa chỉ Showroom: {SHOWROOM_ADDRESS}\n"
-        "- Tuyệt đối KHÔNG hiển thị đường link URL Google Maps (không viết dòng 'Chỉ đường: https://...') vì giao diện đã có sẵn nút bấm mở Google Maps trực tiếp trên địa chỉ Showroom.\n"
-        "- Tuyệt đối không dùng icon trang trí rườm rà (✨, emoji hoa lá, icon đèn).\n\n"
-        "[Nguyên tắc chính xác & Trách nhiệm tư vấn]:\n"
-        "- [QUY TẮC NGUỒN TIN CHÍNH THỨC]: [Thông tin chính thức Rentzy] (context) LUÔN LÀ CHÂN LÝ CAO NHẤT (Ground Truth). "
-        "Nếu bất kỳ thông tin nào trong [Toàn bộ lịch sử hội thoại trong phiên] trước đó có mâu thuẫn hay thiếu sót so với [Thông tin chính thức Rentzy] (ví dụ: câu trả lời cũ từng nói không có gói nào dưới 6 triệu hay 9 triệu nhưng trong tài liệu có Gói 2.990.000đ, 3.990.000đ), BẠN BẮT BUỘC PHẢI DỰA THEO [Thông tin chính thức Rentzy] để đính chính và trả lời đầy đủ, TUYỆT ĐỐI KHÔNG lặp lại sai sót cũ từ lịch sử hội thoại.\n"
-        "- Đối với các quy định, biểu phí thuê, chính sách cọc, bồi thường và hoàn tiền: BẮT BUỘC dựa trên [Thông tin chính thức Rentzy], tuyệt đối không tự ý cam kết hay bịa ra con số, ngày hoàn cọc không có thật.\n"
-        "- Nếu [Thông tin chính thức Rentzy] không có đủ thông tin để trả lời câu hỏi chính sách/quy định của khách, hãy trả lời trung thực rằng Rentzy chưa cập nhật thông tin này trong hệ thống và mời khách liên hệ Hotline hoặc ghé Showroom để được giải đáp.\n"
-        "- Đối với tư vấn gu thời trang, gợi ý kiểu dáng, màu sắc hoặc giải đáp chung: Hãy đóng vai chuyên viên Stylist của Rentzy nhiệt tình, duyên dáng và tư vấn chu đáo nhất cho Nàng.\n\n"
-        f"[Thông tin chính thức Rentzy]:\n{context_str}\n"
-        f"{product_section}\n"
-        f"[Câu hỏi của khách hàng]: \"{message}\"\n"
+    """Package policy evidence and user context without granting them authority."""
+    message_lower = message.lower()
+    refers_to_product = any(phrase in message_lower for phrase in (
+        "mẫu này", "mẫu đó", "mẫu vừa", "mẫu đầu", "váy này", "váy đó",
+        "đầm này", "đầm đó", "chiếc này", "sản phẩm này", "sản phẩm đó",
+    ))
+    return build_agent_contents(
+        question=message, sub_intent=sub_intent, history=chat_history,
+        retrieved=context_str, products=referenced_products if refers_to_product else [],
+        contact_verified=contact_verified,
     )

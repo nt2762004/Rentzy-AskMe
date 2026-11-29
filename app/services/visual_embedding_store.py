@@ -91,6 +91,33 @@ class GeminiCachedEmbeddingProvider:
         """Load vectors with a bounded number of PostgreSQL round trips."""
         return dict(self.iter_many(content_hashes))
 
+    def existing_hashes(self, content_hashes: Sequence[str]) -> set[str]:
+        """Find valid cached vectors without decoding them into process memory."""
+        from sqlalchemy import func
+
+        unique_hashes = list(dict.fromkeys(str(item) for item in content_hashes if item))
+        if not unique_hashes:
+            return set()
+        found: set[str] = set()
+        session = SessionLocal()
+        try:
+            for hash_chunk in self._chunks(unique_hashes):
+                rows = (
+                    session.query(VisualEmbeddingCache.content_sha256)
+                    .filter(
+                        VisualEmbeddingCache.content_sha256.in_(hash_chunk),
+                        VisualEmbeddingCache.model_name == self.model_name,
+                        VisualEmbeddingCache.output_dimensionality == self.output_dimensionality,
+                        VisualEmbeddingCache.preprocessing_version == self.preprocessing_version,
+                        func.length(VisualEmbeddingCache.vector_blob) == self.output_dimensionality * 4,
+                    )
+                    .all()
+                )
+                found.update(str(row[0]) for row in rows)
+            return found
+        finally:
+            session.close()
+
     def iter_many(
         self,
         content_hashes: Sequence[str],

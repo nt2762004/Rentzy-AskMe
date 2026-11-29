@@ -967,7 +967,7 @@
      MINIMAL MARKDOWN PARSER & ENTITY HIGHLIGHTER
      ============================================================ */
 
-  function renderMarkdown(raw) {
+  function renderMarkdown(raw, linkedMapUrls = new Set()) {
     if (!raw) return "";
 
     let text = esc(raw);
@@ -1014,6 +1014,7 @@
     text = text.replace(
       /(51\s+(?:đường\s+số|đ\.\s*số|đường)?\s*41[^,\n<]*,\s*(?:phường|p\.)\s*Khánh\s*Hội[^,\n<]*,\s*(?:TP\.\s*Hồ\s*Chí\s*Minh|TPHCM|TP\s+Hồ\s+Chí\s+Minh|Quận\s*4)[^.\n<]*)/gi,
       (match) => {
+        linkedMapUrls.add(RENTZY_SHOWROOM_MAP_URL);
         return `<a href="${RENTZY_SHOWROOM_MAP_URL}" target="_blank" rel="noopener noreferrer" class="rw-contact-badge rw-address-badge" title="Nhấn để mở chỉ đường trên Google Maps"><span class="rw-contact-main rw-addr-main"><svg class="rw-hl-icon rw-addr-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7zm0 9.5a2.5 2.5 0 110-5 2.5 2.5 0 010 5z"/></svg><span class="rw-contact-text rw-addr-text">${match}</span></span><span class="rw-contact-hint rw-addr-hint">Chỉ đường Google Maps ↗</span></a>`;
       }
     );
@@ -2067,9 +2068,7 @@
       }
     } catch (error) {
       console.warn("[RentzyWidget:ResetFailed]", error);
-      appendBotResponse({
-        reply_message: "Rentzy chưa thể làm mới cuộc trò chuyện lúc này. Lịch sử hiện tại vẫn được giữ nguyên, Nàng vui lòng thử lại nhé!"
-      });
+      appendServiceError("Không làm mới được cuộc trò chuyện. Vui lòng thử lại.");
     } finally {
       setSending(false);
     }
@@ -2168,6 +2167,12 @@
      APPEND BOT RESPONSE (WITH PRODUCT CARDS SUPPORT)
      ============================================================ */
 
+  function appendServiceError(message = "Không tạo được câu trả lời. Vui lòng thử lại.") {
+    hideVisualProgress();
+    hideTyping();
+    appendRenderedMessage(`<div class="rw-msg rw-msg-error" role="alert">${esc(message)}</div>`);
+  }
+
   function appendBotResponse(data) {
     hideVisualProgress();
     hideTyping();
@@ -2183,9 +2188,14 @@
       visualResultLabels,
       data.visual_result_type
     ) ? data.visual_result_type : null;
-    const visualResultLabel = visualResultType
-      ? visualResultLabels[visualResultType]
-      : "";
+    const visualSearchIssue = data.visual_search_issue;
+    const visualResultLabel = visualSearchIssue === "verification_unavailable"
+      ? "Chưa xác nhận được mẫu · Gợi ý sản phẩm tương tự"
+      : visualSearchIssue
+        ? "Tìm kiếm hình ảnh tạm gián đoạn"
+        : visualResultType
+          ? visualResultLabels[visualResultType]
+          : "";
     let replyMessage = data.reply_message || "";
     const markdownHeading = visualResultLabel ? `**${visualResultLabel}**` : "";
     if (markdownHeading && replyMessage.trimStart().startsWith(markdownHeading)) {
@@ -2195,9 +2205,10 @@
         .concat(replyMessage.slice(headingOffset + markdownHeading.length))
         .trimStart();
     }
-    const text = renderMarkdown(replyMessage);
-    const visualResultHtml = visualResultType
-      ? `<div class="rw-visual-result rw-visual-result-${esc(visualResultType)}">${esc(visualResultLabel)}</div>`
+    const linkedMapUrls = new Set();
+    const text = renderMarkdown(replyMessage, linkedMapUrls);
+    const visualResultHtml = visualResultLabel
+      ? `<div class="rw-visual-result rw-visual-result-${esc(visualResultType || "unavailable")}">${esc(visualResultLabel)}</div>`
       : "";
 
     let productsHtml = "";
@@ -2233,7 +2244,7 @@
                   <div class="rw-product-details">
                     <h4 class="rw-product-title" title="${esc(p.name)}">${esc(p.name)}</h4>
                     <div class="rw-product-meta">
-                      <span class="rw-product-price">${priceFormatted}<small>/3N</small></span>
+                      <span class="rw-product-price">${priceFormatted}</span>
                       ${sizes ? `<span class="rw-product-size">Size: ${esc(sizes)}</span>` : ""}
                     </div>
                     <a href="${esc(detailUrl)}" target="_blank" rel="noopener noreferrer" class="rw-product-link-btn">
@@ -2275,7 +2286,7 @@
                   <div class="rw-product-details">
                     <h4 class="rw-product-title" title="${esc(p.name)}">${esc(p.name)}</h4>
                     <div class="rw-product-meta">
-                      <span class="rw-product-price">${priceFormatted}<small>${hasRentalPrice ? "/3N" : ""}</small></span>
+                      <span class="rw-product-price">${priceFormatted}</span>
                       ${sizes ? `<span class="rw-product-size">Size: ${esc(sizes)}</span>` : ""}
                     </div>
                     <div class="rw-product-reason">${esc(p.recommendation_reason || "Thiết kế khác tại Rentzy")}</div>
@@ -2328,7 +2339,9 @@
     }
 
     if (Array.isArray(data.actions) && data.actions.length > 0) {
-      const allowedActions = data.actions.filter((action) => action && ["upload_image", "call_support", "open_map", "open_zalo"].includes(action.type));
+      const allowedActions = data.actions.filter((action) => action
+        && ["upload_image", "call_support", "open_map", "open_zalo"].includes(action.type)
+        && !(action.type === "open_map" && linkedMapUrls.has(String(action.url || ""))));
       if (allowedActions.length > 0) {
         inner += `
           <div class="rw-quick-replies rw-message-actions">
@@ -2393,7 +2406,12 @@
       </div>
     `;
 
-    appendRenderedMessage(`<div class="rw-msg rw-msg-bot">${inner}</div>`);
+    if (replyMessage || visualResultType || productsHtml || recommendationProductsHtml ||
+        (Array.isArray(data.actions) && data.actions.length) ||
+        (Array.isArray(data.suggested_options) && data.suggested_options.length)) {
+      appendRenderedMessage(`<div class="rw-msg rw-msg-bot">${inner}</div>`);
+    }
+    if (data.reply_error) appendServiceError();
 
   }
 
@@ -2431,12 +2449,9 @@
       }
       appendBotResponse(data);
       if (data.identity_updated && widgetRoot()) widgetRoot().contactFormVisible = false;
-      else if (data.offer_contact) showContactForm();
+      else if (data.offer_contact || data.require_contact_info) showContactForm();
     } catch (_) {
-      appendBotResponse({
-        reply_message:
-          "Dạ hiện tại kết nối máy chủ đang bận. Nàng vui lòng thử lại sau nhé ạ."
-      });
+      appendServiceError("Không kết nối được với máy chủ. Vui lòng thử lại.");
     } finally {
       setSending(false);
     }
@@ -2480,13 +2495,29 @@
         body: JSON.stringify({ session_id: SESSION_ID, phone,
           name: String(fields.get("name") || ""), email: String(fields.get("email") || "") })
       });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      if (!response.ok) {
+        const payload = await response.json().catch(() => null);
+        const detail = typeof payload?.detail === "string" ? payload.detail : null;
+        const messages = {
+          401: "Phiên chat đã hết hạn. Bạn tải lại trang và yêu cầu tư vấn lần nữa nhé.",
+          409: "Phiên tư vấn đã thay đổi. Bạn nhắn lại yêu cầu tư vấn rồi gửi form nhé.",
+          422: "Thông tin liên hệ chưa hợp lệ. Bạn kiểm tra số điện thoại, tên và email nhé.",
+          503: "Dịch vụ ghi nhận tư vấn đang tạm thời không sẵn sàng. Bạn thử lại sau nhé."
+        };
+        const error = new Error(`HTTP ${response.status}`);
+        error.userMessage = ([409, 503].includes(response.status) && detail)
+          || messages[response.status]
+          || (response.status >= 500 ? "Máy chủ chưa thể ghi nhận thông tin lúc này. Bạn thử lại sau nhé." : null);
+        throw error;
+      }
       const result = await response.json();
       if (!result.accepted) throw new Error("Contact was not accepted");
       root.contactFormVisible = false;
-      appendBotResponse({ reply_message: result.reply_message || "Cảm ơn bạn. Thông tin của bạn đã được ghi nhận." });
-    } catch (_) {
-      root.contactError = "Chưa ghi nhận được thông tin. Bạn thử lại sau nhé.";
+      if (result.reply_message) appendBotResponse(result);
+      if (result.reply_error) appendServiceError("Đã ghi nhận thông tin liên hệ, nhưng không tạo được câu trả lời.");
+    } catch (error) {
+      root.contactError = error?.userMessage || "Không kết nối được để ghi nhận thông tin. Bạn thử lại sau nhé.";
+      console.warn("[RentzyWidget:ContactSubmitFailed]", error?.message || "network_error");
     } finally {
       root.contactSubmitting = false;
     }
@@ -2547,6 +2578,7 @@
         localStorage.setItem(STORAGE_KEY_SESSION, SESSION_ID);
       }
       appendBotResponse(data);
+      if (data.offer_contact || data.require_contact_info) showContactForm();
     } catch (err) {
       clearTimeout(timeoutId);
       console.warn("[RentzyWidget:VisualSearch] Primary response failed; checking session history.", err);
@@ -2561,11 +2593,9 @@
           String(err).includes("504")
         );
         const errMsg = isTimeout
-          ? "Dạ hệ thống tìm kiếm hình ảnh phản hồi hơi lâu do đường truyền mạng quốc tế. Nàng vui lòng thử gửi lại ảnh sau nhé ạ."
-          : "Dạ hiện tại kết nối tìm kiếm hình ảnh đang bận. Nàng vui lòng thử lại sau nhé ạ.";
-        appendBotResponse({
-          reply_message: errMsg
-        });
+          ? "Tìm kiếm ảnh quá thời gian. Vui lòng thử lại."
+          : "Không kết nối được với dịch vụ tìm kiếm ảnh. Vui lòng thử lại.";
+        appendServiceError(errMsg);
       }
     } finally {
       clearTimeout(timeoutId);

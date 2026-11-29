@@ -3,6 +3,7 @@ Prompts, constants, and templates for Support Agent.
 """
 
 from typing import Dict, List, Optional, Any
+from app.services.llm_prompt import build_agent_contents
 
 from app.agents.support.contact import (
     SUPPORT_PHONE as HOTLINE_NUMBER,
@@ -53,62 +54,17 @@ SUPPORT_SUB_INTENT_FOCUS: Dict[str, str] = {
     ),
 }
 
-SUPPORT_FALLBACK_REPLY = (
-    "Dạ Nàng! Để được hỗ trợ trực tiếp và nhanh nhất từ đội ngũ chăm sóc khách hàng Rentzy, Nàng có thể liên hệ qua:\n\n"
-    f"- Hotline: {HOTLINE_NUMBER}\n"
-    f"- Địa chỉ Showroom: {SHOWROOM_ADDRESS}"
-)
-
-
 def build_support_prompt(
     context_str: str,
     message: str,
     sub_intent: str,
     is_first_turn: bool = True,
     chat_history: Optional[List[Dict[str, str]]] = None,
+    contact_verified: bool = False,
 ) -> str:
-    """
-    Tạo prompt chuẩn cho Support Agent có kèm lịch sử hội thoại gần đây.
-    """
-    focus = SUPPORT_SUB_INTENT_FOCUS.get(sub_intent, SUPPORT_SUB_INTENT_FOCUS["general"])
-
-    greeting_instruction = (
-        "- Đây là lượt trao đổi TIẾP THEO trong phiên hội thoại. TUYỆT ĐỐI KHÔNG mở đầu bằng câu chào hỏi (như 'Chào Nàng,', 'Dạ chào Nàng,', 'Rentzy xin chào Nàng,'). Hãy trả lời trực tiếp vào nội dung câu hỏi."
-        if not is_first_turn
-        else "- Nếu mở đầu bằng lời chào, chỉ chào ngắn gọn 1 lần ở đầu câu (ví dụ 'Chào Nàng,')."
-    )
-
-    history_section = ""
-    if chat_history and len(chat_history) > 0:
-        clean_msgs = list(chat_history)
-        if clean_msgs and clean_msgs[-1].get("content") == message:
-            clean_msgs = clean_msgs[:-1]
-        if clean_msgs:
-            h_lines = ["\n[Toàn bộ lịch sử hội thoại trong phiên]:"]
-            for m in clean_msgs:
-                role_label = "Khách hàng" if m.get("role") == "user" else "Rentzy"
-                h_lines.append(f"{role_label}: {m.get('content', '')}")
-            history_section = "\n".join(h_lines) + "\n"
-
-    return (
-        "Bạn là Trợ lý AI AskMe của thương hiệu thời trang Rentzy — chuyên viên Hỗ trợ & Chăm sóc khách hàng (Support Agent).\n\n"
-        f"[Nhiệm vụ chính]: {focus}\n\n"
-        "[Yêu cầu phong cách & Trình bày]:\n"
-        "- Xưng 'Rentzy' hoặc 'mình', gọi khách là 'Nàng'.\n"
-        f"{greeting_instruction}\n"
-        "- Trả lời NGẮN GỌN, TẬN TÂM, ĐI THẲNG VÀO GIẢI PHÁP.\n"
-        "- Phân cấp rõ ràng giữa Ý chính và Ý con/Tiểu mục:\n"
-        "  + Tiêu đề kênh/bước chính: Đánh số in đậm, ví dụ '1. **...**', '2. **...**'.\n"
-        "  + Chi tiết bên dưới: Thụt đầu dòng 2 khoảng trắng và dùng gạch ngang, ví dụ '  - ...'.\n"
-        "  + Lưu ý quan trọng: Đặt riêng trên một dòng với cú pháp 'Lưu ý: ...'.\n"
-        "- TUYỆT ĐỐI KHÔNG gộp phẳng tất cả tiêu đề và ý con thành cùng một danh sách gạch đầu dòng ngang hàng.\n"
-        "- Nếu khách hàng hỏi lại nội dung vừa trao đổi hoặc câu hỏi ở lượt trước, hãy dựa vào [Lịch sử hội thoại gần đây] để trả lời chính xác, trung thực, không tự bịa đặt thông tin chưa trao đổi.\n"
-        "- BẮT BUỘC chỉ liệt kê 2 kênh liên hệ trên từng dòng riêng khi cung cấp liên hệ:\n"
-        f"  - Hotline: {HOTLINE_NUMBER}\n"
-        f"  - Địa chỉ Showroom: {SHOWROOM_ADDRESS}\n"
-        "- Không tự đề xuất hoặc nhắc đến Zalo; kênh Zalo chỉ được backend hiển thị khi khách chủ động yêu cầu.\n"
-        "- Tuyệt đối không dùng các icon lấp lánh rườm rà (✨, emoji trang trí không cần thiết, icon đèn).\n\n"
-        f"{history_section}"
-        f"[Thông tin chính thức Rentzy]:\n{context_str}\n\n"
-        f"[Câu hỏi của khách hàng]: \"{message}\"\n"
+    """Package support context and chat history as lower-trust data."""
+    return build_agent_contents(
+        question=message, sub_intent=sub_intent, history=chat_history,
+        retrieved=context_str,
+        contact_verified=contact_verified,
     )

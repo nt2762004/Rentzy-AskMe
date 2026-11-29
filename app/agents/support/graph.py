@@ -42,7 +42,7 @@ def run(state: Dict[str, Any]) -> Dict[str, Any]:
     """
     Entry point thực thi Support Agent từ Main Dialogue Graph (Supervisor).
     """
-    logger.info("  ┌── [SupportAgent:Start] Nhận việc từ Supervisor: '%s'", state.get("message"))
+    logger.info("[SupportAgent:Start] message_length=%d", len(state.get("message") or ""))
 
     sub_state: SupportAgentState = {
         "session_id": state["session_id"],
@@ -58,6 +58,7 @@ def run(state: Dict[str, Any]) -> Dict[str, Any]:
         "suggested_options": None,
         "need_clarification": False,
         "handled_by": "support_agent",
+        "collect_evidence": state.get("collect_evidence", False),
     }
 
     result = support_graph.invoke(sub_state)
@@ -66,6 +67,7 @@ def run(state: Dict[str, Any]) -> Dict[str, Any]:
 
     return {
         "reply_message": result.get("reply_message", ""),
+        "reply_evidence": result.get("reply_evidence"),
         "sources": result.get("sources", []),
         "fallback_count": 0,
         "suggest_sales": False,

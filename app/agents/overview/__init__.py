@@ -14,7 +14,6 @@ from app.agents.overview.prompts import (
     SHOWROOM_MAPS_URL,
     OVERVIEW_SUB_INTENTS,
     OVERVIEW_SUB_INTENT_FOCUS,
-    OVERVIEW_FALLBACK_REPLY,
     build_overview_prompt,
 )
 from app.agents.overview.nodes import (
@@ -41,6 +40,5 @@ __all__ = [
     "SHOWROOM_MAPS_URL",
     "OVERVIEW_SUB_INTENTS",
     "OVERVIEW_SUB_INTENT_FOCUS",
-    "OVERVIEW_FALLBACK_REPLY",
     "build_overview_prompt",
 ]

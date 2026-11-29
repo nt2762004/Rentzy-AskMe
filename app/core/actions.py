@@ -39,7 +39,7 @@ class ActionResult(BaseModel):
     data: Dict[str, Any] = Field(default_factory=dict)
     missing_fields: List[str] = Field(default_factory=list)
     response_code: str
-    response_mode: Literal["template", "llm"] = "template"
+    response_mode: Literal["template", "llm"] = "llm"
     actions: List[Dict[str, Any]] = Field(default_factory=list)
     reply_message: str = ""
     action_name: Optional[str] = None
@@ -66,7 +66,7 @@ class ActionDefinition:
     handler: ActionHandler
     required_fields: tuple[str, ...] = ()
     requires_verified_identity: bool = False
-    response_mode: Literal["template", "llm"] = "template"
+    response_mode: Literal["template", "llm"] = "llm"
     allow_heuristic: bool = False
     allow_ui: bool = False
     display_text: str = ""

@@ -6,35 +6,24 @@ import logging
 import re
 import warnings
 from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import urlsplit
 warnings.filterwarnings("ignore")
 
 from typing import Any, Dict, List, Optional
-from google import genai
-from google.genai import types
-
 from app.core.config import settings
-from app.core.greetings import strip_opening_greeting
-from app.schemas.knowledge import SearchRequest, SearchFilter
-from app.services.search import search_service
-from app.services.llm import llm_service
+from app.services.llm import llm_service  # Shared instance used by the final reply writer.
 from app.agents.product.state import ProductAgentState
 from app.agents.product.tools import (
-    search_rentzy_catalog,
     find_rentzy_products,
-    get_last_tool_products,
-    clear_last_tool_products,
 )
 from app.agents.product.prompts import (
-    PRODUCT_FALLBACK_REPLY,
-    VISUAL_SEARCH_GUIDANCE_REPLY,
     VISUAL_SEARCH_UPLOAD_ACTION,
-    build_product_prompt,
-    build_product_image_stylist_prompt,
 )
 from app.agents.product.constraints import parse_user_constraints
 from app.agents.product.vision import product_vision_analyzer
 from app.services.rentzy_catalog import rentzy_catalog_service
-from app.services.product_context import catalog_size_sub_intent
+from app.services.product_context import catalog_size_sub_intent, normalize_text
+from app.services.product_fact_response import build_product_facts
 
 logger = logging.getLogger(__name__)
 
@@ -70,57 +59,116 @@ def _hydrate_display_sizes(*groups: List[Dict[str, Any]]) -> None:
 
 
 def _product_size_reply(state: ProductAgentState) -> Dict[str, Any]:
-    referenced = state.get("referenced_products") or ([state["focused_product"]] if state.get("focused_product") else [])
-    if len(referenced) != 1:
-        reply = "Nàng muốn hỏi size của mẫu nào ạ? Nàng cho mình tên hoặc mã mẫu nhé."
-    else:
-        product = referenced[0]
-        name = product.get("name") or "mẫu Nàng chọn"
-        detail = _catalog_product_detail(product.get("product_id"))
-        sizes = list(detail.get("available_sizes") or []) if detail else []
-        if sizes:
-            size_text = ", ".join(sizes)
-            requested = re.search(r"\bsize\s*(XS|S|M|L|XL|XXL|2XL|3XL|FREESIZE|FREE\s*SIZE)\b", state["message"], re.IGNORECASE)
-            if requested:
-                wanted = requested.group(1).upper().replace(" ", "")
-                available = {size.upper().replace(" ", "") for size in sizes}
-                reply = (
-                    f"Theo trang sản phẩm Rentzy, **{name}** có size **{wanted}**. "
-                    f"Các size được liệt kê: **{size_text}**."
-                    if wanted in available else
-                    f"Theo trang sản phẩm Rentzy, **{name}** không liệt kê size **{wanted}**; "
-                    f"size được liệt kê là **{size_text}**."
-                )
-            else:
-                reply = f"Theo trang sản phẩm Rentzy, **{name}** có size **{size_text}**."
+    return _product_fact_reply(state)
+
+
+def _displayable_url(value: Any) -> Optional[str]:
+    if not isinstance(value, str):
+        return None
+    url = value.strip()
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return None
+    return url if parsed.scheme in {"http", "https"} and parsed.hostname else None
+
+
+def _product_image_reply(state: ProductAgentState) -> Dict[str, Any]:
+    selected = state.get("referenced_products") or []
+    cards = []
+    detail_url = None
+    if len(selected) == 1:
+        card = dict(selected[0])
+        image_url = _displayable_url(card.get("primary_image_url"))
+        if not image_url:
+            detail = _catalog_product_detail(card.get("product_id"))
+            image_url = _displayable_url((detail or {}).get("primary_image_url"))
+        if image_url:
+            card["primary_image_url"] = image_url
+            cards = [card]
         else:
-            url = (detail or product).get("detail_url") or product.get("product_detail_url")
-            reply = f"Mình chưa xác minh được size của **{name}** từ API Rentzy lúc này."
-            if isinstance(url, str) and url.startswith("https://rentzy.vn/"):
-                reply += f" Nàng có thể xem trang sản phẩm: {url}"
-        if state.get("sub_intent") == "product_price_size":
-            amount = (detail or {}).get("rental_price")
-            if amount is None:
-                amount = product.get("rental_price")
-            try:
-                price = int(amount)
-            except (TypeError, ValueError):
-                price = 0
-            reply += (
-                f" Giá thuê đang hiển thị: **{price:,.0f}đ**.".replace(",", ".")
-                if price > 0 else " Mình chưa xác minh được giá thuê hiện tại."
-            )
+            detail_url = _displayable_url(card.get("product_detail_url") or card.get("detail_url"))
     return {
-        "reply_message": reply,
+        "reply_message": "",
+        "reply_evidence": {
+            "kind": "product_image",
+            "status": "shown" if cards else "ambiguous" if len(selected) != 1 else "unavailable",
+            "product": selected[0] if len(selected) == 1 else None,
+            "ambiguous_products": selected if len(selected) != 1 else [],
+            "detail_url": detail_url,
+        },
+        "products": cards, "sources": [], "actions": [],
+        "suggest_sales": False, "suggested_options": None,
+        "need_clarification": len(selected) != 1, "handled_by": "product_agent",
+    }
+
+
+_QUESTION_SIZE_RE = re.compile(
+    r"\bsize\s*(FREESIZE|FREE\s+SIZE|3XL|2XL|XXL|XL|XS|S\+|S|M|L)(?![\w+])",
+    re.IGNORECASE,
+)
+
+
+def _question_size(message: str) -> Optional[str]:
+    match = _QUESTION_SIZE_RE.search(message)
+    return match.group(1).upper().replace(" ", "") if match else None
+
+
+def _asks_about_other_sizes(message: str) -> bool:
+    return bool(re.search(r"\b(?:size|co)\b(?:\s+\w+){0,3}\s+khac\b", normalize_text(message)))
+
+
+def _compared_size(message: str, history: List[Dict[str, Any]]) -> Optional[str]:
+    explicit = _question_size(message)
+    if explicit:
+        return explicit
+    if not _asks_about_other_sizes(message):
+        return None
+    # Only borrow a size from history for an elliptical follow-up. A newly
+    # named/numbered product must not inherit the previous product's size.
+    if not re.match(r"^(?:con|co|size)\b", normalize_text(message)):
+        return None
+    user_messages = [str(item.get("content") or "") for item in history if item.get("role") == "user"]
+    if user_messages and normalize_text(user_messages[-1]) == normalize_text(message):
+        user_messages.pop()  # Chat API saves the current user turn before invoking the graph.
+    return _question_size(user_messages[-1]) if user_messages else None
+
+
+def _product_fact_reply(state: ProductAgentState) -> Dict[str, Any]:
+    referenced = state.get("referenced_products") or []
+    fields = ["size"] if state.get("sub_intent") == "product_size" else ["price"]
+    if state.get("sub_intent") == "product_price_size":
+        fields = ["price", "size"]
+    elif state.get("sub_intent") == "product_rental_duration":
+        fields = ["rental_duration"]
+    facts = []
+    if referenced:
+        details = {
+            str(item.get("product_id")): _catalog_product_detail(item.get("product_id"))
+            for item in referenced
+        }
+        facts = build_product_facts(referenced, details, fields)
+        compared_size = (
+            _compared_size(state.get("message") or "", state.get("chat_history") or [])
+            if len(referenced) == 1 else None
+        )
+        if facts and len(facts) == 1 and _asks_about_other_sizes(state.get("message") or ""):
+            if compared_size in facts[0].get("sizes_current", []):
+                facts[0]["compared_size"] = compared_size
+    return {
+        "reply_message": "",
+        "reply_evidence": {
+            "kind": "product_facts", "facts": facts,
+            "status": "found" if facts else "unresolved_product",
+            "requested_fields": fields if facts else [],
+        },
         "sources": [], "products": [], "actions": [],
         "suggest_sales": False, "suggested_options": None,
-        "need_clarification": len(referenced) != 1,
+        "need_clarification": not bool(referenced),
         "handled_by": "product_agent",
     }
 
 
-# ---------------------------------------------------------------------------
-# Helper: Xây truy vấn gợi ý từ thuộc tính ảnh, không suy đoán danh tính mẫu
 # ---------------------------------------------------------------------------
 def _build_visual_recommendation_query(analysis: Dict[str, Any]) -> str:
     placeholders = {
@@ -204,7 +252,7 @@ def has_concrete_criteria(message: str) -> bool:
 def is_contextual_followup(
     message: str,
     chat_history: Any = None,
-    focused_product: Any = None,
+    referenced_products: Any = None,
 ) -> bool:
     """
     Kiểm tra xem câu hỏi của người dùng có phải là câu hỏi tiếp nối / tham chiếu
@@ -236,9 +284,9 @@ def is_contextual_followup(
                 has_image_in_history = True
                 break
 
-    has_focused = bool(focused_product)
+    has_reference = bool(referenced_products)
 
-    if has_ref_keyword and (has_image_in_history or has_focused or (chat_history and len(chat_history) > 1)):
+    if has_ref_keyword and (has_image_in_history or has_reference or (chat_history and len(chat_history) > 1)):
         return True
 
     if any(q in msg for q in [
@@ -283,28 +331,39 @@ def analyze_product_query_node(state: ProductAgentState) -> Dict[str, Any]:
             "suggested_options": None,
         }
 
-    if state.get("referenced_products") or state.get("focused_product"):
+    if state.get("sub_intent") == "product_image":
+        return {"sub_intent": "product_image", "need_clarification": False, "suggested_options": None}
+
+    if state.get("sub_intent") == "product_history":
+        return {"sub_intent": "product_history", "need_clarification": False, "suggested_options": None}
+
+    if state.get("sub_intent") in {"product_price", "product_size", "product_price_size", "product_rental_duration"}:
+        return {
+            "sub_intent": state["sub_intent"],
+            "need_clarification": False,
+            "suggested_options": None,
+        }
+
+    if state.get("referenced_products"):
         guarded_size_intent = catalog_size_sub_intent(state["message"])
         if guarded_size_intent:
             return {
                 "sub_intent": guarded_size_intent,
                 "need_clarification": False,
                 "suggested_options": None,
-                "focused_product": (state.get("referenced_products") or [state.get("focused_product")])[0],
             }
 
     # Supervisor has already classified natural-language intent once. Keep
-    # product provenance/focus in backend, but do not classify the text again.
+    # product provenance in backend, but do not classify the text again.
     if state.get("classification_status") == "success":
         sub_intent = state.get("sub_intent") or "general"
         if state.get("referenced_products"):
-            if sub_intent not in {"product_price", "product_size", "product_price_size", "image_inquiry"}:
+            if sub_intent not in {"product_price", "product_size", "product_price_size", "product_rental_duration", "image_inquiry"}:
                 sub_intent = "image_inquiry"
             return {
                 "sub_intent": sub_intent,
                 "need_clarification": False,
                 "suggested_options": None,
-                "focused_product": state["referenced_products"][0],
             }
         return {
             "sub_intent": sub_intent,
@@ -318,15 +377,13 @@ def analyze_product_query_node(state: ProductAgentState) -> Dict[str, Any]:
             "sub_intent": "product_price" if any(word in msg for word in ["giá", "bao nhiêu", "nhiêu tiền"]) else "image_inquiry",
             "need_clarification": False,
             "suggested_options": None,
-            "focused_product": state["referenced_products"][0],
         }
 
     msg = state["message"].lower().strip()
 
     # 1. Kiểm tra câu hỏi tiếp nối ngữ cảnh / tham chiếu ảnh hoặc sản phẩm vừa trao đổi
     chat_hist = state.get("chat_history") or []
-    focused_prod = state.get("focused_product")
-    if is_contextual_followup(msg, chat_history=chat_hist, focused_product=focused_prod):
+    if is_contextual_followup(msg, chat_history=chat_hist, referenced_products=state.get("referenced_products")):
         if any(kw in msg for kw in [
             "ảnh", "hình", "vừa tra", "tra gì", "gửi gì", "hỏi gì", "nhắn gì", "nói gì",
             "vừa hỏi", "vừa tìm", "bộ nào", "váy nào", "đầm nào", "chiếc nào", "mẫu nào",
@@ -341,9 +398,8 @@ def analyze_product_query_node(state: ProductAgentState) -> Dict[str, Any]:
             sub_intent = "image_inquiry" if has_image_in_history else "product_search"
 
         logger.info(
-            "  └── [ProductAgent:SubIntent] Contextual Follow-up detected -> sub_intent='%s', need_clarification=False (message='%s')",
+            "[ProductAgent:SubIntent] contextual_followup sub_intent=%s",
             sub_intent,
-            state["message"],
         )
         return {
             "sub_intent": sub_intent,
@@ -406,10 +462,9 @@ def analyze_product_query_node(state: ProductAgentState) -> Dict[str, Any]:
         ]
 
     logger.info(
-        "  └── [ProductAgent:SubIntent] Sub-intent: '%s', need_clarification=%s (message='%s')",
+        "[ProductAgent:SubIntent] sub_intent=%s need_clarification=%s",
         sub_intent,
         need_clarification,
-        state["message"],
     )
     return {
         "sub_intent": sub_intent,
@@ -419,78 +474,15 @@ def analyze_product_query_node(state: ProductAgentState) -> Dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# Node 2: Retrieve Knowledge — Qdrant search theo topic sản phẩm & thanh lý
+# Node 2: Retrieve catalog products without querying the knowledge index
 # ---------------------------------------------------------------------------
-SUB_INTENT_TO_TOPIC = {
-    "product_search":      "product_search",
-    "product_price":       "product_price",
-    "rent_vs_liquidation": "rent_or_liquidation",
-    "liquidation_items":   "liquidation",
-    "general":             "product_search",
-}
-
-
 def retrieve_product_knowledge_node(state: ProductAgentState) -> Dict[str, Any]:
-    """
-    Truy xuất knowledge từ Qdrant với filter topic phù hợp.
-    Nếu need_clarification == True: TUYỆT ĐỐI KHÔNG tìm kiếm sản phẩm (products = [])
-    và không gọi Qdrant knowledge để tiết kiệm quota embedding.
-    Chỉ khi khách nêu rõ chủ đề cụ thể (tiệc cưới, size, màu, kiểu dáng) mới truy vấn vector kho đầm.
-    """
+    """Use displayed session data or the live catalog for product questions."""
     sub_intent = state.get("sub_intent", "general")
-    if sub_intent in {"product_size", "product_price_size"}:
-        return {"retrieved_chunks": [], "sources": [], "products": []}
-    if sub_intent == "product_price" and len(state.get("referenced_products") or []) == 1:
-        price = state["referenced_products"][0].get("rental_price")
-        if price not in (None, "", 0, "0"):
-            logger.info("  └── [ProductAgent:Knowledge] Giá mẫu đã có trong session -> Bỏ qua Qdrant")
-            return {"retrieved_chunks": [], "sources": [], "products": []}
-    if sub_intent in ["image_consultation", "image_inquiry", "visual_search_guidance", "product_reference_ambiguous"]:
-        logger.info("  └── [ProductAgent:Knowledge] Xử lý đàm thoại / hỏi lại về ảnh -> Bỏ qua truy vấn Qdrant cũ (products=[])")
-        return {
-            "retrieved_chunks": [],
-            "sources": [],
-            "products": [],
-        }
-
-    need_clarification = state.get("need_clarification", False)
-    if need_clarification:
-        logger.info("  └── [ProductAgent:Knowledge] Giai đoạn làm rõ nhu cầu -> Bỏ qua truy vấn sản phẩm (products=[])")
-        return {
-            "retrieved_chunks": [],
-            "sources": [],
-            "products": [],
-        }
-
-    topic = SUB_INTENT_TO_TOPIC.get(sub_intent, "product_search")
-
-    search_req = SearchRequest(
-        query=state["message"],
-        top_k=3,
-        filter=SearchFilter(status="active", topic=topic),
-    )
-    search_res = search_service.search_knowledge(search_req)
-
-    if search_res.total_results == 0:
-        logger.warning("  └── [ProductAgent:Knowledge] Khong tim thay topic=%s, fallback free search.", topic)
-        search_req.filter.topic = None
-        search_res = search_service.search_knowledge(search_req)
-
-    chunks: List[str] = []
-    sources: List[Dict[str, Any]] = []
-
-    for item in search_res.results:
-        chunks.append(f"- {item.content}")
-        sources.append({
-            "chunk_id": item.chunk_id,
-            "document_id": item.metadata.document_id,
-            "record_id": item.metadata.record_id,
-            "score": item.score,
-            "source_url": item.metadata.source_url,
-        })
-
     products: List[Dict[str, Any]] = []
-    if settings.ENABLE_PRODUCT_RECOMMENDATIONS and not need_clarification and sub_intent in ["product_search", "product_price"]:
+    if (settings.ENABLE_PRODUCT_RECOMMENDATIONS
+            and not state.get("need_clarification")
+            and sub_intent == "product_search"):
         try:
             constraints = parse_user_constraints(state["message"])
             query_text = state["message"]
@@ -516,22 +508,17 @@ def retrieve_product_knowledge_node(state: ProductAgentState) -> Dict[str, Any]:
                 color=constraints.get("color"),
                 limit=3,
             )
-            logger.info("  └── [ProductAgent:CatalogAPI] Tìm thấy %d sản phẩm từ Rentzy API cho query='%s'", len(products), query_text)
+            logger.info("[ProductAgent:CatalogAPI] result_count=%d", len(products))
         except Exception as exc:
-            logger.warning("  └── [ProductAgent:CatalogDB] Lỗi tìm sản phẩm vector: %s", exc)
+            logger.warning("[ProductAgent:CatalogDB] error_type=%s", type(exc).__name__)
     else:
         if not settings.ENABLE_PRODUCT_RECOMMENDATIONS:
             logger.info("  └── [ProductAgent:Knowledge] Tính năng recommend sản phẩm đang tạm tắt (products=[])")
 
-    logger.info(
-        "  └── [ProductAgent:Knowledge] Qdrant: %d chunks, %d products (need_clarification=%s)",
-        len(chunks),
-        len(products),
-        need_clarification,
-    )
+    logger.info("  └── [ProductAgent:Knowledge] Catalog/session only: %d products", len(products))
     return {
-        "retrieved_chunks": chunks,
-        "sources": sources,
+        "retrieved_chunks": [],
+        "sources": [],
         "products": products,
     }
 
@@ -540,49 +527,39 @@ def retrieve_product_knowledge_node(state: ProductAgentState) -> Dict[str, Any]:
 # Node 3: Generate Response — Gemini với prompt chuyên biệt Stylist & Product
 # ---------------------------------------------------------------------------
 def generate_product_response_node(state: ProductAgentState) -> Dict[str, Any]:
-    """
-    Sinh câu trả lời bằng Gemini với prompt chuyên biệt của Product Agent.
-    Nếu có ảnh: Kích hoạt catalog-first retrieval; Lens chỉ là external fallback.
-    Nếu need_clarification == True: Hỏi làm rõ nhu cầu theo đúng chủ đề, KHÔNG kèm sản phẩm và KHÔNG đưa Showroom/Hotline.
-    """
-    if state.get("sub_intent") == "visual_search_guidance":
-        return {
-            "reply_message": VISUAL_SEARCH_GUIDANCE_REPLY,
-            "sources": [],
-            "products": [],
-            "actions": [dict(VISUAL_SEARCH_UPLOAD_ACTION)],
-            "suggest_sales": False,
-            "suggested_options": None,
-            "need_clarification": False,
-            "handled_by": "product_agent",
-        }
+    """Collect product evidence and cards; the shared writer owns all prose."""
+    if not state.get("collect_evidence"):
+        from app.services.reply_writer import render_node_evidence
+        result = generate_product_response_node({**state, "collect_evidence": True})
+        return render_node_evidence(state, result, agent="product")
 
-    if state.get("sub_intent") == "product_reference_ambiguous":
-        candidates = state.get("ambiguous_products") or []
-        names = []
-        for item in candidates:
-            label = item.get("name") or item.get("product_id")
-            location = (
-                f"lượt hiển thị {int(item['context_index']) + 1}, mẫu {item.get('result_position', 1)}"
-                if item.get("context_index") is not None else None
-            )
-            names.append(f"{label} ({location})" if location else label)
-        reply = (
-            f"Mình mới thấy mẫu {names[0]} trong các kết quả đã hiển thị, chưa có mẫu ở vị trí Nàng nhắc tới. "
-            "Nàng muốn hỏi mẫu này hay gửi thêm ảnh ạ?"
-            if len(names) == 1 else
-            "Nàng đang nhắc tới mẫu nào trong các mẫu đã xem: "
-            + ", ".join(filter(None, names)) + "? Nàng cho mình tên hoặc mã mẫu nhé."
-        )
+    sub_intent = state.get("sub_intent")
+    if sub_intent == "visual_search_guidance":
         return {
-            "reply_message": reply,
-            "sources": [],
-            "products": [],
-            "actions": [],
-            "suggest_sales": False,
-            "suggested_options": None,
-            "need_clarification": True,
-            "handled_by": "product_agent",
+            "reply_message": "",
+            "reply_evidence": {"kind": "visual_search_guidance", "upload_available": True},
+            "sources": [], "products": [], "actions": [dict(VISUAL_SEARCH_UPLOAD_ACTION)],
+            "suggest_sales": False, "suggested_options": None,
+            "need_clarification": False, "handled_by": "product_agent",
+        }
+    if sub_intent == "product_image":
+        return _product_image_reply(state)
+    if sub_intent == "product_history":
+        return {
+            "reply_message": "",
+            "reply_evidence": {"kind": "product_history", "products": state.get("referenced_products") or []},
+            "sources": [], "products": [], "actions": [], "suggest_sales": False,
+            "suggested_options": None, "need_clarification": False, "handled_by": "product_agent",
+        }
+    if sub_intent == "product_reference_ambiguous":
+        return {
+            "reply_message": "",
+            "reply_evidence": {
+                "kind": "product_reference_ambiguous",
+                "candidates": state.get("ambiguous_products") or [],
+            },
+            "sources": [], "products": [], "actions": [], "suggest_sales": False,
+            "suggested_options": None, "need_clarification": True, "handled_by": "product_agent",
         }
 
     if state.get("image_bytes"):
@@ -597,13 +574,16 @@ def generate_product_response_node(state: ProductAgentState) -> Dict[str, Any]:
         products: List[Dict[str, Any]] = []
         recommendation_products: List[Dict[str, Any]] = []
         visual_result_type: Optional[str] = None
+        visual_search_issue: Optional[str] = None
+        is_fashion_image: Optional[bool] = None
         try:
             vision_result = product_vision_analyzer.analyze_image(
                 image_bytes=clean_bytes,
                 user_message=user_msg,
             )
-            reply = vision_result.get("reply_message") or PRODUCT_FALLBACK_REPLY
             visual_result_type = vision_result.get("visual_result_type")
+            visual_search_issue = vision_result.get("visual_search_issue")
+            is_fashion_image = vision_result.get("is_fashion_image")
             analysis = vision_result.get("analysis", {})
             rentzy_product = vision_result.get("rentzy_product") or analysis.get("rentzy_product")
             rentzy_products = (
@@ -655,8 +635,8 @@ def generate_product_response_node(state: ProductAgentState) -> Dict[str, Any]:
                 )
             if visual_result_type == "no_confident_match":
                 products = []
-                recommendation_source = "visual_candidates"
-                if not raw_recommendations:
+                recommendation_source = "scored_visual_candidates" if visual_search_issue else "visual_candidates"
+                if not raw_recommendations and not visual_search_issue and is_fashion_image is not False:
                     recommendation_source = "live_catalog"
                     constraints = parse_user_constraints(user_msg)
                     fallback_query = _build_visual_recommendation_query(analysis)
@@ -707,231 +687,67 @@ def generate_product_response_node(state: ProductAgentState) -> Dict[str, Any]:
                         "match_type": None,
                         "recommendation_reason": recommendation.get("recommendation_reason") or "Thiết kế tham khảo từ catalog Rentzy",
                     })
-                if recommendation_products and "Gợi ý tham khảo" not in reply:
-                    reply += (
-                        "\n• **Gợi ý tham khảo:** Nàng có thể xem thêm một số thiết kế "
-                        "trong catalog Rentzy bên dưới."
-                    )
                 logger.info(
                     "  ├── [CatalogRetrieval:Recommendations] Source=%s Count=%d",
                     recommendation_source,
                     len(recommendation_products),
                 )
             _hydrate_display_sizes(products, recommendation_products)
-            if products:
-                focused_prod = dict(products[0])
-            elif visual_result_type == "no_confident_match":
-                focused_prod = None
-            else:
-                focused_prod = {
-                    "name": analysis.get("model_name") or "Trang phục dạ hội",
-                    "brand": analysis.get("brand_or_designer") or "Thiết kế may đo",
-                    "category": analysis.get("category") or "Đầm dạ hội",
-                    "features": analysis.get("silhouette") or analysis.get("material", ""),
-                }
         except Exception as exc:
-            logger.error("  └── [ProductAgent:Vision:Error] Lỗi catalog visual retrieval: %s", exc)
-            reply = (
-                "Dạ Rentzy đã nhận được bức ảnh từ Nàng nhưng tạm thời kết nối thị giác đang bận. "
-                "Nàng có thể gửi lại hoặc nhắn tin miêu tả thêm kiểu dáng để Rentzy tư vấn chi tiết nhé!"
-            )
-            focused_prod = None
+            logger.error("[ProductAgent:Vision] error_type=%s", type(exc).__name__)
+            visual_result_type = None
+            visual_search_issue = "processing_unavailable"
+            products = []
+            recommendation_products = []
 
         return {
-            "reply_message": reply,
+            "reply_message": "",
+            "reply_evidence": {
+                "kind": "visual_search", "status": visual_result_type or "unavailable",
+                "visual_search_issue": visual_search_issue,
+                "is_fashion_image": is_fashion_image,
+                "products": products, "recommendation_products": recommendation_products,
+            } if state.get("collect_evidence") else None,
             "sources": [],
             "products": products,
             "suggest_sales": False,
             "suggested_options": None,
             "need_clarification": False,
             "handled_by": "product_agent",
-            "focused_product": focused_prod,
             "actions": [],
             "visual_result_type": visual_result_type,
+            "visual_search_issue": visual_search_issue,
             "recommendation_products": recommendation_products,
         }
 
-    if state.get("sub_intent") in {"product_size", "product_price_size"}:
-        return _product_size_reply(state)
-
-    if state.get("sub_intent") == "product_price" and len(state.get("referenced_products") or []) == 1:
-        product = state["referenced_products"][0]
-        amount = product.get("rental_price")
-        try:
-            price = int(amount) if amount is not None else 0
-        except (TypeError, ValueError):
-            price = 0
-        if price > 0:
-            product_name = product.get("name") or "mẫu Nàng vừa chọn"
-            return {
-                "reply_message": (
-                    f"Giá thuê đang hiển thị của **{product_name}** là "
-                    f"**{price:,.0f}đ**.".replace(",", ".")
-                ),
-                "sources": [], "products": [], "actions": [],
-                "suggest_sales": False, "suggested_options": None,
-                "need_clarification": False, "handled_by": "product_agent",
-            }
-
-    need_clarification = state.get("need_clarification", False)
-    msg = state["message"].lower().strip()
-
-    ask_contact = any(k in msg for k in [
-        "showroom ở đâu", "địa chỉ ở đâu", "cho xin địa chỉ", "địa chỉ showroom",
-        "hotline", "số điện thoại", "gặp nhân viên", "tư vấn viên", "gặp tư vấn"
-    ])
-
-    if need_clarification:
-        suggested_options = state.get("suggested_options")
-        if any(k in msg for k in [
-            "tìm theo loại sự kiện", "theo loại sự kiện", "theo sự kiện", "chọn sự kiện",
-            "phù hợp cho sự kiện", "cho sự kiện", "đi sự kiện", "tìm trang phục cho sự kiện",
-            "trang phục phù hợp cho sự kiện", "sự kiện"
-        ]):
-            reply = (
-                "Chào Nàng! Rentzy có rất nhiều mẫu thiết kế được may riêng cho từng dịp sự kiện khác nhau.\n\n"
-                "Nàng dự định tham dự sự kiện nào dưới đây để Rentzy gợi ý các mẫu đầm chuẩn gu và tôn dáng nhất nhé:"
-            )
-            suggested_options = ["Tiệc cưới", "Sự kiện công ty", "Dạ hội / Gala", "Chụp ảnh"]
-        elif any(k in msg for k in ["tìm theo phong cách", "theo phong cách"]):
-            reply = (
-                "Dạ Nàng! Nàng muốn hướng tới phong cách thời trang nào để Rentzy tư vấn đúng gu nhất cho Nàng nhé:"
-            )
-            suggested_options = ["Sang trọng / Quyến rũ", "Thanh lịch / Nhẹ nhàng", "Trẻ trung / Năng động", "Cổ điển / Vintage"]
-        elif any(k in msg for k in ["tìm theo màu sắc", "theo màu sắc", "chọn màu"]):
-            reply = (
-                "Dạ Nàng! Nàng đang ưu tiên trang phục màu sắc nào nhất cho buổi tiệc ạ:"
-            )
-            suggested_options = ["Màu trắng / Kem", "Màu hồng pastel", "Màu đỏ nổi bật", "Màu đen sang trọng"]
-        elif any(k in msg for k in ["tìm theo ngân sách", "theo ngân sách", "theo giá"]):
-            reply = (
-                "Dạ Nàng! Nàng dự kiến ngân sách thuê trong khoảng nào để Rentzy lọc mẫu phù hợp nhất ạ:"
-            )
-            suggested_options = ["Dưới 300k", "300k - 500k", "500k - 800k", "Trên 800k"]
-        else:
-            reply = (
-                "Chào Nàng! Nàng có thể mô tả trang phục cần tìm (như màu sắc, kiểu dáng, ngân sách hoặc dịp tiệc) hoặc chọn nhanh các danh mục đặc trưng của Rentzy dưới đây nhé:"
-            )
-            suggested_options = [
-                "👗 Đầm dạ hội sang trọng",
-                "✨ Đầm maxi / Dáng dài",
-                "💃 Đầm ngắn trẻ trung",
-                "💎 Set đồ & Áo vest thiết kế",
-                "🌸 Áo dài thiết kế",
-                "💰 Giá thuê dưới 300k",
-            ]
-
-        logger.info("  └── [ProductAgent:Clarify] Giai đoạn làm rõ nhu cầu -> Hỏi theo chủ đề (Zero product cards, Zero showroom/hotline)")
+    if sub_intent in {"product_size", "product_price_size", "product_price", "product_rental_duration"}:
+        return _product_fact_reply(state)
+    if state.get("need_clarification"):
+        options = state.get("suggested_options")
         return {
-            "reply_message": reply,
-            "sources": [],
-            "products": [],
-            "suggest_sales": False,
-            "suggested_options": suggested_options,
-            "need_clarification": True,
+            "reply_message": "",
+            "reply_evidence": {"kind": "product_clarification", "options": options or []},
+            "sources": [], "products": [], "suggest_sales": False,
+            "suggested_options": options, "need_clarification": True,
             "handled_by": "product_agent",
         }
-
     products = state.get("products") or []
-    chunks = list(state.get("retrieved_chunks") or [])
-
-    if products:
-        chunks.append("\nDanh sách mẫu trang phục thực tế đang sẵn sàng cho thuê tại Rentzy:")
-        for p in products:
-            price_str = f"{p['rental_price']:,}đ".replace(",", ".")
-            sizes_str = ", ".join(p.get("available_sizes") or []) or "Chưa có thông tin size"
-            chunks.append(f"- {p['name']} (Giá thuê: {price_str} / gói 3 ngày | Size: {sizes_str})")
-
-    context_str = (
-        "\n".join(chunks)
-        if chunks
-        else "Rentzy sở hữu bộ sưu tập đa dạng các mẫu đầm dạ hội, váy tiệc thiết kế và trang phục cưới cao cấp."
-    )
-
-    is_first_turn = state.get("is_first_turn", False)
-    sub_intent = state.get("sub_intent", "general")
-    prompt = build_product_prompt(
-        context_str=context_str,
-        message=state["message"],
-        sub_intent=sub_intent,
-        chat_history=state.get("chat_history"),
-        focused_product=(
-            state.get("focused_product")
-            if state.get("referenced_products") or sub_intent in ("product_price", "image_inquiry")
-            else None
-        ),
-        referenced_products=state.get("referenced_products"),
-        is_first_turn=is_first_turn,
-    )
-
-    clear_last_tool_products()
-
-    # Chỉ gọi Gemini Tool-Calling khi ENABLE_PRODUCT_RECOMMENDATIONS=True và đang trong luồng tìm kiếm cụ thể
-    if settings.ENABLE_PRODUCT_RECOMMENDATIONS and sub_intent in ["product_search", "product_price"]:
-        logger.info(
-            "  └── [ProductAgent:LLM] Generating response via Gemini Tool-Calling (model pool: %s, tool=search_rentzy_catalog)...",
-            llm_service.get_model_pool(),
-        )
-        try:
-            reply = llm_service.send_chat_message(
-                prompt=prompt,
-                tools=[search_rentzy_catalog],
-                temperature=0.2,
-            ) or PRODUCT_FALLBACK_REPLY
-        except Exception as exc:
-            logger.error("  └── [ProductAgent:LLM] Loi Gemini tool-calling: %s", exc)
-            try:
-                res = llm_service.generate_content(contents=prompt)
-                reply = res.text.strip()
-            except Exception:
-                reply = PRODUCT_FALLBACK_REPLY
-
-        tool_products = get_last_tool_products()
-        if tool_products:
-            products = tool_products
-    else:
-        logger.info(
-            "  └── [ProductAgent:LLM] Generating response via Gemini Direct (model pool: %s, zero tool-calling)...",
-            llm_service.get_model_pool(),
-        )
-        try:
-            res = llm_service.generate_content(contents=prompt)
-            reply = res.text.strip() if res and res.text else PRODUCT_FALLBACK_REPLY
-        except Exception as exc:
-            logger.error("  └── [ProductAgent:LLM] Loi Gemini direct: %s", exc)
-            reply = PRODUCT_FALLBACK_REPLY
-        products = []
-
-    if not is_first_turn:
-        reply = strip_opening_greeting(reply)
-
-    if not ask_contact:
-        for unwanted in [
-            "51 đường số 41", "phường khánh hội", "0798969040", "showroom", "hotline"
-        ]:
-            if unwanted in reply.lower():
-                lines = reply.split("\n")
-                filtered_lines = [
-                    l for l in lines
-                    if not any(u in l.lower() for u in ["51 đường số 41", "phường khánh hội", "0798969040"])
-                ]
-                reply = "\n".join(filtered_lines).strip()
-
-    logger.info(
-        "  └── [ProductAgent:Done] Response ready (%d chars, sub_intent='%s', products=%d)",
-        len(reply),
-        state.get("sub_intent", "general"),
-        len(products),
-    )
-
+    referenced = state.get("referenced_products") or []
+    if referenced and not products:
+        return {
+            "reply_message": "",
+            "reply_evidence": {"kind": "product_reference", "status": "found", "products": referenced},
+            "sources": [], "products": [], "actions": [], "suggest_sales": False,
+            "suggested_options": None, "need_clarification": False, "handled_by": "product_agent",
+        }
     return {
-        "reply_message": reply,
-        "sources": state.get("sources", []),
-        "products": products,
-        "suggest_sales": False,
-        "suggested_options": None,
-        "need_clarification": False,
-        "handled_by": "product_agent",
-        "focused_product": state.get("focused_product"),
-        "actions": [],
+        "reply_message": "",
+        "reply_evidence": {
+            "kind": "product_search", "status": "found" if products else "no_result",
+            "products": products, "referenced_products": referenced,
+            "sub_intent": sub_intent or "general",
+        },
+        "sources": [], "products": products, "actions": [],
+        "suggest_sales": False, "suggested_options": None,
+        "need_clarification": False, "handled_by": "product_agent",
     }

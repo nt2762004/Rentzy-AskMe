@@ -59,9 +59,17 @@ class LLMService:
     @staticmethod
     def _is_recoverable_error(exc: Exception) -> bool:
         """Kiểm tra xem lỗi có phải do quá tải/tạm thời để tự động chuyển sang model khác."""
+        status_code = getattr(exc, "code", None)
+        if not isinstance(status_code, int):
+            status_code = getattr(exc, "status_code", None)
+        if isinstance(status_code, int) and (status_code in {408, 429} or 500 <= status_code < 600):
+            return True
         err_str = str(exc).lower()
         return (
-            "503" in err_str
+            "500" in err_str
+            or "502" in err_str
+            or "503" in err_str
+            or "504" in err_str
             or "429" in err_str
             or "unavailable" in err_str
             or "resource_exhausted" in err_str
@@ -74,6 +82,38 @@ class LLMService:
             or "timeout" in err_str
             or "timeout" in type(exc).__name__.lower()
         )
+
+    @staticmethod
+    def _error_status_code(exc: Exception) -> Optional[int]:
+        """Extract an HTTP status without logging provider response contents."""
+        for attribute in ("code", "status_code"):
+            value = getattr(exc, attribute, None)
+            if isinstance(value, int):
+                return value
+        return None
+
+    @classmethod
+    def _error_reason(cls, exc: Exception) -> str:
+        """Map provider errors to stable, non-sensitive diagnostic codes."""
+        status_code = cls._error_status_code(exc)
+        message = str(exc).lower()
+        if status_code == 429 or "resource_exhausted" in message or "quota" in message:
+            return "rate_limited"
+        if status_code == 503:
+            return "high_demand" if "high demand" in message else "provider_unavailable"
+        if status_code == 504 or "deadline_exceeded" in message:
+            return "provider_deadline"
+        if status_code == 502:
+            return "provider_bad_gateway"
+        if status_code == 500:
+            return "provider_internal"
+        if status_code == 404 or "not found" in message:
+            return "model_not_found"
+        if status_code == 408:
+            return "provider_timeout"
+        if "timeout" in message or "timeout" in type(exc).__name__.lower():
+            return "client_timeout"
+        return "provider_error"
 
     @staticmethod
     def _config_with_timeout(
@@ -160,16 +200,22 @@ class LLMService:
 
             except FutureTimeoutError:
                 last_error = TimeoutError(f"Model [{model_name}] vượt quá giới hạn timeout {attempt_timeout}s.")
-                logger.warning("  [LLMService:Timeout] Model [%s] phản hồi quá lâu (>%.1fs) -> Chuyển ngay model khác!", model_name, attempt_timeout)
+                logger.warning(
+                    "  [LLMService:Timeout] model=%s status=none reason=client_timeout limit=%.1fs",
+                    model_name,
+                    attempt_timeout,
+                )
                 continue
             except Exception as exc:
                 last_error = exc
                 if self._is_recoverable_error(exc):
                     if idx < len(models) - 1:
                         logger.warning(
-                            "  [LLMService:Failover] Model [%s] gặp sự cố (%s). Chuẩn bị thử model tiếp theo...",
+                            "  [LLMService:Failover] model=%s type=%s status=%s reason=%s next=true",
                             model_name,
-                            str(exc).split("\n")[0][:120],
+                            type(exc).__name__,
+                            self._error_status_code(exc) or "none",
+                            self._error_reason(exc),
                         )
                         continue
                     raise LLMServiceUnavailableError(
@@ -193,6 +239,7 @@ class LLMService:
         temperature: float = 0.2,
         primary_model: Optional[str] = None,
         fallback_models: Optional[List[str]] = None,
+        system_instruction: Optional[str] = None,
     ) -> Optional[str]:
         """
         Gửi tin nhắn chat kèm Agentic Tool Calling (AFC) với pool model theo tác vụ.
@@ -211,10 +258,10 @@ class LLMService:
                         bool(tools),
                     )
 
-                chat_config = (
-                    types.GenerateContentConfig(tools=tools, temperature=temperature)
-                    if tools
-                    else types.GenerateContentConfig(temperature=temperature)
+                chat_config = types.GenerateContentConfig(
+                    tools=tools or None,
+                    temperature=temperature,
+                    system_instruction=system_instruction,
                 )
 
                 chat_config = self._config_for_model(chat_config, model_name)
@@ -242,7 +289,11 @@ class LLMService:
             except Exception as exc:
                 last_error = exc
                 if fallback_timeout is not None and time.monotonic() - started >= fallback_timeout:
-                    logger.warning("  [LLMService:ChatTimeout] Model [%s] vượt quá %.1fs", model_name, fallback_timeout)
+                    logger.warning(
+                        "  [LLMService:ChatTimeout] model=%s status=none reason=client_timeout limit=%.1fs",
+                        model_name,
+                        fallback_timeout,
+                    )
                     if idx < len(models) - 1:
                         continue
                     raise LLMServiceUnavailableError(
@@ -250,9 +301,11 @@ class LLMService:
                     ) from exc
                 if self._is_recoverable_error(exc) and idx < len(models) - 1:
                     logger.warning(
-                        "  [LLMService:ChatFailover] Model [%s] gặp sự cố (%s). Đang chuyển sang model tiếp theo...",
+                        "  [LLMService:ChatFailover] model=%s type=%s status=%s reason=%s next=true",
                         model_name,
-                        str(exc).split("\n")[0][:120],
+                        type(exc).__name__,
+                        self._error_status_code(exc) or "none",
+                        self._error_reason(exc),
                     )
                     continue
 
@@ -267,6 +320,7 @@ class LLMService:
                         raise TimeoutError("Model fallback đã hết thời gian xử lý")
                     res = self.generate_content(
                         contents=prompt,
+                        config=types.GenerateContentConfig(system_instruction=system_instruction),
                         primary_model=model_name,
                         fallback_models=[],
                         timeout=remaining,

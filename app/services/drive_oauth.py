@@ -27,6 +27,7 @@ from app.models.consultation_export import ConsultationExport
 DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file"
 SCOPES = ("openid", "email", DRIVE_SCOPE)
 FOLDER_NAME = "Rentzy - Tu van chatbot"
+ID_TOKEN_CLOCK_SKEW_SECONDS = 10
 
 
 def configured() -> bool:
@@ -178,7 +179,10 @@ def finish(state: str, cookie_nonce: str, code: str) -> str:
     refresh_token = tokens.get("refresh_token")
     if not refresh_token or not tokens.get("id_token"):
         raise ValueError("Google did not return an offline refresh token or identity")
-    identity = id_token.verify_oauth2_token(tokens["id_token"], GoogleRequest(), settings.GOOGLE_OAUTH_CLIENT_ID)
+    identity = id_token.verify_oauth2_token(
+        tokens["id_token"], GoogleRequest(), settings.GOOGLE_OAUTH_CLIENT_ID,
+        clock_skew_in_seconds=ID_TOKEN_CLOCK_SKEW_SECONDS,
+    )
     email = str(identity.get("email") or "").lower()
     if not identity.get("email_verified") or not email or "@" not in email:
         raise ValueError("Google did not verify the selected email")

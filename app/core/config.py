@@ -1,6 +1,7 @@
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from typing import Optional
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 class Settings(BaseSettings):
     ENVIRONMENT: str = "development"
@@ -17,6 +18,7 @@ class Settings(BaseSettings):
     POSTGRES_DB: str = "rentzy_kb"
     DATABASE_URL: str = "postgresql+psycopg2://postgres:postgres@localhost:5432/rentzy_kb"
     DB_POOL_RECYCLE_SECONDS: int = 300
+    SQLITE_FALLBACK_PATH: str = "./db/rentzy_kb.db"
 
     # Qdrant Config
     QDRANT_HOST: str = "localhost"
@@ -32,8 +34,9 @@ class Settings(BaseSettings):
     REDIS_DB: int = 0
     REDIS_TTL: int = 86400
     ADMIN_TOKEN_TTL_SECONDS: int = 7 * 86400
-    # A production deployment must enforce per-session capability tokens.
-    SESSION_AUTH_ENFORCED: bool = False
+    # Secure by default. Tests or local troubleshooting may opt out explicitly,
+    # but production validation below never permits that bypass.
+    SESSION_AUTH_ENFORCED: bool = True
 
     # Gemini & Embedding Config
     GEMINI_API_KEY: Optional[str] = None
@@ -48,7 +51,9 @@ class Settings(BaseSettings):
         "gemini-3.6-flash",
         "gemini-3.8-flash",
         "gemini-4-hydrogen",
+        "gemini-3.5-flash-lite",
     ]
+    VISUAL_LLM_EMERGENCY_FALLBACK_MODEL: str = "gemini-3.5-flash-lite"
     LLM_FALLBACK_TIMEOUT_SECONDS: float = Field(default=30.0, gt=0)
     EMBEDDING_MODEL_NAME: str = "gemini-embedding-2"
     EMBEDDING_DIMENSION: int = 3072
@@ -63,13 +68,18 @@ class Settings(BaseSettings):
     GOOGLE_OAUTH_REDIRECT_URI: Optional[str] = None
     GOOGLE_DRIVE_TOKEN_ENCRYPTION_KEY: Optional[str] = None
     CONSULTATION_EXPORT_RETENTION_DAYS: int = 90
+    CONSULTATION_RESPONSE_SLA_HOURS: int = Field(default=8, ge=1)
+    CONSULTATION_WORKDAY_START_HOUR: int = Field(default=9, ge=0, le=23)
+    CONSULTATION_WORKDAY_END_HOUR: int = Field(default=21, ge=1, le=24)
+    CONSULTATION_WORKING_DAYS: str = "0,1,2,3,4"
+    CONSULTATION_TIMEZONE: str = "Asia/Ho_Chi_Minh"
 
     # Catalog-first visual retrieval (production NumPy matrix)
     CATALOG_RETRIEVAL_ENABLED: bool = True
     CATALOG_RETRIEVAL_DIMENSION: int = 768
     CATALOG_RETRIEVAL_PREPROCESSING_VERSION: str = "full-v1"
     CATALOG_RETRIEVAL_IMAGES_PER_PRODUCT: int = 1
-    CATALOG_RETRIEVAL_TOP_K: int = 20
+    CATALOG_RETRIEVAL_TOP_K: int = 10
     CATALOG_RETRIEVAL_MIN_COVERAGE: float = 0.95
     CATALOG_RETRIEVAL_MIN_SCORE: float = 0.60
     CATALOG_RETRIEVAL_EXACT_SCORE: float = 0.92
@@ -92,7 +102,9 @@ class Settings(BaseSettings):
     BRAND_SYNC_STALE_SECONDS: int = 300
     ENABLE_CATALOG_FINGERPRINT: bool = True
     CATALOG_SYNC_ON_STARTUP: bool = False
-    CATALOG_SYNC_MAX_WORKERS: int = 6
+    CATALOG_SYNC_MAX_WORKERS: int = 2
+    CATALOG_SYNC_MAX_IMAGE_BYTES: int = 8 * 1024 * 1024
+    CATALOG_SYNC_MAX_IMAGE_PIXELS: int = 8_000_000
     CATALOG_DB_BATCH_SIZE: int = 500
     CATALOG_DB_RETRY_ATTEMPTS: int = 4
     CATALOG_SYNC_LOG_INTERVAL: int = 250
@@ -106,6 +118,7 @@ class Settings(BaseSettings):
     CATALOG_FINGERPRINT_RECALL_DISTANCE: int = 24
     CATALOG_FINGERPRINT_RECALL_TOP_K: int = 12
     CATALOG_FINGERPRINT_LOAD_BATCH_SIZE: int = 1000
+    CATALOG_FINGERPRINT_MAX_RSS_MB: int = 450
     CATALOG_FINGERPRINT_LOAD_LOG_INTERVAL: int = 5000
     CATALOG_FINGERPRINT_RANK_CACHE_SIZE: int = 2
     CATALOG_MODEL_MATCH_MIN_SCORE: float = 0.72
@@ -155,6 +168,17 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_runtime_contract(self):
+        if self.CONSULTATION_WORKDAY_START_HOUR >= self.CONSULTATION_WORKDAY_END_HOUR:
+            raise ValueError("Consultation workday start must be earlier than workday end")
+        working_days = {
+            value.strip() for value in self.CONSULTATION_WORKING_DAYS.split(",") if value.strip()
+        }
+        if not working_days or any(not value.isdigit() or not 0 <= int(value) <= 6 for value in working_days):
+            raise ValueError("CONSULTATION_WORKING_DAYS must contain weekday numbers from 0 to 6")
+        try:
+            ZoneInfo(self.CONSULTATION_TIMEZONE)
+        except ZoneInfoNotFoundError as exc:
+            raise ValueError("CONSULTATION_TIMEZONE must be a valid IANA timezone") from exc
         if self.META_CHANNEL_ENABLED:
             missing_meta = [
                 name
@@ -172,6 +196,8 @@ class Settings(BaseSettings):
                 )
 
         if self.is_production:
+            if not self.SESSION_AUTH_ENFORCED:
+                raise ValueError("SESSION_AUTH_ENFORCED must be true in production")
             gate_password = str(self.ADMIN_PASSWORD or "").strip()
             if len(gate_password) < 16 or gate_password.lower() in {
                 "use_a_strong_local_password", "a-strong-production-password", "rentzy@admin2026",

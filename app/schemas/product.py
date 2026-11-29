@@ -1,5 +1,5 @@
 from pydantic import BaseModel, Field, model_validator
-from typing import Literal, Optional, List
+from typing import Any, Dict, Literal, Optional, List
 
 
 VisualResultType = Literal[
@@ -46,6 +46,10 @@ class VisualSearchResponse(BaseModel):
     intent: str = Field(default="product_search", description="Mã Intent")
     intent_title: str = Field(default="Tìm kiếm Trang phục bằng Hình ảnh", description="Tên Intent")
     reply_message: str = Field(..., description="Lời thoại tư vấn của AI")
+    reply_error: Optional[str] = None
+    visual_search_issue: Optional[Literal[
+        "verification_unavailable", "retrieval_unavailable", "processing_unavailable",
+    ]] = None
     visual_result_type: Optional[VisualResultType] = Field(
         default=None,
         description="Trạng thái kết quả catalog; null khi dịch vụ thị giác không khả dụng",
@@ -60,6 +64,9 @@ class VisualSearchResponse(BaseModel):
     image_url: Optional[str] = Field(default=None, description="Đường dẫn ảnh người dùng đã gửi và lưu trữ")
     handled_by: str = Field(default="catalog_visual_agent", description="Agent xử lý")
     offer_contact: bool = False
+    actions: List[Dict[str, Any]] = Field(default_factory=list)
+    require_contact_info: bool = False
+    has_contact_info: bool = False
 
     @model_validator(mode="after")
     def validate_result_groups(self):

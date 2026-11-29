@@ -14,7 +14,6 @@ from app.agents.product.prompts import (
     COLLECTIONS_URL,
     LIQUIDATION_URL,
     PRODUCT_SUB_INTENTS,
-    PRODUCT_FALLBACK_REPLY,
     build_product_prompt,
 )
 from app.agents.product.nodes import (
@@ -33,7 +32,6 @@ __all__ = [
     "COLLECTIONS_URL",
     "LIQUIDATION_URL",
     "PRODUCT_SUB_INTENTS",
-    "PRODUCT_FALLBACK_REPLY",
     "build_product_prompt",
     "analyze_product_query_node",
     "retrieve_product_knowledge_node",

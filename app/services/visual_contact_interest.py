@@ -85,25 +85,11 @@ def visual_interest_product(session: Any, message: str, *, intent_confirmed: boo
     if not visual_contexts:
         return _reject(session, "context_ids_not_recorded")
 
-    latest_products = visual_contexts[-1].get("products") or []
-    has_explicit_identity = any(
-        (len(normalize_text(product.get("product_id"))) >= 3
-         and normalize_text(product.get("product_id")) in normalized)
-        or (len(normalize_text(product.get("name"))) >= 4
-            and normalize_text(product.get("name")) in normalized)
-        for context in visual_contexts for product in context.get("products") or []
-    )
-    if len(latest_products) > 1 and not has_explicit_identity and any(
-        marker in normalized for marker in _TEMPORAL_REFERENCES
-    ):
-        return _reject(session, "ambiguous_latest_visual_group")
-
     visual_ids = recorded_ids
-    focus = session.focused_product
-    if not focus or str(focus.get("product_id") or focus.get("id") or "") not in visual_ids:
-        focus = None
-
-    resolution = resolve_product_references(message, visual_contexts, focus)
+    resolution = resolve_product_references(
+        message, visual_contexts,
+        product_request_events=session.product_request_events,
+    )
     if resolution.ambiguous_products or len(resolution.referenced_products) != 1:
         # "the previous dress" is safe only when the latest visual search
         # showed precisely one candidate; never guess among several dresses.

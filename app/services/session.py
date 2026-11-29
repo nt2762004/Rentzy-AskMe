@@ -10,6 +10,10 @@ from app.core.actions import PendingAction
 
 logger = logging.getLogger(__name__)
 
+class SessionStoreUnavailable(RuntimeError):
+    """The shared session store could not be read or updated."""
+
+
 class SessionService:
     def __init__(self):
         self._redis_client: Optional[Redis] = None
@@ -17,6 +21,7 @@ class SessionService:
         self._init_redis()
 
     def _init_redis(self):
+        client = None
         try:
             client = Redis(
                 host=settings.REDIS_HOST,
@@ -30,8 +35,10 @@ class SessionService:
             self._redis_client = client
             logger.info("Kết nối Redis Session Store thành công!")
         except Exception as e:
-            logger.warning(f"Không thể kết nối Redis ({e}). Tự động fallback sang In-Memory Session Store!")
-            self._redis_client = None
+            logger.warning("[SessionStore:ConnectFailed] type=%s", type(e).__name__)
+            # Keep the client in production so redis-py can reconnect on the
+            # next request. A process-local session is not shared across workers.
+            self._redis_client = client if settings.is_production else None
 
     def _get_redis_key(self, session_id: str) -> str:
         """Tạo Key cấu trúc chuẩn hóa namespace cho Redis Insight (Folder: rentzy -> session -> session_id)."""
@@ -63,6 +70,7 @@ class SessionService:
                     asked_products = json.loads(asked_raw) if asked_raw else []
                     request_events_raw = hash_data.get("product_request_events")
                     product_request_events = json.loads(request_events_raw) if request_events_raw else []
+                    last_fact_raw = hash_data.get("last_product_fact_request")
                     profile_raw = hash_data.get("user_profile")
                     user_profile = json.loads(profile_raw) if profile_raw else None
                     capture_raw = hash_data.get("contact_capture")
@@ -72,6 +80,7 @@ class SessionService:
                     contact_invited = hash_data.get("contact_invited", "0") in ("1", "true", "True")
                     profile_update_raw = hash_data.get("profile_update")
                     pending_action_raw = hash_data.get("pending_action")
+                    consultation_offer_raw = hash_data.get("pending_consultation_offer")
 
                     return SessionState(
                         session_id=session_id,
@@ -84,11 +93,14 @@ class SessionService:
                         pending_visual_selection=json.loads(pending_visual_raw) if pending_visual_raw else [],
                         asked_products=asked_products,
                         product_request_events=product_request_events,
+                        last_product_fact_request=json.loads(last_fact_raw) if last_fact_raw else None,
                         user_profile=user_profile,
                         contact_capture=contact_capture,
                         is_guest=is_guest,
                         has_contact_info=has_contact,
                         contact_invited=contact_invited,
+                        pending_consultation_offer=json.loads(consultation_offer_raw) if consultation_offer_raw else None,
+                        consultation_requested=hash_data.get("consultation_requested", "0") in ("1", "true", "True"),
                         profile_update=json.loads(profile_update_raw) if profile_update_raw else {},
                         pending_action=(
                             PendingAction(**json.loads(pending_action_raw))
@@ -110,7 +122,12 @@ class SessionService:
                     return session
 
             except Exception as e:
-                logger.warning(f"Lỗi đọc Redis session ({e}), chuyển sang memory store")
+                logger.warning("[SessionStore:ReadFailed] type=%s", type(e).__name__)
+                if settings.is_production:
+                    raise SessionStoreUnavailable("Redis session read failed") from e
+
+        if settings.is_production and self._redis_client is None:
+            raise SessionStoreUnavailable("Redis session store unavailable")
 
         # Memory store fallback
         mem_data = self._memory_store.get(key)
@@ -133,10 +150,14 @@ class SessionService:
                 self._redis_client.expire(key, ttl)
                 return True
             except Exception as e:
-                logger.warning(f"Lỗi ghi Redis Hash session ({e}), ghi tạm vào memory store")
+                logger.warning("[SessionStore:WriteFailed] type=%s", type(e).__name__)
+                if settings.is_production:
+                    raise SessionStoreUnavailable("Redis session write failed") from e
                 self._memory_store[key] = session.model_dump()
                 return False
         else:
+            if settings.is_production:
+                raise SessionStoreUnavailable("Redis session store unavailable")
             self._memory_store[key] = session.model_dump()
             return True
 
@@ -148,12 +169,13 @@ class SessionService:
             "session_id": session.session_id,
             "fallback_count": str(session.fallback_count),
             "current_intent": session.current_intent or "",
-            "focused_product": json.dumps(session.focused_product, ensure_ascii=False) if session.focused_product else "",
+            "focused_product": "",  # legacy key; runtime selection comes from product contexts/events
             "product_contexts": json.dumps(session.product_contexts, ensure_ascii=False),
             "visual_searches": json.dumps(session.visual_searches, ensure_ascii=False),
             "pending_visual_selection": json.dumps(session.pending_visual_selection),
             "asked_products": json.dumps(session.asked_products, ensure_ascii=False),
             "product_request_events": json.dumps(session.product_request_events, ensure_ascii=False),
+            "last_product_fact_request": json.dumps(session.last_product_fact_request, ensure_ascii=False) if session.last_product_fact_request else "",
             "user_profile": json.dumps(session.user_profile, ensure_ascii=False) if session.user_profile else "",
             "contact_capture": json.dumps(session.contact_capture, ensure_ascii=False),
             "profile_update": json.dumps(session.profile_update, ensure_ascii=False),
@@ -165,6 +187,8 @@ class SessionService:
             "is_guest": "1" if session.is_guest else "0",
             "has_contact_info": "1" if session.has_contact_info else "0",
             "contact_invited": "1" if session.contact_invited else "0",
+            "pending_consultation_offer": json.dumps(session.pending_consultation_offer, ensure_ascii=False) if session.pending_consultation_offer else "",
+            "consultation_requested": "1" if session.consultation_requested else "0",
             "created_at": str(session.created_at),
             "updated_at": str(session.updated_at),
             "messages": json.dumps(messages, ensure_ascii=False, indent=2),
@@ -187,23 +211,8 @@ class SessionService:
         return session
 
     def set_focused_product(self, session_id: str, product: Optional[Dict[str, Any]]) -> SessionState:
-        """Focus only a product the backend actually displayed in this session."""
-        session = self.get_session(session_id)
-        if product is None:
-            session.focused_product = None
-        else:
-            product_id = str(product.get("product_id") or product.get("id") or "")
-            known = next(
-                (item for context in reversed(session.product_contexts)
-                 for item in context.get("products") or []
-                 if product_id and str(item.get("product_id") or item.get("id") or "") == product_id),
-                None,
-            )
-            if known is None:
-                return session
-            session.focused_product = dict(known)
-        self.save_session(session)
-        return session
+        """Legacy compatibility method. Product selection is resolved per request."""
+        return self.get_session(session_id)
 
     def record_visual_search(
         self, session_id: str, result_type: Optional[str], products: List[Dict[str, Any]],
@@ -211,16 +220,12 @@ class SessionService:
     ) -> SessionState:
         session = self.get_session(session_id)
         session.pending_visual_selection = []
+        session.last_product_fact_request = None
         session.visual_searches.append({
             "result_type": result_type,
-            "products": [
-                {key: item.get(key) for key in ("product_id", "name", "rental_price", "available_sizes")}
-                for item in products
-            ],
-            "recommendations": [
-                {key: item.get(key) for key in ("product_id", "name", "rental_price", "available_sizes")}
-                for item in recommendations
-            ],
+            "created_at": datetime.now().isoformat(),
+            "products": [dict(item) for item in products],
+            "recommendations": [dict(item) for item in recommendations],
         })
         self.save_session(session)
         return session
@@ -242,9 +247,23 @@ class SessionService:
             self.save_session(session)
         return True
 
+    def set_consultation_offer(self, session_id: str, offer: Optional[Dict[str, Any]]) -> SessionState:
+        session = self.get_session(session_id)
+        session.pending_consultation_offer = dict(offer) if offer else None
+        self.save_session(session)
+        return session
+
+    def mark_consultation_requested(self, session_id: str) -> SessionState:
+        session = self.get_session(session_id)
+        session.consultation_requested = True
+        session.pending_consultation_offer = None
+        self.save_session(session)
+        return session
+
     def record_asked_products(
         self, session_id: str, products: List[Dict[str, Any]], *,
         action_name: Optional[str] = None, sub_intent: Optional[str] = None,
+        task_index: int = 0,
     ) -> None:
         if not products:
             return
@@ -277,10 +296,13 @@ class SessionService:
                 "products": resolved,
                 "action_name": action_name,
                 "sub_intent": sub_intent,
+                "task_index": task_index,
+                "context_count": len(session.product_contexts),
             }
             session.product_request_events = [
                 previous for previous in session.product_request_events
-                if previous.get("user_turn") != user_turn
+                if not (previous.get("user_turn") == user_turn
+                        and previous.get("task_index", 0) == task_index)
             ] + [event]
         self.save_session(session)
 
@@ -288,6 +310,11 @@ class SessionService:
         """Lấy thông tin sản phẩm đang được thảo luận gần nhất trong phiên."""
         session = self.get_session(session_id)
         return session.focused_product
+
+    def set_last_product_fact_request(self, session_id: str, sub_intent: str) -> None:
+        session = self.get_session(session_id)
+        session.last_product_fact_request = {"sub_intent": sub_intent}
+        self.save_session(session)
 
     def add_product_context(
         self,
@@ -307,11 +334,10 @@ class SessionService:
                     source=source,
                     created_at=datetime.now().isoformat(),
                     turn_index=len(session.product_contexts) + 1,
+                    user_turn=sum(message.role == "user" for message in session.messages),
                 )
             )
-            # A new result group is visible, but the customer has not selected
-            # a product from it yet. Old focus must not leak into its follow-ups.
-            session.focused_product = None
+            session.last_product_fact_request = None
             self.save_session(session)
         return session
 
@@ -484,6 +510,8 @@ class SessionService:
             new_session = old_session.model_copy(deep=True)
             new_session.session_id = new_session_id
         else:
+            destination_turn_shift = 0
+            destination_context_count = len(new_session.product_contexts)
             # Nếu session cũ có tin nhắn mà session mới chưa có
             if old_session.messages and not new_session.messages:
                 new_session.messages = list(old_session.messages)
@@ -491,10 +519,9 @@ class SessionService:
                 # Nếu cả 2 đều có tin nhắn, ghép nối tin nhắn cũ vào trước nếu chưa tồn tại
                 existing_contents = {(m.role, m.content, m.timestamp) for m in new_session.messages}
                 prepended = [m for m in old_session.messages if (m.role, m.content, m.timestamp) not in existing_contents]
+                destination_turn_shift = sum(message.role == "user" for message in prepended)
                 new_session.messages = prepended + new_session.messages
 
-            if old_session.focused_product and not new_session.focused_product:
-                new_session.focused_product = old_session.focused_product
             if old_session.current_intent and not new_session.current_intent:
                 new_session.current_intent = old_session.current_intent
             if old_session.contact_capture:
@@ -513,11 +540,49 @@ class SessionService:
             # group when a guest session is upgraded, while avoiding duplicates if
             # the destination session already contains the same group.
             if old_session.product_contexts:
-                merged_contexts = list(old_session.product_contexts)
+                merged_contexts = [dict(context) for context in old_session.product_contexts]
                 for context in new_session.product_contexts:
-                    if context not in merged_contexts:
-                        merged_contexts.append(context)
+                    if context not in old_session.product_contexts:
+                        shifted = dict(context)
+                        if type(shifted.get("user_turn")) is int:
+                            shifted["user_turn"] += destination_turn_shift
+                        merged_contexts.append(shifted)
+                for index, context in enumerate(merged_contexts, 1):
+                    context["turn_index"] = index
                 new_session.product_contexts = merged_contexts
+            elif destination_turn_shift:
+                new_session.product_contexts = [
+                    {**context, "user_turn": context["user_turn"] + destination_turn_shift}
+                    if type(context.get("user_turn")) is int else dict(context)
+                    for context in new_session.product_contexts
+                ]
+
+            merged_searches = list(old_session.visual_searches)
+            merged_searches.extend(item for item in new_session.visual_searches if item not in merged_searches)
+            new_session.visual_searches = merged_searches
+
+            merged_events = [dict(event) for event in old_session.product_request_events]
+            destination_context_shift = len(new_session.product_contexts) - destination_context_count
+            for event in new_session.product_request_events:
+                shifted = dict(event)
+                if type(shifted.get("user_turn")) is int:
+                    shifted["user_turn"] += destination_turn_shift
+                if type(shifted.get("context_count")) is int:
+                    shifted["context_count"] += destination_context_shift
+                if shifted not in merged_events:
+                    merged_events.append(shifted)
+            new_session.product_request_events = merged_events
+            merged_asked = list(old_session.asked_products)
+            known_asked = {str(item.get("product_id")) for item in merged_asked}
+            for item in new_session.asked_products:
+                if str(item.get("product_id")) not in known_asked:
+                    merged_asked.append(item)
+                    known_asked.add(str(item.get("product_id")))
+            new_session.asked_products = merged_asked
+            if not new_session.last_product_fact_request:
+                new_session.last_product_fact_request = old_session.last_product_fact_request
+            if not new_session.pending_visual_selection:
+                new_session.pending_visual_selection = list(old_session.pending_visual_selection)
 
         persisted_to_primary = self.save_session(new_session)
 

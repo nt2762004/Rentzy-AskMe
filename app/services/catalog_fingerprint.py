@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import gc
 import hashlib
 import json
 import logging
@@ -193,6 +194,8 @@ class CatalogFingerprintService:
         self._by_sha: Dict[str, Tuple[CatalogFingerprintEntry, ...]] = {}
         self._products_by_id: Dict[str, CatalogProductMetadata] = {}
         self._loaded = False
+        self._reloading = False
+        self._memory_limited = False
         self._lock = RLock()
         self._rank_cache: "OrderedDict[str, Tuple[Tuple[int, int, CatalogFingerprintEntry], ...]]" = OrderedDict()
 
@@ -271,6 +274,17 @@ class CatalogFingerprintService:
                 )
                 entries.append(entry)
                 by_sha.setdefault(entry.content_sha256, []).append(entry)
+                if len(entries) % 100 == 0:
+                    rss = process_rss_mb()
+                    if rss is not None and rss >= settings.CATALOG_FINGERPRINT_MAX_RSS_MB:
+                        with self._lock:
+                            self._memory_limited = True
+                            self._loaded = False
+                        logger.warning(
+                            "[CatalogFingerprint:MemoryLimit] images=%d rss=%.1fMiB limit=%dMiB; embedding fallback active",
+                            len(entries), rss, settings.CATALOG_FINGERPRINT_MAX_RSS_MB,
+                        )
+                        return 0
                 if len(entries) % log_interval == 0:
                     logger.info(
                         "[CatalogFingerprint:CacheProgress] images=%d products=%d sha=%d rss=%s",
@@ -286,6 +300,7 @@ class CatalogFingerprintService:
                 self._products_by_id = products_by_id
                 self._rank_cache.clear()
                 self._loaded = True
+                self._memory_limited = False
             logger.info(
                 "[CatalogFingerprint:CacheDone] images=%d products=%d sha=%d "
                 "elapsed=%.2fs rss=%s",
@@ -307,10 +322,25 @@ class CatalogFingerprintService:
             self._loaded = False
             self._rank_cache.clear()
 
+    def reload_low_memory(self) -> int:
+        """Drop the previous snapshot before rebuilding it on small instances."""
+        with self._lock:
+            self._reloading = True
+            self._memory_limited = False
+        try:
+            self.invalidate()
+            gc.collect()
+            return self.warm_cache()
+        finally:
+            with self._lock:
+                self._reloading = False
+
     def status(self) -> Dict[str, Any]:
         with self._lock:
             return {
                 "loaded": self._loaded,
+                "reloading": self._reloading,
+                "memory_limited": self._memory_limited,
                 "fingerprint_count": len(self._entries),
                 "product_count": len(self._products_by_id),
                 "sha_count": len(self._by_sha),
@@ -371,7 +401,7 @@ class CatalogFingerprintService:
         top_k: Optional[int] = None,
     ) -> Tuple[CatalogFingerprintCandidate, ...]:
         """Return weak catalog candidates without promoting them to identities."""
-        if not settings.ENABLE_CATALOG_FINGERPRINT:
+        if not settings.ENABLE_CATALOG_FINGERPRINT or self._reloading or self._memory_limited:
             return ()
         if not self._loaded:
             self.warm_cache()
@@ -421,7 +451,7 @@ class CatalogFingerprintService:
         return tuple(candidates)
 
     def match_image(self, image_bytes: bytes) -> Optional[CatalogFingerprintMatch]:
-        if not settings.ENABLE_CATALOG_FINGERPRINT:
+        if not settings.ENABLE_CATALOG_FINGERPRINT or self._reloading or self._memory_limited:
             return None
         if not self._loaded:
             self.warm_cache()

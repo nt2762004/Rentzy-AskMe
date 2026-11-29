@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import time
 from typing import Any, Dict, List, Optional
 
@@ -64,17 +65,16 @@ class ProductVisionAnalyzer:
         normalized["is_exact_design_match"] = False
         return normalized
 
-    def _build_ambiguous_recommendations(self, candidates: List[Any], *, status: str) -> Dict[str, Any]:
-        """Keep unverified near-ties as references, never as an identified match."""
-        top_score = float(candidates[0].score)
+    def _build_scored_recommendations(self, candidates: List[Any], *, status: str) -> Dict[str, Any]:
+        """Expose measured high-similarity candidates when final verification fails."""
+        top_score = float(candidates[0].score) if candidates else 0.0
         min_score = float(settings.CATALOG_RETRIEVAL_MIN_SCORE)
-        margin = float(settings.CATALOG_RETRIEVAL_AMBIGUOUS_MARGIN)
         recommendations: List[Dict[str, Any]] = []
         seen_ids: set[str] = set()
         for candidate in candidates:
             score = float(candidate.score)
-            if score < min_score or top_score - score > margin:
-                break
+            if not math.isfinite(score) or score < min_score:
+                continue
             product = candidate.product
             product_id = str(product.get("product_id") or "")
             if not product_id or product_id in seen_ids:
@@ -83,29 +83,23 @@ class ProductVisionAnalyzer:
             recommendations.append(self._catalog_recommendation(dict(product), score=score))
             if len(recommendations) == 4:
                 break
-        if len(recommendations) < 2:
-            recommendations = []
         logger.warning(
-            "  ├── [CatalogRetrieval:RerankUnavailable] Status=%s Top=%.4f Recommendations=%d",
+            "  ├── [CatalogRetrieval:VerificationUnavailable] Status=%s Top=%.4f ScoredRecommendations=%d",
             status,
             top_score,
             len(recommendations),
         )
-        reply = "Mình chưa thể xác nhận đúng mẫu trong ảnh với catalog Rentzy lúc này."
-        if recommendations:
-            reply += " Dưới đây là một vài thiết kế gần nhất để Nàng tham khảo, chưa phải mẫu đã xác minh."
-        else:
-            reply += " Nàng vui lòng thử lại sau nhé."
         return {
             "is_fashion_image": None,
             "visual_result_type": "no_confident_match",
+            "visual_search_issue": "verification_unavailable",
             "analysis": {"recommendation_products": recommendations},
             "rentzy_product": None,
             "rentzy_products": [],
             "recommendation_products": recommendations,
             "brand_confidence": 0.0,
-            "brand_decision_reason": "rerank_unavailable_ambiguous",
-            "reply_message": reply,
+            "brand_decision_reason": "catalog_embedding_verification_unavailable",
+            "reply_message": "",
             "suggested_options": None,
         }
 
@@ -122,7 +116,7 @@ class ProductVisionAnalyzer:
         try:
             fingerprint_match = catalog_fingerprint_service.match_image(clean_bytes)
         except Exception as exc:
-            logger.warning("  ├── [CatalogRetrieval:FingerprintUnavailable] %s", exc)
+            logger.warning("[CatalogRetrieval:FingerprintUnavailable] type=%s", type(exc).__name__)
             fingerprint_match = None
 
         if fingerprint_match:
@@ -181,8 +175,8 @@ class ProductVisionAnalyzer:
                 top_k=max(5, int(settings.CATALOG_RETRIEVAL_TOP_K)),
             )
         except Exception as exc:
-            logger.warning("  ├── [CatalogRetrieval:SearchUnavailable] %s", exc)
-            return self._build_fallback_response(str(exc))
+            logger.warning("[CatalogRetrieval:SearchUnavailable] type=%s", type(exc).__name__)
+            return self._build_fallback_response(type(exc).__name__)
 
         if candidates:
             top_score = float(candidates[0].score)
@@ -217,12 +211,29 @@ class ProductVisionAnalyzer:
                         item["fingerprint_image_url"] = candidate.matched_image_url
                         item["image_urls"] = [candidate.matched_image_url]
                         rerank_input.append(item)
-                    reranked = visual_product_reranker.rerank_products(
-                        image_bytes=clean_bytes,
-                        candidates=rerank_input,
-                        user_message=user_message,
-                        top_k=min(4, len(rerank_input)),
-                    )
+                    try:
+                        reranked = visual_product_reranker.rerank_products(
+                            image_bytes=clean_bytes,
+                            candidates=rerank_input,
+                            user_message=user_message,
+                            top_k=min(4, len(rerank_input)),
+                        )
+                    except Exception as exc:
+                        logger.warning("[CatalogRetrieval:VerificationError] type=%s", type(exc).__name__)
+                        return self._build_scored_recommendations(candidates, status="error")
+                    if reranked and any(item.get("is_clothing_image") is False for item in reranked):
+                        return {
+                            "is_fashion_image": False,
+                            "visual_result_type": "no_confident_match",
+                            "analysis": {"is_fashion_image": False, "recommendation_products": []},
+                            "rentzy_product": None,
+                            "rentzy_products": [],
+                            "recommendation_products": [],
+                            "brand_confidence": 0.0,
+                            "brand_decision_reason": "non_fashion_image",
+                            "reply_message": "",
+                            "suggested_options": None,
+                        }
                     rerank_status = getattr(reranked, "status", None)
                     if rerank_status is None:
                         rerank_status = (
@@ -231,7 +242,7 @@ class ProductVisionAnalyzer:
                             else "unusable"
                         )
                     if rerank_status != "verified" or not reranked or reranked[0].get("rerank_score") is None:
-                        return self._build_ambiguous_recommendations(candidates, status=rerank_status if rerank_status != "verified" else "unusable")
+                        return self._build_scored_recommendations(candidates, status=rerank_status if rerank_status != "verified" else "unusable")
                     if reranked and reranked[0].get("rerank_score") is not None:
                         selected = dict(reranked[0])
                         confidence = float(selected.get("rerank_score") or 0.0)
@@ -309,7 +320,7 @@ class ProductVisionAnalyzer:
                     image_url=image_url,
                 ) or {}
             except Exception as exc:
-                logger.warning("  ├── [GoogleLens:FallbackUnavailable] %s", exc)
+                logger.warning("[GoogleLens:FallbackUnavailable] type=%s", type(exc).__name__)
 
         lens_brand = lens_data.get("brand")
         if is_invalid_brand_name(lens_brand):
@@ -343,7 +354,7 @@ class ProductVisionAnalyzer:
             "recommendation_products": recommendation_products,
             "brand_confidence": float(lens_data.get("brand_confidence") or 0.0),
             "brand_decision_reason": "external_fallback_no_catalog_match",
-            "reply_message": self.format_analysis_reply(analysis),
+            "reply_message": "",
             "suggested_options": None,
         }
 
@@ -407,64 +418,9 @@ class ProductVisionAnalyzer:
             "rentzy_products": products,
             "brand_confidence": max(0.0, min(1.0, float(confidence))),
             "brand_decision_reason": decision_reason,
-            "reply_message": self.format_analysis_reply(analysis, articles=articles),
+            "reply_message": "",
             "suggested_options": None,
         }
-
-    def format_analysis_reply(
-        self,
-        analysis: Dict[str, Any],
-        articles: Optional[List[Dict[str, str]]] = None,
-    ) -> str:
-        """Format catalog confidence honestly for the chat UI."""
-        if not bool(analysis.get("is_fashion_image", True)):
-            description = analysis.get("non_fashion_description") or "hình ảnh không phải trang phục"
-            return (
-                f"Dạ Nàng ơi! Rentzy nhận thấy ảnh là **{description}**. "
-                "Nàng vui lòng gửi ảnh rõ nét có trang phục để Rentzy tìm mẫu nhé."
-            )
-
-        raw_brand = analysis.get("brand_or_designer")
-        brand = (
-            "Thiết kế may đo / Brand chưa công bố"
-            if not raw_brand or is_invalid_brand_name(raw_brand)
-            else raw_brand
-        )
-        model_name = analysis.get("model_name") or "Trang phục dạ hội / dự tiệc"
-        brand_line = f"• **Thương hiệu:** {brand}"
-
-        if analysis.get("model_is_unverified"):
-            model_line = f"• **Tên mẫu gợi ý từ Google Lens:** {model_name} (chưa xác minh với catalog Rentzy)"
-        else:
-            model_line = f"• **Mẫu thiết kế / BST:** {model_name}"
-
-        visual_result_type = analysis.get("visual_result_type") or (
-            "exact_match"
-            if (analysis.get("rentzy_product") or {}).get("is_exact_design_match")
-            else "similar_match"
-            if analysis.get("rentzy_product")
-            else "no_confident_match"
-        )
-        result_heading = {
-            "exact_match": "Đã tìm thấy đúng sản phẩm Rentzy",
-            "similar_match": "Sản phẩm tương tự tại Rentzy",
-            "no_confident_match": "Chưa tìm thấy kết quả đủ tin cậy",
-        }[visual_result_type]
-
-        lines = [
-            f"**{result_heading}**\n",
-            brand_line,
-            model_line,
-        ]
-        product = analysis.get("rentzy_product")
-        recommendation_products = analysis.get("recommendation_products") or []
-        if not product:
-            lines.append("Mình chưa xác nhận được mẫu này trong catalog Rentzy.")
-            if recommendation_products:
-                lines.append(
-                    "• **Gợi ý tham khảo:** Nàng có thể xem thêm một số thiết kế gần nhất trong catalog bên dưới."
-                )
-        return "\n".join(lines)
 
     @staticmethod
     def _build_fallback_response(error_msg: str) -> Dict[str, Any]:
@@ -472,12 +428,12 @@ class ProductVisionAnalyzer:
         return {
             "is_fashion_image": True,
             "visual_result_type": None,
+            "visual_search_issue": "retrieval_unavailable",
             "analysis": {},
+            "rentzy_product": None,
+            "rentzy_products": [],
             "recommendation_products": [],
-            "reply_message": (
-                "Dạ Rentzy đã nhận được hình ảnh nhưng hệ thống phân tích thị giác đang bận. "
-                "Nàng vui lòng thử lại sau giây lát nhé!"
-            ),
+            "reply_message": "",
             "suggested_options": None,
         }
 

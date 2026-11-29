@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional
 
 from app.services.rentzy_brands import normalize_brand_key
 from app.services.rentzy_catalog import rentzy_catalog_service
+from app.core.pii import redact_pii_for_llm
 
 logger = logging.getLogger(__name__)
 
@@ -90,16 +91,29 @@ def search_rentzy_catalog(
         category: Phân loại trang phục: "dress" (đầm/váy), "evening_dress" (đầm dạ hội), "skirt" (chân váy), "top" (áo), "pants" (quần). Bỏ trống nếu không rõ.
         limit: Số lượng sản phẩm tối đa cần lấy (mặc định 4).
     """
-    logger.info(
-        "  └── [ProductAgent:Tool] Kích hoạt search_rentzy_catalog(query='%s', min_price=%s, max_price=%s, size=%s, color=%s, category=%s, limit=%d)",
-        query,
-        min_price,
-        max_price,
-        size,
-        color,
-        category,
-        limit,
-    )
+    if not isinstance(query, str) or not query.strip() or len(query) > 200:
+        logger.warning("[ProductAgent:Tool] rejected=invalid_query")
+        return "Nàng vui lòng mô tả ngắn gọn mẫu trang phục muốn tìm ạ."
+    if redact_pii_for_llm(query) != query:
+        logger.warning("[ProductAgent:Tool] rejected=pii_in_query")
+        return "Nàng vui lòng mô tả trang phục mà không kèm thông tin liên hệ ạ."
+    try:
+        limit = max(1, min(4, int(limit)))
+        min_price = int(min_price) if min_price is not None else None
+        max_price = int(max_price) if max_price is not None else None
+    except (TypeError, ValueError, OverflowError):
+        logger.warning("[ProductAgent:Tool] rejected=invalid_numeric_filter")
+        return "Nàng vui lòng cho mình biết lại khoảng giá muốn tìm ạ."
+    if (min_price is not None and min_price < 0) or (max_price is not None and max_price < 0) or (
+        min_price is not None and max_price is not None and min_price > max_price
+    ):
+        logger.warning("[ProductAgent:Tool] rejected=invalid_price_range")
+        return "Khoảng giá Nàng chọn chưa hợp lệ, Nàng cho mình biết lại giúp mình ạ."
+    for value in (size, color, category):
+        if value is not None and (not isinstance(value, str) or len(value) > 40):
+            logger.warning("[ProductAgent:Tool] rejected=invalid_text_filter")
+            return "Tiêu chí tìm kiếm chưa hợp lệ, Nàng cho mình biết lại giúp mình ạ."
+    logger.info("[ProductAgent:Tool] search query_length=%d limit=%d", len(query), limit)
 
     try:
         products = find_rentzy_products(
@@ -125,14 +139,13 @@ def search_rentzy_catalog(
             sizes_str = ", ".join(p.get("available_sizes") or []) or "Chưa có thông tin size"
             formatted_lines.append(
                 f"{idx}. {p['name']} (Mã SKU: {p['product_id']})\n"
-                f"   - Giá thuê: {price_str} / gói 3 ngày\n"
-                f"   - Size có sẵn: {sizes_str}\n"
+                f"   - Giá thuê: {price_str}\n"
+                f"   - Size được liệt kê: {sizes_str}\n"
                 f"   - Màu sắc: {p.get('color') or 'Tiêu chuẩn'} | Phân loại: {p.get('category')}\n"
-                f"   - Mô tả thiết kế: {p.get('description') or 'Thiết kế cao cấp tại Rentzy'}"
             )
 
         return "\n".join(formatted_lines)
 
     except Exception as exc:
-        logger.error("  └── [ProductAgent:Tool:Error] Lỗi khi tìm kiếm catalog: %s", exc)
+        logger.error("[ProductAgent:Tool] catalog_error type=%s", type(exc).__name__)
         return "Tạm thời không thể kết nối tới cơ sở dữ liệu tủ đồ Rentzy."

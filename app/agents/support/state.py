@@ -20,3 +20,5 @@ class SupportAgentState(TypedDict):
     suggested_options: Optional[List[str]]
     need_clarification: bool
     handled_by: Optional[str]
+    collect_evidence: Optional[bool]
+    reply_evidence: Optional[Dict[str, Any]]

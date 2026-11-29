@@ -42,7 +42,7 @@ def run(state: Dict[str, Any]) -> Dict[str, Any]:
     """
     Entry point thực thi Product Agent từ Main Dialogue Graph (Supervisor).
     """
-    logger.info("  ┌── [ProductAgent:Start] Nhận việc từ Supervisor: '%s'", state.get("message"))
+    logger.info("[ProductAgent:Start] message_length=%d", len(state.get("message") or ""))
 
     sub_state: ProductAgentState = {
         "session_id": state["session_id"],
@@ -60,14 +60,17 @@ def run(state: Dict[str, Any]) -> Dict[str, Any]:
         "handled_by": "product_agent",
         "image_bytes": state.get("image_bytes"),
         "image_mime_type": state.get("image_mime_type"),
-        "focused_product": state.get("focused_product"),
         "is_first_turn": state.get("is_first_turn", False),
         "intent_detail": state.get("intent_detail"),
         "referenced_products": state.get("referenced_products") or [],
         "ambiguous_products": state.get("ambiguous_products") or [],
         "actions": [],
         "visual_result_type": state.get("visual_result_type"),
+        "visual_search_issue": state.get("visual_search_issue"),
         "recommendation_products": state.get("recommendation_products") or [],
+        "product_contexts": state.get("product_contexts") or [],
+        "reference_reason": state.get("reference_reason"),
+        "collect_evidence": state.get("collect_evidence", False),
     }
 
     result = product_graph.invoke(sub_state)
@@ -76,6 +79,7 @@ def run(state: Dict[str, Any]) -> Dict[str, Any]:
 
     return {
         "reply_message": result.get("reply_message", ""),
+        "reply_evidence": result.get("reply_evidence"),
         "sources": result.get("sources", []),
         "products": result.get("products"),
         "fallback_count": 0,
@@ -83,8 +87,8 @@ def run(state: Dict[str, Any]) -> Dict[str, Any]:
         "suggested_options": result.get("suggested_options"),
         "need_clarification": result.get("need_clarification", False),
         "handled_by": "product_agent",
-        "focused_product": result.get("focused_product"),
         "actions": result.get("actions") or [],
         "visual_result_type": result.get("visual_result_type"),
+        "visual_search_issue": result.get("visual_search_issue"),
         "recommendation_products": result.get("recommendation_products") or [],
     }

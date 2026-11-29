@@ -28,7 +28,7 @@ logger = logging.getLogger(__name__)
 
 
 @router.post("/upload-docx", summary="Tải lên và nạp tự động file Word (.docx) vào Knowledge Base")
-async def upload_docx_document(
+def upload_docx_document(
     file: UploadFile = File(..., description="File Word .docx của Rentzy"),
     topic: Optional[str] = Form(None, description="Chủ đề chính (tùy chọn ghi đè, VD: Chính sách, Gói thành viên)"),
     approver: Optional[str] = Form(None, description="Người phê duyệt (tùy chọn, mặc định: Rentzy Business Team)"),
@@ -48,7 +48,7 @@ async def upload_docx_document(
         )
 
     try:
-        raw_bytes = await file.read()
+        raw_bytes = file.file.read()
         if len(raw_bytes) == 0:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -107,7 +107,7 @@ async def upload_docx_document(
 
 
 @router.post("/upload-docx-batch", summary="Tải lên và nạp hàng loạt file Word (.docx) vào Knowledge Base")
-async def upload_docx_batch(
+def upload_docx_batch(
     files: List[UploadFile] = File(..., description="Danh sách các file Word .docx của Rentzy"),
     topic: Optional[str] = Form(None, description="Chủ đề chính (áp dụng chung nếu điền, để trống sẽ tự động nhận diện từ từng file)"),
     approver: Optional[str] = Form(None, description="Người phê duyệt (tùy chọn, mặc định: Rentzy Business Team)"),
@@ -142,7 +142,7 @@ async def upload_docx_batch(
             continue
 
         try:
-            raw_bytes = await file.read()
+            raw_bytes = file.file.read()
             if len(raw_bytes) == 0:
                 errors.append({
                     "filename": filename,
@@ -503,6 +503,9 @@ def sync_brands_endpoint(
     - Được bảo mật bằng phiên đăng nhập Admin.
     """
     from app.services.rentzy_brands import rentzy_brand_service
+    from app.services.sync_coordinator import sync_coordinator
+    if sync_coordinator.active():
+        return {"accepted": False, "reason": "other_sync_running", "active_sync": sync_coordinator.active()}
     if not rentzy_brand_service.claim_sync():
         current = rentzy_brand_service.sync_status()
         return {

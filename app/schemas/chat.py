@@ -54,7 +54,8 @@ class ChatResponse(BaseModel):
     intent: str = Field(..., description="Mã Intent nhận diện được (1 trong 14 mã)")
     intent_title: str = Field(..., description="Tên tiếng Việt hiển thị của Intent")
     confidence: float = Field(..., description="Độ tin cậy nhận diện Intent (0.00 -> 1.00)")
-    reply_message: str = Field(..., description="Câu trả lời phản hồi cho khách hàng")
+    reply_message: str = Field(..., min_length=1, description="Câu trả lời phản hồi cho khách hàng")
+    reply_error: Optional[str] = None
     visual_result_type: Optional[VisualResultType] = Field(
         default=None,
         description="Trạng thái kết quả tìm kiếm ảnh do backend xác định",
@@ -93,7 +94,10 @@ class SessionState(BaseModel):
         default_factory=list,
         description="Liên kết lượt hỏi của khách với các sản phẩm đã được backend xác định",
     )
+    last_product_fact_request: Optional[Dict[str, Any]] = None
     contact_invited: bool = False
+    pending_consultation_offer: Optional[Dict[str, Any]] = None
+    consultation_requested: bool = False
     user_profile: Optional[Dict[str, Any]] = None
     contact_capture: Dict[str, Any] = Field(
         default_factory=dict,
@@ -232,4 +236,5 @@ class ChatContactResponse(BaseModel):
     accepted: bool = True
     masked_phone: str
     reply_message: str
+    reply_error: Optional[str] = None
 

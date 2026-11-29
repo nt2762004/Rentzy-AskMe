@@ -121,11 +121,32 @@ ABBREVIATION_MAP: Dict[str, str] = {
     "nv": "nhân viên"
 }
 
-# 2. Ánh xạ Intent sang Topic CSDL (Overview agent truy xuất toàn bộ Qdrant với topic=None)
+# 2. Only policy questions may use the knowledge index.
 INTENT_TO_TOPIC_MAP: Dict[str, Optional[str]] = {
     IntentEnum.OVERVIEW.value: None,
-    IntentEnum.PRODUCT.value: "product_search",
+    IntentEnum.PRODUCT.value: None,
     IntentEnum.BOOKING.value: None,
     IntentEnum.SUPPORT.value: None,
     IntentEnum.FALLBACK.value: None,
 }
+
+
+POLICY_SUB_INTENTS = frozenset({
+    "deposit_policy", "deposit_refund", "rental_pricing",
+    "receive_and_return", "brand_import_policy", "membership_info",
+})
+
+
+def is_policy_question(message: str, sub_intent: Optional[str] = None) -> bool:
+    """Decide whether the policy knowledge index is relevant to a chat turn."""
+    if sub_intent in POLICY_SUB_INTENTS:
+        return True
+    if sub_intent in {"product_price", "product_search", "product_size", "product_price_size", "product_rental_duration"}:
+        return False
+    text = (message or "").casefold()
+    return any(term in text for term in (
+        "chính sách", "quy định", "quy chế", "điều khoản", "đặt cọc",
+        "hoàn cọc", "tiền cọc", "đổi trả", "bồi thường", "phí trễ",
+        "thời gian thuê", "giao nhận", "giặt ủi", "gói thành viên",
+        "quyền lợi gói", "membership",
+    ))

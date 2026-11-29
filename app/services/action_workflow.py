@@ -6,7 +6,6 @@ import logging
 from typing import Any, Callable, Dict, Optional
 
 from app.agents.product.prompts import (
-    VISUAL_SEARCH_GUIDANCE_REPLY,
     VISUAL_SEARCH_UPLOAD_ACTION,
 )
 from app.agents.overview.actions import handle_get_showroom_address
@@ -22,7 +21,7 @@ from app.core.actions import (
     ActionResult,
     PendingAction,
 )
-from app.services.contact_capture import build_contact_prompt, capture_contact
+from app.services.contact_capture import capture_contact
 from app.services.session import session_service
 from app.services.visual_contact_interest import visual_interest_product
 
@@ -38,7 +37,7 @@ def _handle_visual_search_guidance(
     return ActionResult(
         status="success",
         response_code="VISUAL_SEARCH_GUIDANCE_READY",
-        reply_message=VISUAL_SEARCH_GUIDANCE_REPLY,
+        reply_message="",
         actions=[dict(VISUAL_SEARCH_UPLOAD_ACTION)],
         action_name="show_visual_search_guidance",
     )
@@ -55,28 +54,32 @@ def _handle_visual_contact_offer(session_id: str, arguments: Dict[str, Any]) -> 
         return ActionResult(
             status="failed",
             response_code="VISUAL_CONTACT_NOT_ELIGIBLE",
-            reply_message="Nàng muốn hỏi thêm điều gì về mẫu trang phục đó ạ?",
+            reply_message="",
         )
     selected = {
         "product_id": str(product.get("product_id") or product.get("id")),
         "name": product.get("name"),
     }
     if session.has_contact_info and (session.user_profile or {}).get("phone"):
+        from app.services.consultation_export import enqueue_contact
+        profile = session.user_profile or {}
+        enqueue_contact(
+            session_id, phone=profile["phone"], name=profile.get("name"),
+            email=profile.get("email"), authorized=True,
+        )
+        session_service.mark_consultation_requested(session_id)
         return ActionResult(
             status="success",
             response_code="VISUAL_CONSULTATION_RECORDED",
-            reply_message=(
-                "Mình đã ghi nhận Nàng muốn được tư vấn về mẫu này. "
-                "Rentzy đã có thông tin liên hệ của Nàng; bộ phận chăm sóc khách hàng "
-                "sẽ xem nội dung trao đổi và liên hệ hỗ trợ Nàng ạ."
-            ),
+            reply_message="",
             data={"offer_contact": False, "product": selected},
         )
     session_service.mark_contact_invited(session_id)
     return ActionResult(
-        status="success",
-        response_code="VISUAL_CONTACT_OFFERED",
-        reply_message="Mình đã ghi nhận Nàng quan tâm mẫu này. Nếu muốn Rentzy tư vấn tiếp, Nàng có thể để lại số điện thoại bên dưới; mình sẽ chuyển nội dung trao đổi cho nhân viên ạ.",
+        status="requires_information",
+        response_code="VISUAL_CONTACT_INFO_REQUIRED",
+        missing_fields=["phone"],
+        reply_message="",
         data={"offer_contact": True, "product": selected},
     )
 
@@ -157,7 +160,7 @@ class ActionWorkflowService:
             return ActionResult(
                 status="failed",
                 response_code="ACTION_NOT_REGISTERED",
-                reply_message="Rentzy chưa hỗ trợ thao tác này ạ.",
+                reply_message="",
                 action_name=request.name,
             )
         if request.source == "ui" and not definition.allow_ui:
@@ -201,15 +204,6 @@ class ActionWorkflowService:
                 source=request.source,
             )
             session_service.set_pending_action(session_id, pending)
-            contact_result = capture_contact(
-                "",
-                existing_profile={
-                    "name": arguments.get("full_name"),
-                    "phone": arguments.get("phone"),
-                    "email": arguments.get("email"),
-                },
-                capture_pending=True,
-            )
             logger.info(
                 "[ActionWorkflow:Pending] ActionId=%s Action=%s Missing=%s",
                 pending.action_id,
@@ -220,7 +214,7 @@ class ActionWorkflowService:
                 status="requires_information",
                 response_code="CUSTOMER_IDENTITY_REQUIRED",
                 missing_fields=missing,
-                reply_message=build_contact_prompt(contact_result),
+                reply_message="",
                 action_name=request.name,
             )
 
@@ -287,7 +281,7 @@ class ActionWorkflowService:
                     if captured.invalid_phone else "CUSTOMER_IDENTITY_REQUIRED"
                 ),
                 missing_fields=missing,
-                reply_message=build_contact_prompt(captured),
+                reply_message="",
                 action_name=pending.name,
             )
 
@@ -344,14 +338,14 @@ class ActionWorkflowService:
             if pending:
                 pending.status = "failed"
                 session_service.set_pending_action(session_id, pending)
-            logger.exception(
-                "[ActionWorkflow:Rejected] Action=%s Reason=handler_error",
-                definition.name,
+            logger.error(
+                "[ActionWorkflow:Rejected] Action=%s Reason=handler_error Type=%s",
+                definition.name, type(exc).__name__,
             )
             return ActionResult(
                 status="failed",
                 response_code="ACTION_EXECUTION_FAILED",
-                reply_message="Rentzy chưa thể hoàn tất thao tác này. Nàng vui lòng thử lại sau nhé ạ.",
+                reply_message="",
                 action_name=definition.name,
                 data={"error_type": type(exc).__name__},
             )
@@ -366,7 +360,7 @@ class ActionWorkflowService:
         return ActionResult(
             status="failed",
             response_code="ACTION_REJECTED",
-            reply_message="Rentzy chưa thể thực hiện thao tác này ạ.",
+            reply_message="",
             action_name=action_name,
         )
 

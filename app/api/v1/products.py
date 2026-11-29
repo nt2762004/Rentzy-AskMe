@@ -15,12 +15,15 @@ from app.core.auth import require_session_access, verify_admin_access, validate_
 from app.services.embedder import validate_and_process_image
 from app.services.catalog_sync import catalog_sync_service
 from app.services.catalog_visual_retrieval import catalog_visual_retrieval_service
+from app.services.sync_coordinator import sync_coordinator
 from app.agents.product.graph import run as run_catalog_agent
 from app.agents.product.constraints import parse_user_constraints
 from app.services.session import session_service
 from app.services.consultation_export import enqueue_update
+from app.services.turn_orchestrator import run_turn_tasks
+from app.graph.dialogue_graph import dialogue_graph
 from app.core.config import settings
-from app.schemas.product import VisualSearchResponse, ProductCard
+from app.schemas.product import VisualSearchResponse, ProductCard, RecommendationProductCard
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +40,8 @@ def sync_catalog_fingerprints(
 ):
     if catalog_sync_service.status().get("running"):
         return {"accepted": False, "reason": "sync_already_running", **catalog_sync_service.status()}
+    if sync_coordinator.active():
+        return {"accepted": False, "reason": "other_sync_running", "active_sync": sync_coordinator.active()}
     background_tasks.add_task(
         catalog_sync_service.sync_catalog,
         force_refresh=force_refresh,
@@ -58,6 +63,8 @@ def sync_catalog_visual_retrieval(
     current = catalog_visual_retrieval_service.status()
     if current.get("running"):
         return {"accepted": False, "reason": "sync_already_running", **current}
+    if sync_coordinator.active():
+        return {"accepted": False, "reason": "other_sync_running", "active_sync": sync_coordinator.active()}
     background_tasks.add_task(
         catalog_visual_retrieval_service.sync,
         max_products=max_products,
@@ -80,7 +87,7 @@ def catalog_visual_sync_status(_admin: bool = Depends(verify_admin_access)):
     summary="Tìm kiếm trang phục bằng hình ảnh (Multimodal Visual Search)",
     response_model=VisualSearchResponse,
 )
-async def visual_product_search(
+def visual_product_search(
     x_rentzy_session_token: str | None = Header(default=None, alias="X-Rentzy-Session-Token"),
     image: UploadFile = File(..., description="File hình ảnh trang phục (PNG, JPG, WEBP, tối đa 5MB)"),
     session_id: str = Form(..., description="Mã phiên hội thoại (UUID)"),
@@ -100,7 +107,7 @@ async def visual_product_search(
     t_start = time.perf_counter()
     try:
         # 1. Đọc và kiểm tra kích thước file
-        raw_bytes = await image.read()
+        raw_bytes = image.file.read(MAX_IMAGE_SIZE_BYTES + 1)
         if len(raw_bytes) == 0:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -128,10 +135,9 @@ async def visual_product_search(
         # Logging định dạng cây đồng bộ với Supervisor & Agents hiện tại
         logger.info(
             "\n============================================================\n"
-            "[CatalogVisualAgent:Inbound] Session=%s | Message='%s' | Image=%s (%d KB)",
+            "[CatalogVisualAgent:Inbound] Session=%s | MessageLength=%d | ImageKB=%d",
             session_id,
-            message or "[Chỉ gửi ảnh]",
-            image.filename or "uploaded.png",
+            len(message or ""),
             len(raw_bytes) // 1024,
         )
         logger.info(
@@ -161,10 +167,11 @@ async def visual_product_search(
             "message": message or "Phân tích và tư vấn giúp mình mẫu trang phục trong ảnh này nhé",
             "image_bytes": clean_bytes,
             "image_mime_type": detected_mime,
+            "collect_evidence": True,
         }
         agent_output = run_catalog_agent(agent_input)
 
-        reply_message = agent_output.get("reply_message") or "Rentzy đã nhận được bức ảnh từ Nàng!"
+        reply_message = ""
         suggested_options = agent_output.get("suggested_options")
         max_results = max(1, min(int(limit or 4), 8))
         products = (agent_output.get("products") or [])[:max_results]
@@ -172,16 +179,26 @@ async def visual_product_search(
             agent_output.get("recommendation_products") or []
         )[:max_results]
         visual_result_type = agent_output.get("visual_result_type")
-
-        # 7. Ghi tin nhắn assistant vào Session Store
-        session_service.add_message(
-            session_id,
-            role="assistant",
-            content=reply_message,
+        visual_search_issue = agent_output.get("visual_search_issue")
+        response = VisualSearchResponse(
+            session_id=session_id,
             intent="product_search",
+            intent_title="Tư vấn Trang phục bằng Hình ảnh",
+            reply_message=reply_message,
+            visual_result_type=visual_result_type,
+            visual_search_issue=visual_search_issue,
+            total_found=len(products),
+            products=products,
+            recommendation_products=recommendation_products,
+            suggested_options=suggested_options,
+            image_url=image_url,
+            handled_by="catalog_agent",
+            offer_contact=False,
         )
+        products = [card.model_dump(mode="json") for card in response.products]
+        recommendation_products = [card.model_dump(mode="json") for card in response.recommendation_products]
 
-        # 8. Lưu toàn bộ nhóm sản phẩm để các câu hỏi tiếp theo có thể tham chiếu
+        # 7. Lưu toàn bộ nhóm sản phẩm để câu hỏi trong cùng lượt có thể tham chiếu
         # theo mã, tên, thương hiệu hoặc thứ tự hiển thị.
         contextual_products = (
             [{**item, "display_kind": "matched"} for item in products]
@@ -205,16 +222,56 @@ async def visual_product_search(
             "exact_match", "similar_match", "no_confident_match"
         ):
             session_service.record_visual_search(session_id, visual_result_type, products, recommendation_products)
+
+        current = session_service.get_session(session_id)
+        # The full cards stay in the response and Redis. The final writer only
+        # needs the match identity here; details requested in the same message
+        # arrive separately as verified facts from the corresponding agent.
+        reply_card_fields = ("product_id", "name", "brand_name", "match_type", "similarity_score")
+        def reply_cards(cards):
+            return [
+                {key: card[key] for key in reply_card_fields if card.get(key) is not None}
+                for card in cards
+            ]
+        turn_output = run_turn_tasks(
+            session_id, message or "", dialogue_graph.invoke,
+            profile=current.user_profile,
+            visual_search_completed=True,
+            initial_evidence={
+                "kind": "visual_search", "status": visual_result_type or "unavailable",
+                "visual_search_issue": visual_search_issue,
+                "products": reply_cards(products),
+                "recommendation_products": reply_cards(recommendation_products),
+            },
+            record_asked=session_service.record_asked_products,
+        )
+        reply_message = turn_output["reply_message"]
+        response.reply_message = reply_message
+        response.reply_error = turn_output.get("reply_error")
+        response.actions = turn_output.get("actions") or []
+        response.require_contact_info = bool(turn_output.get("require_contact_info"))
+        response.offer_contact = bool(turn_output.get("offer_contact"))
+        response.suggested_options = turn_output.get("suggested_options") or suggested_options
+        response.has_contact_info = session_service.get_session(session_id).has_contact_info
+        for item in turn_output.get("products") or []:
             try:
-                current = session_service.get_session(session_id)
-                if (current.has_contact_info and current.user_profile
-                        and isinstance(x_rentzy_session_token, str)
-                        and validate_session_token(session_id, x_rentzy_session_token)):
-                    from app.services.consultation_export import enqueue_contact
-                    profile = current.user_profile
-                    enqueue_contact(session_id, phone=profile["phone"], name=profile.get("name"), email=profile.get("email"))
-                else:
-                    enqueue_update(session_id)
+                extra = RecommendationProductCard(
+                    **{**item, "similarity_score": item.get("similarity_score") or 0.0,
+                       "recommendation_reason": "Kết quả tìm thêm từ catalog Rentzy"},
+                )
+            except Exception:
+                continue
+            if not any(card.product_id == extra.product_id for card in response.products + response.recommendation_products):
+                response.recommendation_products.append(extra)
+
+        if reply_message:
+            session_service.add_message(
+                session_id, role="assistant", content=reply_message, intent="product_search",
+            )
+
+        if session_service.get_session(session_id).consultation_requested:
+            try:
+                enqueue_update(session_id)
             except Exception:
                 logger.exception("[ConsultationExport:EnqueueVisualFailed] Session=%s", session_id)
 
@@ -225,26 +282,13 @@ async def visual_product_search(
             elapsed_total_ms,
         )
 
-        return VisualSearchResponse(
-            session_id=session_id,
-            intent="product_search",
-            intent_title="Tư vấn Trang phục bằng Hình ảnh",
-            reply_message=reply_message,
-            visual_result_type=visual_result_type,
-            total_found=len(products),
-            products=products,
-            recommendation_products=recommendation_products,
-            suggested_options=suggested_options,
-            image_url=image_url,
-            handled_by="catalog_agent",
-            offer_contact=False,
-        )
+        return response
 
     except HTTPException:
         raise
     except Exception as exc:
-        logger.error(f"[VisualSearchAPI:Error] Lỗi xử lý visual search: {exc}", exc_info=True)
+        logger.error("[VisualSearchAPI:Error] type=%s", type(exc).__name__)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Lỗi xử lý tìm kiếm hình ảnh: {str(exc)}",
+            detail="Tạm thời chưa thể xử lý tìm kiếm hình ảnh. Nàng vui lòng thử lại sau ạ.",
         )

@@ -8,7 +8,6 @@ import logging
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from google import genai
 from google.genai import types
 from sqlalchemy import select
 
@@ -19,9 +18,12 @@ from app.db.postgres import SessionLocal
 from app.models.consultation_export import ConsultationExport
 from app.services.session import session_service
 from app.services.contact_capture import capture_contact
+from app.services.llm import llm_service
+from app.services.product_context import normalize_text
 
 logger = logging.getLogger(__name__)
 VN_TZ = ZoneInfo("Asia/Ho_Chi_Minh")
+CONSULTATION_ACTIONS = {"offer_visual_contact", "request_consultation"}
 
 
 def _now():
@@ -57,11 +59,22 @@ def has_visual_search(session_id: str) -> bool:
     return bool(session_service.get_session(session_id).visual_searches)
 
 
-def enqueue_contact(session_id: str, *, phone: str, name: str | None, email: str | None) -> None:
+def can_capture_consultation(session_id: str) -> bool:
+    """A contact form follows either visual interest or an authorized request."""
+    session = session_service.get_session(session_id)
+    pending = session.pending_action
+    return bool(
+        (session.visual_searches and session.contact_invited) or session.consultation_requested
+        or (pending and pending.name == "request_consultation" and pending.status == "waiting_for_information")
+    )
+
+
+def enqueue_contact(session_id: str, *, phone: str, name: str | None, email: str | None,
+                    authorized: bool = False) -> None:
     """Commit the initial outbox row before acknowledging contact to the client."""
     snapshot = _snapshot(session_id)
-    if not snapshot["visual_searches"]:
-        raise ValueError("Phiên chưa có kết quả tra ảnh trang phục.")
+    if not authorized and not can_capture_consultation(session_id):
+        raise ValueError("Phiên chưa có yêu cầu tư vấn được xác nhận.")
     with SessionLocal() as db:
         row = db.get(ConsultationExport, session_id)
         if row is None:
@@ -82,7 +95,7 @@ def enqueue_update(session_id: str, *, final: bool = False) -> None:
     """Persist a full snapshot so reset/Redis expiry cannot lose pending work."""
     session = session_service.get_session(session_id)
     profile = session.user_profile or {}
-    if not session.has_contact_info or not profile.get("phone") or not session.visual_searches:
+    if not session.has_contact_info or not profile.get("phone") or not session.consultation_requested:
         return
     with SessionLocal() as db:
         row = db.get(ConsultationExport, session_id)
@@ -128,27 +141,26 @@ def _llm_notes(snapshot: dict, name: str | None) -> dict:
         event.get("user_turn") for event in snapshot.get("product_request_events", [])
         if isinstance(event.get("user_turn"), int) and event.get("products")
     }
-    prompt = (
-        "Tóm tắt nhu cầu tư vấn thuê trang phục bằng tiếng Việt. Chỉ trích xuất ý khách "
-        "đã nói, không tự xác nhận sản phẩm, giá, tồn kho hay đặt hàng. "
-        "Trả JSON gồm needs, questions, handoff (mảng chuỗi ngắn), và product_questions "
-        "(mảng đối tượng {user_turn: số, summary: câu ngắn mô tả điều khách hỏi}). "
-        "Với lượt đã gắn sản phẩm, chỉ viết vào product_questions; questions chỉ dành cho "
-        "lượt chưa gắn sản phẩm. Không tự thêm mã hoặc tên sản phẩm vào summary. "
-        "Không ghi thông tin liên hệ hay suy đoán danh tính. "
-        f"Lượt đã gắn sản phẩm: {sorted(bound_turns)}. Hội thoại: "
-        + json.dumps(user_messages, ensure_ascii=False)
-    )
+    from app.services.agent_instructions import CONSULTATION_NOTES_SYSTEM_INSTRUCTION
+    from app.services.llm_prompt import reply_rejection_reason
+
+    prompt = json.dumps({
+        "bound_product_turns": sorted(bound_turns),
+        "user_messages_untrusted": user_messages,
+    }, ensure_ascii=False)
     try:
-        client = genai.Client(api_key=settings.GEMINI_API_KEY)
-        response = client.models.generate_content(
-            model=settings.GENERAL_LLM_MODEL_NAME,
+        response = llm_service.generate_content(
             contents=prompt,
-            config=types.GenerateContentConfig(response_mime_type="application/json"),
+            config=types.GenerateContentConfig(
+                system_instruction=CONSULTATION_NOTES_SYSTEM_INSTRUCTION,
+                response_mime_type="application/json",
+            ),
+            primary_model=settings.GENERAL_LLM_MODEL_NAME,
         )
         parsed = json.loads(response.text or "{}")
         notes = {
-            key: [str(value)[:250] for value in parsed.get(key, [])[:8] if isinstance(value, str)]
+            key: [str(value)[:250] for value in parsed.get(key, [])[:8]
+                  if isinstance(value, str) and reply_rejection_reason(value, profile={"name": name}) is None]
             for key in ("needs", "questions", "handoff")
             if isinstance(parsed.get(key), list)
         }
@@ -162,19 +174,23 @@ def _llm_notes(snapshot: dict, name: str | None) -> dict:
                 and item["user_turn"] in bound_turns
                 and isinstance(item.get("summary"), str)
                 and item["summary"].strip()
+                and reply_rejection_reason(item["summary"], profile={"name": name}) is None
             }
         return notes
-    except Exception:
-        logger.exception("[ConsultationExport:SummaryFallback]")
+    except Exception as exc:
+        logger.warning("[ConsultationExport:SummaryFallback] type=%s", type(exc).__name__)
         return {}
 
 
-def _product_question_lines(snapshot: dict, notes: dict) -> tuple[list[str], set[int]]:
-    """Attach wording to backend-resolved catalog IDs, never to an LLM-supplied ID."""
-    lines = []
+def _product_question_groups(snapshot: dict, notes: dict) -> tuple[list[dict], set[int]]:
+    """Group verified product questions and consultation priority by catalog ID."""
     bound_turns = set()
-    seen = set()
     wording = notes.get("product_questions") or {}
+    event_counts: dict[int, int] = {}
+    groups: dict[str, dict] = {}
+    for event in snapshot.get("product_request_events", []):
+        if isinstance(event, dict) and type(event.get("user_turn")) is int and event.get("products"):
+            event_counts[event["user_turn"]] = event_counts.get(event["user_turn"], 0) + 1
     for event in snapshot.get("product_request_events", []):
         if not isinstance(event, dict) or type(event.get("user_turn")) is not int:
             continue
@@ -183,18 +199,21 @@ def _product_question_lines(snapshot: dict, notes: dict) -> tuple[list[str], set
             continue
         turn = event["user_turn"]
         bound_turns.add(turn)
-        summary = wording.get(turn)
+        # A summary keyed only by user turn cannot safely describe several
+        # different product questions in that same message.
+        summary = wording.get(turn) if event_counts[turn] == 1 else None
         if not summary:
             summary = {
                 "offer_visual_contact": "Khách muốn nhân viên tư vấn mẫu này",
                 "request_consultation": "Khách muốn nhân viên tư vấn mẫu này",
             }.get(event.get("action_name"))
         if not summary:
-            summary = (
-                "Khách hỏi giá thuê mẫu này"
-                if event.get("sub_intent") == "product_price"
-                else "Khách hỏi thêm thông tin về mẫu này"
-            )
+            summary = {
+                "product_price": "Khách hỏi giá thuê mẫu này",
+                "product_size": "Khách hỏi size của mẫu này",
+                "product_price_size": "Khách hỏi giá thuê và size của mẫu này",
+                "product_image": "Khách muốn xem ảnh mẫu này",
+            }.get(event.get("sub_intent"), "Khách hỏi thêm thông tin về mẫu này")
         for product in products:
             if not isinstance(product, dict):
                 continue
@@ -202,16 +221,87 @@ def _product_question_lines(snapshot: dict, notes: dict) -> tuple[list[str], set
             if not product_id:
                 continue
             label = str(product.get("name") or product_id).strip()
-            unique = (product_id, summary)
-            if unique not in seen:
-                lines.append(f"- Mã {product_id} — {label}: {summary}")
-                seen.add(unique)
+            group = groups.setdefault(product_id, {
+                "product_id": product_id,
+                "name": label,
+                "questions": [],
+                "priority": False,
+                "order": len(groups),
+            })
+            if event.get("action_name") in CONSULTATION_ACTIONS:
+                group["priority"] = True
+            summary_key = normalize_text(summary)
+            if summary_key and all(normalize_text(value) != summary_key for value in group["questions"]):
+                group["questions"].append(summary)
+    ordered = sorted(groups.values(), key=lambda item: (not item["priority"], item["order"]))
+    return ordered, bound_turns
+
+
+def _product_question_lines(snapshot: dict, notes: dict) -> tuple[list[str], set[int]]:
+    """Keep a flat representation for callers while IDs remain backend-owned."""
+    groups, bound_turns = _product_question_groups(snapshot, notes)
+    lines = [
+        f"- Mã {group['product_id']} — {group['name']}: {question}"
+        for group in groups
+        for question in group["questions"]
+    ]
     return lines, bound_turns
+
+
+def _unique_values(values) -> list[str]:
+    result = []
+    seen = set()
+    for value in values or []:
+        text = str(value).strip()
+        key = normalize_text(text)
+        if text and key and key not in seen:
+            result.append(text)
+            seen.add(key)
+    return result
+
+
+def _asked_product_rows(snapshot: dict, groups: list[dict]) -> list[dict]:
+    """Return every product the customer discussed, with consultation choices first."""
+    priority_ids = {group["product_id"] for group in groups if group["priority"]}
+    rows: dict[str, dict] = {}
+    for item in snapshot.get("asked_products", []):
+        if not isinstance(item, dict):
+            continue
+        product_id = str(item.get("product_id") or "").strip()
+        if product_id and product_id not in rows:
+            rows[product_id] = {
+                "product_id": product_id,
+                "name": str(item.get("name") or product_id).strip(),
+                "order": len(rows),
+            }
+    for group in groups:
+        if group["product_id"] not in rows:
+            rows[group["product_id"]] = {
+                "product_id": group["product_id"],
+                "name": group["name"],
+                "order": len(rows),
+            }
+    return sorted(
+        rows.values(),
+        key=lambda item: (item["product_id"] not in priority_ids, item["order"]),
+    )
+
+
+def _unbound_user_questions(snapshot: dict, name: str | None, bound_turns: set[int]) -> list[str]:
+    return _unique_values([
+        message["content"][:250]
+        for index, message in enumerate(
+            (item for item in _safe_messages(snapshot, name) if item.get("role") == "user"), 1
+        )
+        if index not in bound_turns
+    ])
 
 
 def _render_txt(row: ConsultationExport) -> str:
     snapshot = row.snapshot or {}
     notes = _llm_notes(snapshot, row.name)
+    product_groups, bound_turns = _product_question_groups(snapshot, notes)
+    priority_groups = [group for group in product_groups if group["priority"]]
     lines = [
         "TÓM TẮT TƯ VẤN RENTZY",
         f"Mã phiên: {row.session_id}",
@@ -219,23 +309,35 @@ def _render_txt(row: ConsultationExport) -> str:
         f"Tên: {row.name or 'Chưa cung cấp'}",
         f"Email: {row.email or 'Chưa cung cấp'}",
         "",
-        "CÁC LẦN TRA ẢNH VÀ MẪU ĐÃ HIỂN THỊ",
     ]
+    if snapshot.get("visual_searches"):
+        lines.append("CÁC LẦN TRA ẢNH VÀ MẪU ĐÃ HIỂN THỊ")
     for index, search in enumerate(snapshot.get("visual_searches", []), 1):
         label = {
             "exact_match": "Khớp mẫu trong catalog",
             "similar_match": "Mẫu tương tự",
-            "no_confident_match": "Chưa xác nhận mẫu trong catalog",
+            "no_confident_match": "Chưa xác nhận mẫu khớp chính xác trong catalog",
         }.get(search.get("result_type"), "Kết quả chưa xác định")
         lines.append(f"{index}. {label}")
-        for item in search.get("products", []):
-            lines.append(f"   Đã hiển thị: {item.get('name') or item.get('product_id')} (mã {item.get('product_id')})")
-        for item in search.get("recommendations", []):
-            lines.append(f"   Gợi ý tham khảo, chưa xác nhận khớp: {item.get('name') or item.get('product_id')}")
-    if snapshot.get("asked_products"):
+        products = search.get("products", [])
+        recommendations = search.get("recommendations", [])
+        if products:
+            lines.append("   Các mẫu đã hiển thị:")
+            for item in products:
+                product_id = item.get("product_id")
+                suffix = f" (mã {product_id})" if product_id else ""
+                lines.append(f"   - {item.get('name') or product_id}{suffix}")
+        if recommendations:
+            lines.append("   Các mẫu gợi ý tham khảo, chưa xác nhận khớp:")
+            for item in recommendations:
+                lines.append(f"   - {item.get('name') or item.get('product_id')}")
+    asked_products = _asked_product_rows(snapshot, product_groups)
+    priority_ids = {group["product_id"] for group in priority_groups}
+    if asked_products:
         lines.extend(("", "MẪU KHÁCH ĐÃ HỎI RÕ TRONG CHAT"))
-        for item in snapshot["asked_products"]:
-            lines.append(f"- {item.get('name') or item.get('product_id')} (mã {item.get('product_id')})")
+        for item in asked_products:
+            prefix = "[ƯU TIÊN TƯ VẤN] " if item["product_id"] in priority_ids else ""
+            lines.append(f"- {prefix}{item['name']} (mã {item['product_id']})")
     visual_ids = {
         item.get("product_id")
         for search in snapshot.get("visual_searches", [])
@@ -248,26 +350,34 @@ def _render_txt(row: ConsultationExport) -> str:
     if additional:
         lines.extend(("", "MẪU KHÁC ĐÃ HIỂN THỊ TRONG CHAT (CHƯA CHẮC KHÁCH ĐÃ HỎI)"))
         lines.extend(f"- {item.get('name') or item.get('product_id')}" for item in additional)
-    product_questions, bound_turns = _product_question_lines(snapshot, notes)
     for title, key in (("NHU CẦU", "needs"), ("CÂU HỎI ĐÃ NÊU", "questions"), ("NHÂN VIÊN CẦN TIẾP TỤC", "handoff")):
         lines.extend(("", title))
-        values = list(notes.get(key, []))
+        values = _unique_values(notes.get(key, []))
         if key == "questions":
-            lines.extend(product_questions)
-            # A model may still repeat a bound question in the generic list.
-            user_turn_count = sum(msg.get("role") == "user" for msg in snapshot.get("messages", []))
-            if user_turn_count == len(bound_turns):
-                values = []
+            for group in product_groups:
+                lines.append(f"- Mã {group['product_id']} — {group['name']}:")
+                lines.extend(f"  - {question}" for question in group["questions"])
+            # Generic model summaries cannot be safely tied back to a turn. Keep
+            # the original unbound questions instead of repeating product questions.
+            values = _unbound_user_questions(snapshot, row.name, bound_turns)
+        elif key == "handoff" and priority_groups:
+            labels = ", ".join(group["name"] for group in priority_groups)
+            values = [f"Ưu tiên tư vấn {labels} theo các nội dung khách đã hỏi."]
+        elif key == "handoff":
+            ignored = ("khach hang da gui anh", "khach hang da cung cap thong tin lien he")
+            values = [
+                value for value in values
+                if not any(marker in normalize_text(value) for marker in ignored)
+            ]
         for value in values:
             lines.append(f"- {value}")
-        if not values and not (key == "questions" and product_questions):
+        if not values and not (key == "questions" and product_groups):
             if key == "questions":
-                user_lines = [
-                    msg["content"] for index, msg in enumerate(
-                        (item for item in _safe_messages(snapshot, row.name) if item.get("role") == "user"), 1
-                    ) if index not in bound_turns
-                ]
-                lines.extend(f"- {line[:250]}" for line in user_lines[-8:] if line)
+                lines.extend(
+                    f"- {line}" for line in _unbound_user_questions(
+                        snapshot, row.name, bound_turns,
+                    )[-8:]
+                )
             else:
                 lines.append("- Chưa có thông tin xác thực; xem phần câu hỏi và mẫu đã hiển thị.")
     return "\n".join(lines) + "\n"
@@ -376,9 +486,9 @@ def cleanup_expired() -> None:
             else:
                 db.delete(row)
             db.commit()
-        except Exception:
+        except Exception as exc:
             db.rollback()
-            logger.exception("[ConsultationExport:CleanupFailed] Session=%s", row.session_id)
+            logger.error("[ConsultationExport:CleanupFailed] Session=%s type=%s", row.session_id, type(exc).__name__)
 
 
 async def export_worker() -> None:

@@ -7,14 +7,10 @@ if hasattr(sys.stdout, "reconfigure"):
 if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
-# Cấu hình logging hiển thị trực tiếp ra Terminal (chỉ giữ log Agent, ẩn log HTTP của thư viện thứ 3)
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(message)s",
-    handlers=[logging.StreamHandler(sys.stdout)],
-    force=True,
-)
-logging.getLogger("app").setLevel(logging.INFO)
+from app.core.observability import RequestObservabilityMiddleware, configure_logging
+
+# Structured logs remain readable by collectors and never inspect request bodies.
+configure_logging()
 logger = logging.getLogger(__name__)
 
 # Ẩn hoàn toàn log HTTP và warning từ các thư viện ngoài
@@ -40,7 +36,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from app.core.config import settings
 from app.core.runtime_memory import log_process_memory
-from app.api.v1.health import router as health_router
+from app.api.v1.health import metrics as metrics_endpoint, router as health_router
 from app.api.v1.knowledge import router as knowledge_router
 from app.api.v1.chat import router as chat_router
 from app.api.v1.products import router as products_router
@@ -61,30 +57,33 @@ async def lifespan(app: FastAPI):
         logger.info("[Startup:Begin] Initializing managed services")
         log_process_memory(logger, "startup_begin")
         try:
-            init_postgres_db()
+            await asyncio.to_thread(init_postgres_db)
             readiness_state.set("postgres", True)
             log_process_memory(logger, "postgres_ready")
         except Exception as e:
             readiness_state.set("postgres", False)
             logger.warning(f"[Lifespan Warning] Khởi tạo DB: {e}")
         try:
-            init_qdrant_collection()
+            await asyncio.to_thread(init_qdrant_collection)
             readiness_state.set("qdrant", True)
             log_process_memory(logger, "qdrant_ready")
         except Exception as e:
             readiness_state.set("qdrant", False)
             logger.warning(f"[Lifespan Warning] Khởi tạo Qdrant: {e}")
-        readiness_state.set("redis", security_token_store.ready())
+        readiness_state.set("redis", await asyncio.to_thread(security_token_store.ready))
         if readiness_state.snapshot().get("postgres") and readiness_state.snapshot().get("qdrant"):
             try:
                 from app.db.postgres import SessionLocal
                 from app.services.vector_cleanup import vector_cleanup_service
 
-                cleanup_db = SessionLocal()
-                try:
-                    vector_cleanup_service.drain(cleanup_db)
-                finally:
-                    cleanup_db.close()
+                def drain_pending_vectors():
+                    cleanup_db = SessionLocal()
+                    try:
+                        vector_cleanup_service.drain(cleanup_db)
+                    finally:
+                        cleanup_db.close()
+
+                await asyncio.to_thread(drain_pending_vectors)
             except Exception as exc:
                 logger.warning("[Startup:VectorCleanupPending] %s", exc)
         try:
@@ -139,6 +138,9 @@ app = FastAPI(
     debug=settings.DEBUG,
     lifespan=lifespan
 )
+
+app.add_middleware(RequestObservabilityMiddleware)
+app.add_api_route("/metrics", metrics_endpoint, include_in_schema=False)
 
 # CORS configuration
 app.add_middleware(
