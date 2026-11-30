@@ -2,18 +2,17 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict
-
 from app.agents.overview.prompts import SHOWROOM_ADDRESS, SHOWROOM_MAPS_URL
 from app.core.actions import ActionResult
+from app.core.tools import EmptyToolInput, ToolExecutionContext
 
 
 def handle_get_showroom_address(
-    session_id: str,
-    arguments: Dict[str, Any],
+    context: ToolExecutionContext,
+    tool_input: EmptyToolInput,
 ) -> ActionResult:
     """Return the authoritative showroom location without another LLM call."""
-    del session_id, arguments
+    del context, tool_input
     return ActionResult(
         status="success",
         response_code="SHOWROOM_ADDRESS_READY",

@@ -1,12 +1,14 @@
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from typing import Optional
+from typing import Literal, Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 class Settings(BaseSettings):
     ENVIRONMENT: str = "development"
     PROJECT_NAME: str = "Rentzy Knowledge Base API"
     DEBUG: bool = False
+    LOG_FORMAT: Literal["auto", "pretty", "json"] = "auto"
+    LOG_LEVEL: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
     API_V1_STR: str = "/api/v1"
     CORS_ALLOWED_ORIGINS: str = "http://localhost:8000,http://127.0.0.1:8000"
 
@@ -101,6 +103,8 @@ class Settings(BaseSettings):
     BRAND_CACHE_VERSION_CHECK_SECONDS: int = 60
     BRAND_SYNC_STALE_SECONDS: int = 300
     ENABLE_CATALOG_FINGERPRINT: bool = True
+    ENABLE_UNIFIED_PRODUCT_TOOL_GRAPH: bool = True
+    ENABLE_UNIFIED_VISUAL_TOOL: bool = True
     CATALOG_SYNC_ON_STARTUP: bool = False
     CATALOG_SYNC_MAX_WORKERS: int = 2
     CATALOG_SYNC_MAX_IMAGE_BYTES: int = 8 * 1024 * 1024
@@ -196,6 +200,12 @@ class Settings(BaseSettings):
                 )
 
         if self.is_production:
+            # New graph paths are local/test opt-in by default. Production must
+            # explicitly set a flag before rollout; code defaults never enable it.
+            if "ENABLE_UNIFIED_PRODUCT_TOOL_GRAPH" not in self.model_fields_set:
+                self.ENABLE_UNIFIED_PRODUCT_TOOL_GRAPH = False
+            if "ENABLE_UNIFIED_VISUAL_TOOL" not in self.model_fields_set:
+                self.ENABLE_UNIFIED_VISUAL_TOOL = False
             if not self.SESSION_AUTH_ENFORCED:
                 raise ValueError("SESSION_AUTH_ENFORCED must be true in production")
             gate_password = str(self.ADMIN_PASSWORD or "").strip()

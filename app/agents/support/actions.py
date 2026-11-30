@@ -2,54 +2,55 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict
-
 from app.agents.support.contact import (
     build_call_support_action,
     build_open_zalo_action,
 )
 from app.core.actions import ActionResult
+from app.core.tools import EmptyToolInput, ToolExecutionContext
 
 
 def handle_get_support_hotline(
-    session_id: str,
-    arguments: Dict[str, Any],
+    context: ToolExecutionContext,
+    tool_input: EmptyToolInput,
 ) -> ActionResult:
-    del session_id, arguments
+    del context, tool_input
     return ActionResult(
         status="success",
         response_code="SUPPORT_HOTLINE_READY",
-        reply_message="",
+        reply_message="Bạn có thể gọi hotline Rentzy bằng nút bên dưới.",
         actions=[build_call_support_action()],
         action_name="get_support_hotline",
     )
 
 
 def handle_get_zalo_support(
-    session_id: str,
-    arguments: Dict[str, Any],
+    context: ToolExecutionContext,
+    tool_input: EmptyToolInput,
 ) -> ActionResult:
-    del session_id, arguments
+    del context, tool_input
     return ActionResult(
         status="success",
         response_code="SUPPORT_ZALO_READY",
-        reply_message="",
+        reply_message="Bạn có thể liên hệ Rentzy qua Zalo bằng nút bên dưới.",
         actions=[build_open_zalo_action()],
         action_name="get_zalo_support",
     )
 
 
 def handle_request_consultation(
-    session_id: str,
-    arguments: Dict[str, Any],
+    context: ToolExecutionContext,
+    tool_input: EmptyToolInput,
 ) -> ActionResult:
     from app.services.consultation_export import enqueue_contact
     from app.services.session import session_service
 
     # The action workflow has already verified the session identity. Persist
     # the handoff before returning a success result to the customer.
+    del tool_input
+    session_id = context.session_id
     session = session_service.get_session(session_id)
-    profile = session.user_profile or {}
+    profile = context.verified_identity
     already_queued_on_resume = bool(
         session.consultation_requested and session.pending_action
         and session.pending_action.name == "request_consultation"

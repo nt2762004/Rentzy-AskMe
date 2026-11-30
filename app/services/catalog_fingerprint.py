@@ -13,6 +13,7 @@ from threading import RLock
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from app.core.config import settings
+from app.core.observability import log_agent_event
 from app.core.runtime_memory import process_rss_mb
 from app.db.postgres import SessionLocal
 from app.models.product_visual_fingerprint import ProductVisualFingerprint
@@ -412,7 +413,11 @@ class CatalogFingerprintService:
         try:
             ranked = self._rank_image(image_bytes, entries)
         except Exception as exc:
-            logger.warning("[CatalogFingerprint:RecallError] Khong the tao recall shortlist: %s", exc)
+            log_agent_event(
+                logger, "tool_result", "catalog_fingerprint_recall_failed",
+                level=logging.WARNING, tool="catalog_fingerprint",
+                result_status="failed", reason=type(exc).__name__,
+            )
             return ()
 
         limit = max(1, top_k or settings.CATALOG_FINGERPRINT_RECALL_TOP_K)
@@ -436,17 +441,12 @@ class CatalogFingerprintService:
                 break
 
         if candidates:
-            logger.info(
-                "  ├── [CatalogFingerprint:Recall] Top=%s",
-                [
-                    {
-                        "product": candidate.product.get("product_id"),
-                        "brand": candidate.product.get("brand_name"),
-                        "distance": candidate.distance,
-                        "regions": candidate.matched_regions,
-                    }
-                    for candidate in candidates[:6]
-                ],
+            log_agent_event(
+                logger, "tool_result", "catalog_fingerprint_recall_completed",
+                tool="catalog_fingerprint",
+                result_status="success", candidates=len(candidates),
+                product_id=candidates[0].product.get("product_id"),
+                distance=candidates[0].distance,
             )
         return tuple(candidates)
 
@@ -478,7 +478,11 @@ class CatalogFingerprintService:
         try:
             ranked = self._rank_image(image_bytes, entries)
         except Exception as exc:
-            logger.warning("[CatalogFingerprint:QueryError] Không thể tạo perceptual hash: %s", exc)
+            log_agent_event(
+                logger, "tool_result", "catalog_fingerprint_query_failed",
+                level=logging.WARNING, tool="catalog_fingerprint",
+                result_status="failed", reason=type(exc).__name__,
+            )
             return None
         if not ranked:
             return None
@@ -500,12 +504,11 @@ class CatalogFingerprintService:
             )
         )
         if not verified:
-            logger.info(
-                "  ├── [CatalogFingerprint:Rejected] Best=%d Regions=%d RunnerUp=%d Entries=%d",
-                best_distance,
-                best_region_matches,
-                runner_distance,
-                len(entries),
+            log_agent_event(
+                logger, "tool_result", "catalog_fingerprint_not_matched",
+                tool="catalog_fingerprint", result_status="not_matched",
+                distance=best_distance, matched_regions=best_region_matches,
+                candidates=len(entries),
             )
             return None
 
@@ -517,13 +520,11 @@ class CatalogFingerprintService:
         products = self._products(winning_entries)
         if not products:
             return None
-        logger.info(
-            "  ├── [CatalogFingerprint:Matched] Product=%s Brand=%s Distance=%d Regions=%d RunnerUp=%d",
-            products[0].get("product_id"),
-            products[0].get("brand_name"),
-            best_distance,
-            best_region_matches,
-            runner_distance,
+        log_agent_event(
+            logger, "tool_result", "catalog_fingerprint_candidate_found",
+            tool="catalog_fingerprint", result_status="candidate",
+            product_id=products[0].get("product_id"), distance=best_distance,
+            matched_regions=best_region_matches,
         )
         return CatalogFingerprintMatch(
             product=products[0],

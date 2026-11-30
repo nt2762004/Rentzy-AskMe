@@ -66,10 +66,19 @@ def safe_reply_fallback() -> str:
 
 
 def _approved_urls(value: Any) -> set[str]:
-    """Only links to Rentzy catalog pages supplied by backend facts may be repeated."""
+    """Return exact links that authoritative backend evidence allows us to repeat."""
     approved = {item.rstrip("/") for item in _PUBLIC_OUTPUT_URLS}
     if isinstance(value, Mapping):
         for key, item in value.items():
+            if key == "available_actions" and isinstance(item, (list, tuple)):
+                for action in item:
+                    if not isinstance(action, Mapping) or not action.get("type"):
+                        continue
+                    action_url = action.get("url")
+                    if isinstance(action_url, str):
+                        parsed = urlsplit(action_url)
+                        if parsed.scheme == "https" and parsed.hostname:
+                            approved.add(action_url.rstrip("/"))
             if key in {"product_detail_url", "detail_url", "map_url", "source_url", "url"} and isinstance(item, str):
                 parsed = urlsplit(item)
                 host = (parsed.hostname or "").lower()
@@ -80,6 +89,55 @@ def _approved_urls(value: Any) -> set[str]:
         for item in value:
             approved.update(_approved_urls(item))
     return approved
+
+
+def _product_image_template_reply(evidence: Sequence[Mapping[str, Any]]) -> str | None:
+    """Render an image replay from grounded session data without involving the LLM."""
+    if len(evidence) != 1:
+        return None
+    item = evidence[0]
+    if item.get("kind") != "product_image" or item.get("status") != "shown":
+        return None
+
+    product = item.get("product")
+    raw_name = product.get("name") if isinstance(product, Mapping) else None
+    name = " ".join(raw_name.split()) if isinstance(raw_name, str) else ""
+    # Product media belongs to the structured card, never to reply prose. If a
+    # catalog label contains markup/contact/URL-like content, keep the template
+    # useful without echoing that untrusted display value.
+    unsafe_name = (
+        len(name) > 160
+        or bool(_UNSAFE_MARKUP_RE.search(name))
+        or bool(_OUTPUT_URL_RE.search(name))
+        or bool(_OUTPUT_EMAIL_RE.search(name))
+        or bool(_OUTPUT_PHONE_RE.search(name))
+    )
+    if name and not unsafe_name:
+        return f"Đây là ảnh của mẫu {name} mà bạn vừa xem."
+    return "Đây là ảnh mẫu bạn vừa xem."
+
+
+def _authoritative_template_reply(evidence: Sequence[Mapping[str, Any]]) -> str | None:
+    """Use backend prose when the complete turn has a deterministic response."""
+    product_image_reply = _product_image_template_reply(evidence)
+    if product_image_reply:
+        return product_image_reply
+
+    replies: list[str] = []
+    for item in evidence:
+        if (
+            item.get("kind") != "action_result"
+            or item.get("status") != "success"
+            or item.get("response_mode") != "template"
+        ):
+            return None
+        reply = item.get("template_reply")
+        if not isinstance(reply, str) or not reply.strip():
+            return None
+        normalized = reply.strip()
+        if normalized not in replies:
+            replies.append(normalized)
+    return "\n\n".join(replies) if replies else None
 
 
 def _check_output_safety(reply: str, evidence: Sequence[Mapping[str, Any]]) -> None:
@@ -136,6 +194,10 @@ def write_reply(
     selected = list(evidence)
     if not selected:
         raise ReplyWriterError("no_evidence")
+    template_reply = _authoritative_template_reply(selected)
+    if template_reply:
+        _check_output_safety(template_reply, selected)
+        return template_reply
     instruction = _INSTRUCTIONS.get(agent, GENERAL_SYSTEM_INSTRUCTION) + (
         " Trả lời toàn bộ yêu cầu theo thứ tự bằng những dữ kiện được cung cấp cho lượt này. "
         "Dữ kiện thiếu hoặc chưa xác minh thì nói rõ điều chưa biết. "

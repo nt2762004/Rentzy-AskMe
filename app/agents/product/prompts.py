@@ -12,6 +12,7 @@ LIQUIDATION_URL = "https://rentzy.vn/all-categories"
 
 PRODUCT_SUB_INTENTS: Dict[str, str] = {
     "product_search":      "Tìm kiếm mẫu váy/đầm theo màu sắc, size, dịp tiệc cưới/dạ hội",
+    "product_overview":    "Hỏi thông tin tổng quan của một sản phẩm cụ thể đã hiển thị",
     "product_price":       "Hỏi giá thuê hoặc giá mua sản phẩm cụ thể",
     "product_rental_duration": "Hỏi thời hạn áp dụng cho giá thuê của một sản phẩm cụ thể",
     "rent_vs_liquidation": "Tư vấn nên thuê hay mua thanh lý dựa trên số lần mặc",
@@ -30,6 +31,10 @@ PRODUCT_SUB_INTENT_FOCUS: Dict[str, str] = {
         "Nếu đã có mẫu được backend xác định, chỉ nêu giá thuê của chính mẫu đó từ dữ liệu catalog. "
         "Không suy diễn khoảng giá chung hoặc yêu cầu khách gửi lại ảnh/tên mẫu đã xác định. "
         "Nếu chưa có giá được xác thực, nói rõ chưa có giá để báo chính xác."
+    ),
+    "product_overview": (
+        "Chỉ giới thiệu mẫu đã được backend xác định và chỉ dùng các trường catalog được cung cấp. "
+        "Không suy đoán thương hiệu, mô tả, giá, size hoặc tình trạng còn hàng."
     ),
     "rent_vs_liquidation": (
         "Hãy tư vấn giải pháp tối ưu cho Nàng dựa trên số lần mặc:\n"

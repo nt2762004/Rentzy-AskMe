@@ -34,3 +34,8 @@ class ProductAgentState(TypedDict):
     reference_reason: Optional[str]
     collect_evidence: Optional[bool]
     reply_evidence: Optional[Dict[str, Any]]
+    reply_evidence_items: Optional[List[Dict[str, Any]]]
+    operation_type: Optional[str]
+    tool_call: Optional[Dict[str, Any]]
+    tool_result: Optional[Dict[str, Any]]
+    tool_evidence: Optional[Dict[str, Any]]

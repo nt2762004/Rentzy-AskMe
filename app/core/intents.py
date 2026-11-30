@@ -141,7 +141,7 @@ def is_policy_question(message: str, sub_intent: Optional[str] = None) -> bool:
     """Decide whether the policy knowledge index is relevant to a chat turn."""
     if sub_intent in POLICY_SUB_INTENTS:
         return True
-    if sub_intent in {"product_price", "product_search", "product_size", "product_price_size", "product_rental_duration"}:
+    if sub_intent in {"product_overview", "product_price", "product_search", "product_size", "product_price_size", "product_rental_duration"}:
         return False
     text = (message or "").casefold()
     return any(term in text for term in (

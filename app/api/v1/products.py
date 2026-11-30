@@ -23,6 +23,7 @@ from app.services.consultation_export import enqueue_update
 from app.services.turn_orchestrator import run_turn_tasks
 from app.graph.dialogue_graph import dialogue_graph
 from app.core.config import settings
+from app.core.observability import log_agent_event, set_trace_session
 from app.schemas.product import VisualSearchResponse, ProductCard, RecommendationProductCard
 
 logger = logging.getLogger(__name__)
@@ -104,7 +105,12 @@ def visual_product_search(
     6. Trả về danh sách thẻ sản phẩm cùng câu trả lời tư vấn tự nhiên.
     """
     require_session_access(session_id, x_rentzy_session_token)
+    set_trace_session(session_id)
     t_start = time.perf_counter()
+    log_agent_event(
+        logger, "inbound", "visual_search_received",
+        message_chars=len(message or ""), has_image=True,
+    )
     try:
         # 1. Đọc và kiểm tra kích thước file
         raw_bytes = image.file.read(MAX_IMAGE_SIZE_BYTES + 1)
@@ -132,25 +138,18 @@ def visual_product_search(
         # 3. Trích xuất ràng buộc bổ sung từ text (nếu có)
         constraints = parse_user_constraints(message)
 
-        # Logging định dạng cây đồng bộ với Supervisor & Agents hiện tại
-        logger.info(
-            "\n============================================================\n"
-            "[CatalogVisualAgent:Inbound] Session=%s | MessageLength=%d | ImageKB=%d",
-            session_id,
-            len(message or ""),
-            len(raw_bytes) // 1024,
+        log_agent_event(
+            logger, "preprocess", "image_validated",
+            image_kb=len(clean_bytes) // 1024,
+            duration_ms=round((time.perf_counter() - t_start) * 1000, 2),
         )
-        logger.info(
-            "  ├── [VisualSearch:Constraints] Ngân sách: %s | Size: %s | Màu: %s | Danh mục: %s",
-            f"<= {constraints['max_price']:,}đ" if constraints['max_price'] else "Tất cả",
-            constraints["size"] or "Tất cả",
-            constraints["color"] or "Tất cả",
-            constraints["category"] or "Tất cả",
+        log_agent_event(
+            logger, "decision", "visual_constraints_parsed",
+            has_constraints=any(constraints.get(key) for key in ("min_price", "max_price", "size", "color", "category")),
         )
 
         # 4. Xử lý ảnh trực tiếp trong bộ nhớ (Zero-Disk Storage)
         # Không lưu file ảnh vào ổ đĩa máy chủ nhằm tối ưu deploy trên Cloud/Container (Render/Vercel)
-        logger.info("  ├── [VisualSearch:Memory] Đã nạp ảnh thành công (%d KB) -> Xử lý trực tiếp trong RAM (Zero-Disk)", len(clean_bytes) // 1024)
         image_url: Optional[str] = None
 
         # 5. Ghi tin nhắn user vào Session Store
@@ -276,10 +275,11 @@ def visual_product_search(
                 logger.exception("[ConsultationExport:EnqueueVisualFailed] Session=%s", session_id)
 
         elapsed_total_ms = (time.perf_counter() - t_start) * 1000
-        logger.info(
-            "  └── [CatalogVisualAgent:Done] Hoàn tất qua CatalogAgent sau %.1fms\n"
-            "============================================================",
-            elapsed_total_ms,
+        log_agent_event(
+            logger, "outbound", "visual_search_response_ready",
+            result_status=visual_result_type or "unavailable",
+            products=len(response.products), recommendations=len(response.recommendation_products),
+            reply_chars=len(reply_message), duration_ms=round(elapsed_total_ms, 2),
         )
 
         return response

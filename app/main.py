@@ -7,10 +7,15 @@ if hasattr(sys.stdout, "reconfigure"):
 if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
+from app.core.config import settings
 from app.core.observability import RequestObservabilityMiddleware, configure_logging
 
 # Structured logs remain readable by collectors and never inspect request bodies.
-configure_logging()
+configure_logging(
+    settings.LOG_LEVEL,
+    format_name=settings.LOG_FORMAT,
+    environment=settings.ENVIRONMENT,
+)
 logger = logging.getLogger(__name__)
 
 # Ẩn hoàn toàn log HTTP và warning từ các thư viện ngoài
@@ -34,7 +39,6 @@ for noisy in [
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from app.core.config import settings
 from app.core.runtime_memory import log_process_memory
 from app.api.v1.health import metrics as metrics_endpoint, router as health_router
 from app.api.v1.knowledge import router as knowledge_router

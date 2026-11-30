@@ -2406,12 +2406,15 @@
       </div>
     `;
 
-    if (replyMessage || visualResultType || productsHtml || recommendationProductsHtml ||
+    const hasVisibleResponse = Boolean(
+      replyMessage || visualResultType || productsHtml || recommendationProductsHtml ||
         (Array.isArray(data.actions) && data.actions.length) ||
-        (Array.isArray(data.suggested_options) && data.suggested_options.length)) {
+        (Array.isArray(data.suggested_options) && data.suggested_options.length)
+    );
+    if (hasVisibleResponse) {
       appendRenderedMessage(`<div class="rw-msg rw-msg-bot">${inner}</div>`);
     }
-    if (data.reply_error) appendServiceError();
+    if (data.reply_error && !hasVisibleResponse) appendServiceError();
 
   }
 
