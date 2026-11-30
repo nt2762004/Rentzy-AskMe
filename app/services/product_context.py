@@ -100,6 +100,21 @@ def catalog_rental_duration_sub_intent(message: str) -> Optional[str]:
     return "product_rental_duration" if asks_period and refers_to_item_or_price else None
 
 
+def catalog_overview_sub_intent(message: str) -> Optional[str]:
+    """Recognize a request for verified details about an already displayed item."""
+    text = normalize_text(message)
+    if re.search(r"\b(?:tim|kiem|goi y|loc|cho xem|muon mua|muon thue)\b", text):
+        return None
+    refers_to_item = bool(re.search(
+        r"\b(?:mau|san pham|vay|dam|ao|bo|cai|chiec)\b", text,
+    ))
+    asks_overview = bool(
+        re.search(r"\b(?:thong tin|chi tiet|gioi thieu|mo ta)\b", text)
+        or re.search(r"\b(?:nhu the nao|the nao|ra sao|nhu nao)\b", text)
+    )
+    return "product_overview" if refers_to_item and asks_overview else None
+
+
 def normalize_product(product: Dict[str, Any], *, position: int) -> Dict[str, Any]:
     item = dict(product or {})
     item["result_position"] = int(item.get("result_position") or position)

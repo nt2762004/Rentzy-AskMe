@@ -6,11 +6,119 @@ import logging
 from contextvars import ContextVar
 from typing import Any, Dict, List, Optional
 
+from pydantic import Field, model_validator
+
+from app.core.tools import ToolExecutionContext, ToolInput, ToolResult
 from app.services.rentzy_brands import normalize_brand_key
 from app.services.rentzy_catalog import rentzy_catalog_service
 from app.core.pii import redact_pii_for_llm
+from app.services.session import session_service
 
 logger = logging.getLogger(__name__)
+
+
+class CatalogSearchInput(ToolInput):
+    query: str = Field(min_length=1, max_length=200)
+    min_price: Optional[int] = Field(default=None, ge=0)
+    max_price: Optional[int] = Field(default=None, ge=0)
+    size: Optional[str] = Field(default=None, max_length=40)
+    color: Optional[str] = Field(default=None, max_length=40)
+    category: Optional[str] = Field(default=None, max_length=40)
+    limit: int = Field(default=4, ge=1, le=4)
+
+    @model_validator(mode="after")
+    def validate_search(self):
+        if self.min_price is not None and self.max_price is not None:
+            if self.min_price > self.max_price:
+                raise ValueError("min_price must not exceed max_price")
+        if redact_pii_for_llm(self.query) != self.query:
+            raise ValueError("query must not contain contact information")
+        return self
+
+
+class ProductDetailInput(ToolInput):
+    product_id: str = Field(pattern=r"^[0-9]{1,20}$")
+
+
+def _collect_grounded_product_ids(value: Any) -> set[str]:
+    grounded: set[str] = set()
+    if isinstance(value, dict):
+        for key in ("product_id", "id"):
+            candidate = value.get(key)
+            if candidate is not None and str(candidate).isdigit():
+                grounded.add(str(candidate))
+        for nested in value.values():
+            grounded.update(_collect_grounded_product_ids(nested))
+    elif isinstance(value, (list, tuple)):
+        for nested in value:
+            grounded.update(_collect_grounded_product_ids(nested))
+    return grounded
+
+
+def handle_search_catalog(
+    context: ToolExecutionContext,
+    tool_input: CatalogSearchInput,
+) -> ToolResult:
+    """Return structured catalog data from Rentzy's authoritative API."""
+
+    del context
+    try:
+        products = find_rentzy_products(**tool_input.model_dump(exclude_none=True))
+    except Exception:
+        return ToolResult(
+            status="service_unavailable",
+            response_code="TOOL_PROVIDER_UNAVAILABLE",
+            provider="rentzy_catalog",
+        )
+    _last_tool_products.set(tuple(dict(item) for item in products))
+    return ToolResult(
+        status="success",
+        response_code="CATALOG_SEARCH_COMPLETED" if products else "CATALOG_SEARCH_EMPTY",
+        data={"products": products, "count": len(products)},
+        provider="rentzy_catalog",
+    )
+
+
+def handle_get_product_detail(
+    context: ToolExecutionContext,
+    tool_input: ProductDetailInput,
+) -> ToolResult:
+    """Read a product only when its ID was previously grounded by the backend."""
+
+    requested_id = str(tool_input.product_id)
+    grounded_ids = set(context.grounded_product_ids)
+    if requested_id not in grounded_ids:
+        session = session_service.get_session(context.session_id)
+        grounded_ids.update(_collect_grounded_product_ids(
+            [
+                getattr(session, "product_contexts", []),
+                getattr(session, "visual_searches", []),
+            ]
+        ))
+    if requested_id not in grounded_ids:
+        return ToolResult(
+            status="rejected",
+            response_code="PRODUCT_ID_NOT_GROUNDED",
+        )
+    try:
+        detail = rentzy_catalog_service.get_product_by_id(int(requested_id))
+    except Exception:
+        return ToolResult(
+            status="service_unavailable",
+            response_code="TOOL_PROVIDER_UNAVAILABLE",
+            provider="rentzy_catalog",
+        )
+    if not detail or str(detail.get("product_id")) != requested_id:
+        return ToolResult(
+            status="failed",
+            response_code="PRODUCT_DETAIL_NOT_FOUND",
+        )
+    return ToolResult(
+        status="success",
+        response_code="PRODUCT_DETAIL_FOUND",
+        data={"product": detail},
+        provider="rentzy_catalog",
+    )
 
 # Bộ đệm lưu trữ danh sách sản phẩm gần nhất mà tool tìm thấy
 _last_tool_products: ContextVar[tuple[Dict[str, Any], ...]] = ContextVar(

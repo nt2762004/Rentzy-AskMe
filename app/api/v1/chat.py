@@ -18,7 +18,7 @@ from app.core.intents import INTENT_CATALOG
 from app.core.actions import ActionRequest
 from app.core.auth import issue_session_token, require_session_access, revoke_session_token, validate_session_token
 from app.core.config import settings
-from app.core.observability import record_failure
+from app.core.observability import log_agent_event, record_failure, set_trace_session
 from app.services.action_workflow import action_workflow_service
 from app.services.consultation_export import can_capture_consultation, enqueue_contact, enqueue_update
 from app.services.contact_capture import capture_contact
@@ -276,6 +276,12 @@ def chat_with_askme(
     - Tin nhắn tự do qua LLM; client_action rõ nghĩa đi thẳng vào backend Action Workflow.
     - Backend quản lý pending action và xác thực dữ liệu khách hàng trước khi thực thi.
     """
+    set_trace_session(req.session_id)
+    log_agent_event(
+        logger, "inbound", "chat_request_received",
+        message_chars=len(req.message or ""),
+        source="ui_action" if req.client_action else "message",
+    )
     require_session_access(req.session_id, x_rentzy_session_token)
     try:
         active_session_id = req.session_id
@@ -308,11 +314,10 @@ def chat_with_askme(
             except Exception:
                 logger.exception("[ConsultationExport:ActionEnqueueFailed] Session=%s", active_session_id)
             intent_info = INTENT_CATALOG.get(intent_code, {})
-            logger.info(
-                "[Chat:UIAction] Session=%s Action=%s Status=%s ReplyWriter=True",
-                active_session_id,
-                req.client_action,
-                action_result.status,
+            log_agent_event(
+                logger, "outbound", "ui_action_completed",
+                tool=req.client_action, result_status=action_result.status,
+                reply_chars=len(action_reply), agent="action_workflow",
             )
             return ChatResponse(
                 session_id=active_session_id,
@@ -339,6 +344,11 @@ def chat_with_askme(
             reply, reply_error = _reply_contract(reply, reply_error)
             _record_contact_confirmation(active_session_id, reply)
             enqueue_update(active_session_id)
+            log_agent_event(
+                logger, "outbound", "contact_capture_completed",
+                intent="support", agent="support", reply_chars=len(reply),
+                result_status="success",
+            )
             return ChatResponse(session_id=active_session_id, intent="support", intent_title="Thông tin liên hệ",
                                 confidence=1.0, reply_message=reply, reply_error=reply_error,
                                 has_contact_info=True, identity_updated=True)
@@ -399,6 +409,13 @@ def chat_with_askme(
                     enqueue_update(active_session_id)
                 except Exception:
                     logger.exception("[ConsultationExport:IdentityUpdateFailed] Session=%s", active_session_id)
+            log_agent_event(
+                logger, "outbound", "identity_flow_completed",
+                intent=identity_flow.intent,
+                agent=("action_workflow" if current.pending_action else "customer_identity_service"),
+                reply_chars=len(identity_reply),
+                result_status="success",
+            )
             return ChatResponse(
                 session_id=active_session_id,
                 intent=identity_flow.intent,
@@ -453,11 +470,10 @@ def chat_with_askme(
 
         handled_by = graph_output.get("handled_by", "supervisor")
         actions = list(graph_output.get("actions") or [])
-        logger.info(
-            "[Supervisor:Outbound] Hoàn tất | Handled By: [%s] | Reply Length: %d chars\n"
-            "============================================================",
-            handled_by,
-            len(reply),
+        log_agent_event(
+            logger, "outbound", "chat_response_ready",
+            agent=handled_by, intent=intent_code,
+            reply_chars=len(reply), result_status="failed" if reply_error else "success",
         )
 
         return ChatResponse(

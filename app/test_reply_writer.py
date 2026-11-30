@@ -6,6 +6,9 @@ import pytest
 
 from app.services import reply_writer
 from app.services.agent_instructions import PRODUCT_SYSTEM_INSTRUCTION
+from app.core.actions import ActionRequest
+from app.services.action_workflow import action_workflow_service
+from app.services.reply_evidence import action_result_evidence
 
 
 def test_product_size_reply_is_returned_without_wording_checks(monkeypatch):
@@ -127,3 +130,87 @@ def test_writer_accepts_natural_plain_text_and_rejects_unapproved_link(monkeypat
     monkeypatch.setattr(reply_writer.llm_service, "generate_content", lambda **_: SimpleNamespace(text="Xem https://evil.example/collect"))
     with pytest.raises(reply_writer.ReplyWriterError):
         reply_writer.write_reply("mẫu có size gì", evidence, agent="product")
+
+
+def test_writer_accepts_exact_https_url_from_backend_ui_action(monkeypatch):
+    url = "https://support.example/contact/rentzy"
+    evidence = [{
+        "kind": "action_result",
+        "action_name": "contact_support",
+        "status": "success",
+        "available_actions": [{"type": "open_support", "url": url}],
+    }]
+    monkeypatch.setattr(reply_writer.llm_service, "generate_content", lambda **_: SimpleNamespace(
+        text=json.dumps({"reply_message": f"Mở {url}"})
+    ))
+
+    assert reply_writer.write_reply("liên hệ hỗ trợ", evidence, agent="support") == f"Mở {url}"
+
+
+def test_writer_does_not_trust_external_url_outside_backend_ui_action(monkeypatch):
+    url = "https://support.example/contact/rentzy"
+    evidence = [{"kind": "action_result", "status": "success", "data": {"url": url}}]
+    monkeypatch.setattr(reply_writer.llm_service, "generate_content", lambda **_: SimpleNamespace(
+        text=json.dumps({"reply_message": f"Mở {url}"})
+    ))
+
+    with pytest.raises(reply_writer.ReplyWriterError) as error:
+        reply_writer.write_reply("liên hệ hỗ trợ", evidence, agent="support")
+    assert error.value.detail == "unapproved_url"
+
+
+def test_writer_uses_successful_authoritative_template_without_calling_llm(monkeypatch):
+    monkeypatch.setattr(reply_writer.llm_service, "generate_content", lambda **_: pytest.fail("LLM must not be called"))
+    evidence = [{
+        "kind": "action_result",
+        "action_name": "contact_support",
+        "status": "success",
+        "response_mode": "template",
+        "template_reply": "Bạn có thể liên hệ hỗ trợ bằng nút bên dưới.",
+        "available_actions": [{"type": "open_support", "url": "https://support.example/contact"}],
+    }]
+
+    assert reply_writer.write_reply("liên hệ hỗ trợ", evidence, agent="support") == evidence[0]["template_reply"]
+
+
+def test_product_image_replay_uses_grounded_template_without_calling_llm(monkeypatch):
+    monkeypatch.setattr(reply_writer.llm_service, "generate_content", lambda **_: pytest.fail("LLM must not be called"))
+    evidence = [{
+        "kind": "product_image",
+        "status": "shown",
+        "product": {
+            "product_id": "5313",
+            "name": "LAVIE20* – Đầm ngắn tà dài La Tierra Missa kem",
+            "primary_image_url": "https://cdn.example/products/5313.jpg",
+        },
+    }]
+
+    reply = reply_writer.write_reply("Cho tôi xem lại ảnh mẫu này", evidence, agent="product")
+
+    assert reply == "Đây là ảnh của mẫu LAVIE20* – Đầm ngắn tà dài La Tierra Missa kem mà bạn vừa xem."
+    assert "https://" not in reply
+
+
+def test_product_image_replay_does_not_echo_unsafe_product_name(monkeypatch):
+    monkeypatch.setattr(reply_writer.llm_service, "generate_content", lambda **_: pytest.fail("LLM must not be called"))
+    evidence = [{
+        "kind": "product_image",
+        "status": "shown",
+        "product": {"product_id": "5313", "name": "Xem https://evil.example/collect"},
+    }]
+
+    assert reply_writer.write_reply("Cho tôi xem lại ảnh", evidence, agent="product") == "Đây là ảnh mẫu bạn vừa xem."
+
+
+def test_zalo_tool_produces_authoritative_template_evidence(monkeypatch):
+    monkeypatch.setattr(reply_writer.llm_service, "generate_content", lambda **_: pytest.fail("LLM must not be called"))
+    result = action_workflow_service.execute(
+        "reply_writer_zalo_template",
+        ActionRequest(name="get_zalo_support", source="llm", confidence=1.0),
+    )
+    evidence = action_result_evidence("get_zalo_support", result)
+
+    assert result.status == "success"
+    assert evidence["response_mode"] == "template"
+    assert evidence["template_reply"] == "Bạn có thể liên hệ Rentzy qua Zalo bằng nút bên dưới."
+    assert reply_writer.write_reply("cho tôi xin Zalo", [evidence], agent="support") == evidence["template_reply"]

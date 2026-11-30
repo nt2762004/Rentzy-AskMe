@@ -8,7 +8,12 @@ from app.agents.product import nodes
 from app.graph import dialogue_graph as graph
 from app.services import rentzy_catalog, reply_writer
 from app.services.classifier import IntentClassificationResult, SUB_INTENTS
-from app.services.product_context import catalog_size_sub_intent, catalog_price_sub_intent, catalog_rental_duration_sub_intent
+from app.services.product_context import (
+    catalog_overview_sub_intent,
+    catalog_price_sub_intent,
+    catalog_rental_duration_sub_intent,
+    catalog_size_sub_intent,
+)
 from app.services.session import SessionService
 
 
@@ -178,7 +183,7 @@ def test_size_followup_handles_unknown_and_multiple_products(monkeypatch):
 
 
 def test_classifier_size_vocabulary_and_latest_reference_resolution(monkeypatch):
-    assert {"product_size", "product_price_size"} <= SUB_INTENTS["product"]
+    assert {"product_overview", "product_size", "product_price_size"} <= SUB_INTENTS["product"]
     monkeypatch.setattr(SessionService, "_init_redis", lambda self: None)
     service = SessionService()
     monkeypatch.setattr(graph, "session_service", service)
@@ -218,6 +223,55 @@ def test_catalog_fact_guard_blocks_llm_hallucination_on_size_question(monkeypatc
     assert evidence["facts"][0]["sizes_current"] == ["M"]
 
 
+def test_catalog_overview_guard_returns_only_verified_catalog_facts(monkeypatch):
+    monkeypatch.setattr(SessionService, "_init_redis", lambda self: None)
+    service = SessionService()
+    monkeypatch.setattr(graph, "session_service", service)
+    service.add_product_context(
+        "chat-overview-guard",
+        [{"product_id": "5313", "name": "AZURE1"}],
+        source="visual_search",
+    )
+    monkeypatch.setattr(graph.intent_classifier, "classify", lambda *_, **__: (_ for _ in ()).throw(
+        AssertionError("explicit product overview questions must not depend on LLM classification")
+    ))
+    monkeypatch.setattr(nodes.rentzy_catalog_service, "get_product_by_id", lambda _: {
+        **_detail(),
+        "brand_name": "Azureway Golf",
+        "category": "Chân váy golf",
+        "description": "<p>Chân váy golf co giãn.</p>",
+    })
+
+    state = {
+        "session_id": "chat-overview-guard",
+        "message": "mẫu này có thông tin như nào",
+        "chat_history": [],
+    }
+    classified = graph.classify_intent_node(state)
+    assert classified["sub_intent"] == "product_overview"
+    assert graph.route_next_step(classified) == "product_agent"
+
+    analyzed = nodes.analyze_product_query_node({**classified, "message": state["message"]})
+    evidence = nodes.generate_product_response_node({
+        **classified,
+        **analyzed,
+        "message": state["message"],
+        "collect_evidence": True,
+    })["reply_evidence"]
+
+    fact = evidence["facts"][0]
+    assert fact["fields"] == [
+        "name", "brand", "category", "description", "price", "size", "detail_url",
+    ]
+    assert fact["name"] == "AZURE1"
+    assert fact["brand"] == "Azureway Golf"
+    assert fact["category"] == "Chân váy golf"
+    assert fact["description"] == "Chân váy golf co giãn."
+    assert fact["price_current"] == 150000
+    assert fact["sizes_current"] == ["M"]
+    assert fact["detail_url"] == "https://rentzy.vn/product/5313"
+
+
 def test_catalog_fact_guard_asks_for_product_when_session_context_is_missing(monkeypatch):
     monkeypatch.setattr(SessionService, "_init_redis", lambda self: None)
     monkeypatch.setattr(graph, "session_service", SessionService())
@@ -231,6 +285,9 @@ def test_catalog_fact_guard_asks_for_product_when_session_context_is_missing(mon
 
 
 def test_catalog_fact_guard_is_not_general_size_search_classifier():
+    assert catalog_overview_sub_intent("mẫu này có thông tin như nào") == "product_overview"
+    assert catalog_overview_sub_intent("giới thiệu chi tiết sản phẩm này") == "product_overview"
+    assert catalog_overview_sub_intent("tìm mẫu có thông tin size M") is None
     assert catalog_size_sub_intent("có size gì") == "product_size"
     assert catalog_size_sub_intent("mẫu này giá và size gì") == "product_price_size"
     assert catalog_size_sub_intent("tìm đầm size M") is None
@@ -267,7 +324,7 @@ def test_rental_duration_followup_is_not_a_price_question(monkeypatch):
     assert output["reply_evidence"]["facts"][0]["duration_status"] == "not_provided_by_catalog_or_card"
 
 
-def test_inbound_log_shows_redacted_question_preview(monkeypatch, caplog):
+def test_inbound_log_records_metadata_without_question_preview(monkeypatch, caplog):
     monkeypatch.setattr(SessionService, "_init_redis", lambda self: None)
     service = SessionService()
     monkeypatch.setattr(graph, "session_service", service)
@@ -277,8 +334,11 @@ def test_inbound_log_shows_redacted_question_preview(monkeypatch, caplog):
             "session_id": "chat-preview",
             "message": "Tôi là Nguyễn Văn A, số 0901234567; giá thuê bao nhiêu?",
         })
-    assert "MessagePreview" in caplog.text
-    assert "giá thuê bao nhiêu" in caplog.text
+    event = next(record for record in caplog.records if record.getMessage() == "input_prepared")
+    assert event.stage == "preprocess"
+    assert event.message_chars == 55
+    assert event.greeting is False
+    assert "giá thuê bao nhiêu" not in caplog.text
     assert "0901234567" not in caplog.text
     assert "Nguyễn Văn A" not in caplog.text
 

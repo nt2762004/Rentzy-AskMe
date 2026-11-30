@@ -18,13 +18,16 @@ from app.services.search import search_service
 from app.services.reply_evidence import action_result_evidence
 from app.services.llm_prompt import prepare_history, redact_profile_values
 from app.core.actions import ActionRequest
+from app.core.observability import log_agent_event
 from app.services.action_workflow import action_workflow_service
+from app.tools.registry import TOOL_REGISTRY
 from app.schemas.knowledge import SearchRequest, SearchFilter
 
 # Sub-agents (4-Core Architecture)
 from app.agents import overview, product, booking, support
 from app.services.product_context import (
     _all_products,
+    catalog_overview_sub_intent,
     catalog_price_sub_intent,
     catalog_rental_duration_sub_intent,
     catalog_size_sub_intent,
@@ -71,6 +74,9 @@ class AgentState(TypedDict):
     classification_failure_reason: Optional[str]
     action_name: Optional[str]
     action_arguments: Optional[Dict[str, Any]]
+    tool_calls: Optional[List[Dict[str, Any]]]
+    tool_source: Optional[str]
+    tool_user_confirmed: Optional[bool]
     require_contact_info: Optional[bool]
     offer_contact: Optional[bool]
     clarification_prompt: Optional[str]
@@ -82,6 +88,7 @@ class AgentState(TypedDict):
     contact_verified: Optional[bool]
     collect_evidence: Optional[bool]
     reply_evidence: Optional[Dict[str, Any]]
+    reply_evidence_items: Optional[List[Dict[str, Any]]]
 
 
 # ---------------------------------------------------------------------------
@@ -144,27 +151,19 @@ def preprocess_input_node(state: AgentState) -> Dict[str, Any]:
         )
     )
     if referenced_products:
-        logger.info(
-            "[ProductContext:Resolved] Products=%s Reason=%s",
-            [item.get("product_id") or item.get("name") for item in referenced_products],
-            resolution_reason,
+        log_agent_event(
+            logger, "context", "product_references_resolved",
+            references=len(referenced_products), reason=resolution_reason,
         )
     elif ambiguous_products:
-        logger.info(
-            "[ProductContext:Ambiguous] Candidates=%s",
-            [item.get("product_id") or item.get("name") for item in ambiguous_products],
+        log_agent_event(
+            logger, "context", "product_references_ambiguous",
+            references=len(ambiguous_products), reason="multiple_candidates",
         )
-
-    safe_preview = redact_profile_values(state["message"], session.user_profile)
-    safe_preview = " ".join(safe_preview.split())[:180]
-    logger.info(
-        "\n============================================================\n"
-        "[Supervisor:Inbound] Session=%s | MessageLength=%d | MessagePreview=%r | FirstTurn=%s | FastGreeting=%s",
-        state["session_id"],
-        len(state["message"]),
-        safe_preview,
-        is_first_turn,
-        is_greeting,
+    log_agent_event(
+        logger, "preprocess", "input_prepared",
+        message_chars=len(state["message"]), greeting=is_greeting,
+        references=len(referenced_products),
     )
 
     return {
@@ -224,13 +223,18 @@ def classify_intent_node(state: AgentState) -> Dict[str, Any]:
     guarded_duration_intent = catalog_rental_duration_sub_intent(state["message"]) if session.product_contexts else None
     guarded_size_intent = catalog_size_sub_intent(state["message"]) if not guarded_duration_intent else None
     guarded_price_intent = catalog_price_sub_intent(state["message"]) if session.product_contexts else None
+    guarded_overview_intent = (
+        catalog_overview_sub_intent(state["message"])
+        if session.product_contexts and not (guarded_duration_intent or guarded_size_intent or guarded_price_intent)
+        else None
+    )
     image_request = is_product_image_request(state["message"]) and bool(session.product_contexts)
     inherited_fact_intent = state.get("fact_followup_sub_intent")
-    if image_request or guarded_duration_intent or guarded_size_intent or guarded_price_intent or inherited_fact_intent or state.get("product_history_request"):
+    if image_request or guarded_duration_intent or guarded_size_intent or guarded_price_intent or guarded_overview_intent or inherited_fact_intent or state.get("product_history_request"):
         selected_sub_intent = (
             "product_image" if image_request else
             "product_history" if state.get("product_history_request") else
-            guarded_duration_intent or guarded_size_intent or guarded_price_intent or inherited_fact_intent
+            guarded_duration_intent or guarded_size_intent or guarded_price_intent or guarded_overview_intent or inherited_fact_intent
         )
         result = IntentClassificationResult(
             intent="product",
@@ -240,7 +244,11 @@ def classify_intent_node(state: AgentState) -> Dict[str, Any]:
             classification_status="heuristic",
             reasoning="Backend recognized a question about displayed products",
         )
-        logger.info("[Supervisor:CatalogFactGuard] SubIntent=%s Session=%s", result.sub_intent, state["session_id"])
+        log_agent_event(
+            logger, "classify", "backend_fact_guard",
+            intent=result.intent, sub_intent=result.sub_intent,
+            confidence=result.confidence, reason="displayed_product_context",
+        )
     else:
         result = intent_classifier.classify(
             state["message"], chat_history=classifier_history,
@@ -261,36 +269,45 @@ def classify_intent_node(state: AgentState) -> Dict[str, Any]:
     intent_info = INTENT_CATALOG.get(result.intent, {})
     intent_title = intent_info.get("title", "Không xác định")
 
-    logger.info(
-        "[Supervisor:Classifier] Intent: %s ('%s') | Confidence: %.2f | Clarification: %s | Status: %s",
-        result.intent,
-        intent_title,
-        result.confidence,
-        result.need_clarification,
-        result.classification_status,
+    log_agent_event(
+        logger, "classify", "intent_classified",
+        intent=result.intent, sub_intent=result.sub_intent,
+        confidence=round(result.confidence, 2),
+        classification_status=result.classification_status,
+        compound=result.is_compound,
     )
 
     if result.classification_status != "service_unavailable":
         session.current_intent = result.intent
         session_service.save_session(session)
         if result.classification_status == "heuristic" and result.failure_reason:
-            logger.warning(
-                "[Supervisor:ClassifierDegraded] Session=%s Source=heuristic Reason=%s",
-                state["session_id"],
-                result.failure_reason,
+            log_agent_event(
+                logger, "classify", "classifier_degraded",
+                level=logging.WARNING, source="heuristic",
+                reason=result.failure_reason or "unknown",
             )
     else:
-        logger.warning(
-            "[Supervisor:ClassifierUnavailable] Session=%s Reason=%s",
-            state["session_id"],
-            result.failure_reason,
+        log_agent_event(
+            logger, "classify", "classifier_unavailable",
+            level=logging.WARNING, reason=result.failure_reason or "unknown",
         )
 
     from app.services.visual_contact_interest import is_product_detail_request, is_standalone_interest, visual_interest_product
     from app.services.consultation_flow import consultation_decision
 
-    action_name = result.action_name
-    action_arguments = result.action_arguments
+    proposed_tools = list(result.tool_calls or [])
+    if len(proposed_tools) > 1:
+        log_agent_event(
+            logger, "guard", "extra_tool_proposals_ignored",
+            level=logging.WARNING, reason="one_tool_per_turn_task",
+            products=len(proposed_tools) - 1,
+        )
+    first_proposal = proposed_tools[0] if proposed_tools else None
+    action_name = first_proposal.name if first_proposal else result.action_name
+    action_arguments = (
+        dict(first_proposal.arguments)
+        if first_proposal else dict(result.action_arguments or {})
+    )
     normalized_consultation = normalize_text(state["message"])
     asks_for_consultation = "tu van" in normalized_consultation or "lien he" in normalized_consultation
     consultation_request = (
@@ -303,7 +320,7 @@ def classify_intent_node(state: AgentState) -> Dict[str, Any]:
     if consultation_request:
         action_name = "request_consultation"
     catalog_fact_intent = not consultation_request and result.intent == "product" and result.sub_intent in {
-        "product_size", "product_price_size", "product_price", "product_rental_duration",
+        "product_overview", "product_size", "product_price_size", "product_price", "product_rental_duration",
     }
     fact_references = list(state.get("referenced_products") or [])
     fact_ambiguous = list(state.get("ambiguous_products") or [])
@@ -356,9 +373,9 @@ def classify_intent_node(state: AgentState) -> Dict[str, Any]:
                 for item in latest_visual
             ]
             session_service.set_pending_visual_selection(state["session_id"], candidate_ids)
-            logger.info(
-                "[VisualContact:SelectionPending] Session=%s Candidates=%d",
-                state["session_id"], len(candidate_ids),
+            log_agent_event(
+                logger, "guard", "visual_selection_required",
+                products=len(candidate_ids), reason="multiple_visual_products",
             )
         if not is_product_detail_request(state["message"]):
             result.need_clarification = True
@@ -387,11 +404,35 @@ def classify_intent_node(state: AgentState) -> Dict[str, Any]:
         else:
             clarification_prompt = None
 
-    logger.info(
-        "[Supervisor:Decision] Intent=%s SubIntent=%s ProposedAction=%s Action=%s Source=%s VisualContext=%s",
-        result.intent, result.sub_intent, result.action_name, action_name,
-        result.classification_status, classifier_context["has_visual_result"],
+    tool_source = (
+        "internal" if action_name == "offer_visual_contact" else
+        "heuristic" if result.classification_status == "heuristic" else
+        "llm"
     )
+    tool_user_confirmed = bool(
+        action_name == "request_consultation" and consultation_request
+    )
+    planned_tool = (
+        ActionRequest(
+            name=action_name,
+            arguments=action_arguments or {},
+            source=tool_source,
+            confidence=result.confidence,
+        )
+        if action_name else None
+    )
+    log_agent_event(
+        logger, "decision", "backend_policy_applied",
+        intent=result.intent, sub_intent=result.sub_intent,
+        tool=action_name, classification_status=result.classification_status,
+        reason=clarification_prompt or "policy_passed",
+    )
+    if action_name:
+        log_agent_event(
+            logger, "tool", "tool_planned",
+            tool=action_name, source=tool_source,
+            result_status="planned", call_id=planned_tool.call_id,
+        )
 
     return {
         "intent": result.intent,
@@ -408,6 +449,12 @@ def classify_intent_node(state: AgentState) -> Dict[str, Any]:
         "classification_failure_reason": result.failure_reason,
         "action_name": action_name,
         "action_arguments": action_arguments,
+        "tool_calls": (
+            [planned_tool.model_dump(mode="python")]
+            if planned_tool else []
+        ),
+        "tool_source": tool_source if action_name else None,
+        "tool_user_confirmed": tool_user_confirmed,
         "clarification_prompt": clarification_prompt,
         "referenced_products": fact_references if catalog_fact_intent else image_references,
         "ambiguous_products": fact_ambiguous if catalog_fact_intent else image_ambiguous,
@@ -418,30 +465,43 @@ def classify_intent_node(state: AgentState) -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 # Node 1b: Execute a structured backend action selected by LLM/fallback
 # ---------------------------------------------------------------------------
-def action_workflow_node(state: AgentState) -> Dict[str, Any]:
+def tool_execution_node(state: AgentState) -> Dict[str, Any]:
     if not state.get("collect_evidence"):
         from app.services.reply_writer import render_node_evidence
-        return render_node_evidence(state, action_workflow_node({**state, "collect_evidence": True}), agent="general")
-    action_name = str(state.get("action_name") or "")
-    source = (
-        "heuristic"
-        if state.get("classification_status") == "heuristic"
-        else "llm"
-    )
+        return render_node_evidence(
+            state,
+            tool_execution_node({**state, "collect_evidence": True}),
+            agent="general",
+        )
+    selected = (state.get("tool_calls") or [{}])[0]
+    action_name = str(selected.get("name") or state.get("action_name") or "")
+    source = str(selected.get("source") or state.get("tool_source") or "llm")
+    request_data = {
+        "name": action_name,
+        "arguments": selected.get("arguments") or state.get("action_arguments") or {},
+        "source": source,
+        "confidence": selected.get("confidence", state.get("confidence")),
+    }
+    if selected.get("call_id"):
+        request_data["call_id"] = selected["call_id"]
     result = action_workflow_service.execute(
         state["session_id"],
-        ActionRequest(
-            name=action_name,
-            arguments=state.get("action_arguments") or {},
-            source=source,
-            confidence=state.get("confidence"),
-        ),
+        ActionRequest(**request_data),
+        user_confirmed=bool(state.get("tool_user_confirmed")),
     )
+    products = result.data.get("products") or []
+    if products:
+        session_service.add_product_context(
+            state["session_id"],
+            [{**item, "display_kind": "matched"} for item in products],
+            source="text_product_search",
+        )
     return {
         "intent": action_workflow_service.intent_for(action_name),
         "confidence": state.get("confidence", 1.0),
         "reply_message": "",
         "reply_evidence": action_result_evidence(action_name, result),
+        "reply_evidence_items": [action_result_evidence(action_name, result)],
         "actions": result.actions,
         "need_clarification": False,
         "require_contact_info": result.status == "requires_information",
@@ -449,10 +509,17 @@ def action_workflow_node(state: AgentState) -> Dict[str, Any]:
         # a Zalo button from a consultation or hotline request.
         "suggest_sales": False,
         "suggested_options": None,
+        # Preserve the public response contract while the implementation is now
+        # backed by ToolExecutor.
         "handled_by": "action_workflow",
         "offer_contact": result.data.get("offer_contact") is True,
         "referenced_products": [result.data["product"]] if result.data.get("product") else state.get("referenced_products"),
+        "products": products or None,
     }
+
+
+# One-release compatibility alias for tests and persisted imports.
+action_workflow_node = tool_execution_node
 
 
 # ---------------------------------------------------------------------------
@@ -464,7 +531,7 @@ def overview_agent_node(state: AgentState) -> Dict[str, Any]:
     Uỷ quyền cho Overview Agent (Universal Knowledge: Thương hiệu, Showroom, Chính sách cọc/thuê/đổi trả/hàng nhập mới, Membership).
     """
     session_service.reset_fallback_count(state["session_id"])
-    logger.info("[Supervisor:Delegate] Chuyen giao sang [OverviewAgent] (Universal Knowledge)")
+    log_agent_event(logger, "agent", "agent_started", agent="overview_agent")
     output = overview.run(state)
     output["handled_by"] = "overview_agent"
     return output
@@ -478,7 +545,7 @@ def product_agent_node(state: AgentState) -> Dict[str, Any]:
     Uỷ quyền cho Product Agent (Tìm kiếm trang phục, báo giá sản phẩm, visual search).
     """
     session_service.reset_fallback_count(state["session_id"])
-    logger.info("[Supervisor:Delegate] Chuyen giao sang [ProductAgent]")
+    log_agent_event(logger, "agent", "agent_started", agent="product_agent")
     output = product.run(state)
     output["handled_by"] = "product_agent"
     contextual_products = (
@@ -502,7 +569,7 @@ def booking_agent_node(state: AgentState) -> Dict[str, Any]:
     Uỷ quyền cho Booking Agent (Đặt lịch thuê đồ hoặc Đăng ký gói Membership).
     """
     session_service.reset_fallback_count(state["session_id"])
-    logger.info("[Supervisor:Delegate] Chuyen giao sang [BookingAgent] (Upcoming)")
+    log_agent_event(logger, "agent", "agent_started", agent="booking_agent")
     output = booking.run(state)
     output["handled_by"] = "booking_agent"
     return output
@@ -516,7 +583,7 @@ def support_agent_node(state: AgentState) -> Dict[str, Any]:
     Uỷ quyền cho Support Agent (CSKH, hotline, khiếu nại, gặp tư vấn viên).
     """
     session_service.reset_fallback_count(state["session_id"])
-    logger.info("[Supervisor:Delegate] Chuyen giao sang [SupportAgent]")
+    log_agent_event(logger, "agent", "agent_started", agent="support_agent")
     output = support.run(state)
     output["handled_by"] = "support_agent"
     return output
@@ -686,8 +753,15 @@ DOMAIN_AGENT_MAP: Dict[str, str] = {
 
 
 def route_next_step(state: AgentState) -> str:
+    reason = "intent_domain_map"
     if state.get("action_name"):
-        target = "action_workflow"
+        definition = TOOL_REGISTRY.get(str(state.get("action_name")))
+        if definition and definition.category == "catalog":
+            target = "product_agent"
+            reason = "catalog_tool_selected"
+        else:
+            target = "action_workflow"
+            reason = "tool_selected"
     # A classifier provider outage is not a full service outage. Preserve a
     # backend-resolved product reference; otherwise ask the customer to
     # restate the request instead of claiming the whole service is down.
@@ -696,16 +770,21 @@ def route_next_step(state: AgentState) -> str:
             state.get("referenced_products") or state.get("ambiguous_products")
         ):
             target = "product_agent"
+            reason = "grounded_product_during_classifier_outage"
         else:
             target = "clarification"
+            reason = "classifier_unavailable"
     # 1. Fallback & Guardrails
     elif state["intent"] == IntentEnum.FALLBACK.value:
         target = "out_of_scope"
+        reason = "out_of_scope_intent"
     elif state.get("confidence", 0) < 0.70:
         target = "fallback"
+        reason = "low_confidence"
     # CHỈ hỏi làm rõ khi câu hỏi THỰC SỰ mơ hồ VÀ KHÔNG PHẢI câu hỏi phức hợp
     elif state.get("need_clarification") and not state.get("is_compound", False):
         target = "clarification"
+        reason = "clarification_required"
     # 2. Xử lý câu hỏi kép / phức hợp đa ý định (Compound Multi-Intent Routing)
     elif state.get("is_compound", False):
         all_intents = [state["intent"]] + (state.get("secondary_intents") or [])
@@ -714,20 +793,26 @@ def route_next_step(state: AgentState) -> str:
             # Product facts must stay on the catalog/session path, including
             # multi-intent messages; the general knowledge node uses Qdrant.
             target = "product_agent"
-            logger.info("[Supervisor:Router] Compound query with product -> [product_agent]")
+            reason = "compound_contains_product"
         elif len(agents) == 1:
             target = list(agents)[0]
-            logger.info("[Supervisor:Router] Compound Query (Cùng Domain Agent) -> [%s]", target)
+            reason = "compound_single_domain"
         elif is_policy_question(state["message"], state.get("sub_intent")):
-            logger.info("[Supervisor:Router] Compound Query (Đa Domain Agent: %s) -> [retrieve_knowledge]", agents)
             target = "retrieve_knowledge"
+            reason = "compound_policy_question"
         else:
             target = DOMAIN_AGENT_MAP.get(state["intent"], "overview_agent")
+            reason = "compound_primary_intent"
     # 3. Điều hướng đơn lẻ thông thường theo Domain Map
     else:
         target = DOMAIN_AGENT_MAP.get(state["intent"], "overview_agent")
 
-    logger.info("[Supervisor:Router] Điều hướng đến Target Node: [%s]", target)
+    log_agent_event(
+        logger, "route", "agent_selected",
+        from_agent="supervisor", to_agent=target,
+        intent=state.get("intent"), sub_intent=state.get("sub_intent"),
+        reason=reason,
+    )
     return target
 
 
@@ -737,9 +822,13 @@ def route_entry(state: AgentState) -> str:
     - Nếu là câu chào đơn giản (hello, xin chào, alo...) -> kích hoạt Fast Reply tức thì (< 5ms, Zero LLM).
     - Ngược lại -> chuyển sang Classifier và các Agent chuyên biệt.
     """
-    if state.get("is_greeting"):
-        return "fast_reply_greeting"
-    return "classify"
+    target = "fast_reply_greeting" if state.get("is_greeting") else "classify"
+    log_agent_event(
+        logger, "route", "entry_selected",
+        from_agent="supervisor", to_agent=target,
+        reason="fast_greeting" if state.get("is_greeting") else "classification_required",
+    )
+    return target
 
 
 # ---------------------------------------------------------------------------
@@ -754,7 +843,7 @@ def build_dialogue_graph():
 
     # Core Agent Nodes (4-Core Architecture)
     workflow.add_node("classify", classify_intent_node)
-    workflow.add_node("action_workflow", action_workflow_node)
+    workflow.add_node("action_workflow", tool_execution_node)
     workflow.add_node("overview_agent", overview_agent_node)
     workflow.add_node("product_agent", product_agent_node)
     workflow.add_node("booking_agent", booking_agent_node)

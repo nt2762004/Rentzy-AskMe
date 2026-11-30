@@ -143,7 +143,7 @@ def test_product_consultation_uses_selected_product_facts_not_latest_question(mo
     monkeypatch.setattr(
         rentzy_catalog.rentzy_catalog_service,
         "get_product_by_id",
-        lambda product_id: dict(lavie) if product_id == 10879 else pytest.fail("wrong product lookup"),
+        lambda product_id: pytest.fail("consultation selection must not fetch product detail"),
     )
     captured = {}
 
@@ -186,8 +186,10 @@ def test_product_consultation_uses_selected_product_facts_not_latest_question(mo
     selected = evidence[1]
     assert selected["purpose"] == "consultation_selection"
     assert selected["facts"][0]["product_id"] == "10879"
-    assert selected["facts"][0]["price_current"] == 2190000
-    assert selected["facts"][0]["sizes_current"] == ["S+"]
+    assert selected["facts"][0]["price_current"] is None
+    assert selected["facts"][0]["price_displayed"] == 2190000
+    assert selected["facts"][0]["sizes_current"] == []
+    assert selected["facts"][0]["sizes_displayed"] == ["S+"]
     assert "300.000" not in result["reply_message"]
     assert result["require_contact_info"] is True
 

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from datetime import datetime
+from html import unescape
+import re
 from typing import Any, Dict, List, Optional, Sequence
 
 
@@ -40,6 +42,14 @@ def _duration_days(value: Any) -> Optional[int]:
     return days if 1 <= days <= 365 and str(value).strip() == str(days) else None
 
 
+def _text(value: Any, *, limit: int = 1200) -> Optional[str]:
+    if not isinstance(value, str):
+        return None
+    cleaned = unescape(re.sub(r"<[^>]+>", " ", value))
+    cleaned = " ".join(cleaned.split())
+    return cleaned[:limit] if cleaned else None
+
+
 def build_product_facts(
     products: Sequence[Dict[str, Any]], details: Dict[str, Optional[Dict[str, Any]]],
     fields: Sequence[str],
@@ -55,6 +65,18 @@ def build_product_facts(
             "fields": list(fields),
             "displayed_at": _display_time(product.get("displayed_at")),
         }
+        if "brand" in fields:
+            row["brand"] = _text(detail.get("brand_name") or detail.get("brand") or product.get("brand_name") or product.get("brand"), limit=160)
+        if "category" in fields:
+            row["category"] = _text(detail.get("category") or product.get("category"), limit=160)
+        if "description" in fields:
+            row["description"] = _text(detail.get("description") or product.get("description"))
+        if "detail_url" in fields:
+            row["detail_url"] = _text(
+                detail.get("product_detail_url") or detail.get("detail_url")
+                or product.get("product_detail_url") or product.get("detail_url"),
+                limit=500,
+            )
         if "price" in fields:
             row["price_current"] = _price(detail.get("rental_price"))
             row["price_displayed"] = _price(product.get("rental_price"))

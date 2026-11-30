@@ -19,13 +19,19 @@ def action_result_evidence(action_name: str, result: Any) -> dict[str, Any]:
     for action in actions:
         if isinstance(action, Mapping) and action.get("type") == "open_map" and action.get("address"):
             data.setdefault("showroom_address", action["address"])
-    return {
+    response_mode = getattr(result, "response_mode", "llm")
+    evidence = {
         "kind": "action_result", "action_name": action_name,
         "status": status,
         "response_code": getattr(result, "response_code", "ACTION_REJECTED"),
         "missing_fields": list(getattr(result, "missing_fields", None) or []),
         "data": data, "available_actions": actions,
+        "response_mode": response_mode,
     }
+    template_reply = str(getattr(result, "reply_message", "") or "").strip()
+    if response_mode == "template" and template_reply:
+        evidence["template_reply"] = template_reply
+    return evidence
 
 
 def contact_recorded_evidence(masked_phone: str | None = None) -> dict[str, Any]:
@@ -77,17 +83,10 @@ def selected_product_facts(session: Any, action_evidence: Mapping[str, Any]) -> 
     displayed["product_id"] = product_id
     displayed["name"] = displayed.get("name") or product.get("name") or product_id
 
-    detail = None
-    if product_id.isdecimal():
-        try:
-            from app.services.rentzy_catalog import rentzy_catalog_service
-            candidate = rentzy_catalog_service.get_product_by_id(int(product_id))
-            if candidate and str(candidate.get("product_id") or "") == product_id:
-                detail = candidate
-        except Exception:
-            # A card already shown to the customer remains a valid fallback source.
-            detail = None
-    facts = build_product_facts([displayed], {product_id: detail}, ["price", "size"])
+    # Consultation selection uses only the identity/card already displayed.
+    # Product facts are a separate Product Graph task and must pass through
+    # get_product_detail rather than being fetched as hidden enrichment here.
+    facts = build_product_facts([displayed], {product_id: None}, ["price", "size"])
     has_business_fact = bool(facts and (
         facts[0].get("price_current")
         or facts[0].get("price_displayed")

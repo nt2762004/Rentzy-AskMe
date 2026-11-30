@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Sequence
 
@@ -19,6 +20,7 @@ from app.services.llm import llm_service
 from app.services.llm_prompt import redact_profile_values
 from app.services.product_context import normalize_text
 from app.services.consultation_flow import consultation_decision, new_consultation_offer, unavailable_reasons
+from app.core.observability import log_agent_event, record_failure
 
 
 logger = logging.getLogger(__name__)
@@ -168,6 +170,16 @@ def run_turn_tasks(
     tasks, overflow = ([], False) if decision else plan_turn_tasks(
         message, profile=profile, visual_search_completed=visual_search_completed,
     )
+    log_agent_event(
+        logger, "plan", "tasks_planned",
+        task_count=len(tasks),
+        mode=(
+            "consultation_decision" if decision else
+            "visual_completed" if visual_search_completed and not tasks else
+            "compound" if len(tasks) > 1 else "single"
+        ),
+        reason="turn_limit" if overflow else "visual_evidence_ready" if visual_search_completed and not tasks else "validated",
+    )
     del initial_reply  # Legacy argument: prose from a worker is never final evidence.
     evidence: list[Mapping[str, Any]] = []
     if initial_evidence:
@@ -186,9 +198,10 @@ def run_turn_tasks(
 
         action = action_workflow_service.execute(
             session_id, ActionRequest(name="request_consultation", source="heuristic", confidence=1.0),
+            user_confirmed=True,
         )
         outputs.append({
-            "intent": "support", "handled_by": "action_workflow",
+            "intent": "support", "handled_by": "tool_execution",
             "reply_evidence": action_result_evidence("request_consultation", action),
             "actions": action.actions, "require_contact_info": action.status == "requires_information",
         })
@@ -202,6 +215,11 @@ def run_turn_tasks(
         if visual_search_completed and _fulfilled_by_attached_image_search(task.text):
             continue
         try:
+            task_started = time.perf_counter()
+            log_agent_event(
+                logger, "agent", "task_started",
+                task_index=index, agent=task.intent_hint or "dialogue_graph",
+            )
             output = invoke({
                 "session_id": session_id,
                 "message": redact_profile_values(task.text, profile),
@@ -216,23 +234,31 @@ def run_turn_tasks(
                 )
             except Exception as exc:
                 logger.warning("[TurnOrchestrator] event_save_error_type=%s", type(exc).__name__)
-            item = output.get("reply_evidence")
-            if isinstance(item, dict):
-                evidence.append(item)
-                if item.get("kind") == "action_result":
-                    from app.services.reply_evidence import selected_product_facts
-                    selected_facts = selected_product_facts(session, item)
-                    if selected_facts:
-                        evidence.append(selected_facts)
+            items = output.get("reply_evidence_items")
+            if not isinstance(items, list):
+                legacy_item = output.get("reply_evidence")
+                items = [legacy_item] if isinstance(legacy_item, dict) else []
+            item = items[0] if items else None
+            if items:
+                evidence.extend(value for value in items if isinstance(value, dict))
+                for value in items:
+                    if isinstance(value, dict) and value.get("kind") == "action_result":
+                        from app.services.reply_evidence import selected_product_facts
+
+                        selected_facts = selected_product_facts(session, value)
+                        if selected_facts:
+                            evidence.append(selected_facts)
             else:
                 logger.warning("[TurnOrchestrator] task=%d missing_evidence", index)
                 evidence.append({"kind": "service_status", "status": "evidence_unavailable"})
-            logger.info(
-                "[TurnOrchestrator:Task] index=%d intent=%s sub_intent=%s agent=%s references=%d evidence=%s status=%s",
-                index, output.get("intent"), output.get("sub_intent"), output.get("handled_by"),
-                len(output.get("referenced_products") or []),
-                item.get("kind") if isinstance(item, dict) else "missing",
-                item.get("status") if isinstance(item, dict) else "unavailable",
+            log_agent_event(
+                logger, "agent", "task_completed",
+                task_index=index, intent=output.get("intent"),
+                sub_intent=output.get("sub_intent"), agent=output.get("handled_by"),
+                references=len(output.get("referenced_products") or []),
+                evidence=item.get("kind") if isinstance(item, dict) else "missing",
+                result_status=item.get("status") if isinstance(item, dict) else "unavailable",
+                duration_ms=round((time.perf_counter() - task_started) * 1000, 2),
             )
             actions.extend(output.get("actions") or [])
             products.extend(output.get("products") or [])
@@ -244,7 +270,10 @@ def run_turn_tasks(
                 if option not in suggested_options:
                     suggested_options.append(option)
         except Exception as exc:
-            logger.warning("[TurnOrchestrator] task=%d error_type=%s", index, type(exc).__name__)
+            log_agent_event(
+                logger, "agent", "task_failed", level=logging.WARNING,
+                task_index=index, result_status="failed", reason=type(exc).__name__,
+            )
             evidence.append({"kind": "service_status", "status": "task_failed", "task_index": index})
     if overflow:
         evidence.append({"kind": "turn_limit", "remaining_requests": True})
@@ -268,7 +297,7 @@ def run_turn_tasks(
         "booking_agent": "booking", "fast_reply_greeting": "overview",
     }
     agent = agent_map.get(next(iter(agents)), "general") if len(agents) == 1 and not initial_evidence else "general"
-    if len(outputs) == 1 and outputs[0].get("handled_by") == "action_workflow" and not initial_evidence:
+    if len(outputs) == 1 and outputs[0].get("handled_by") in {"action_workflow", "tool_execution"} and not initial_evidence:
         agent = str(outputs[0].get("intent") or "general")
         if agent not in {"product", "overview", "support", "booking"}:
             agent = "general"
@@ -277,22 +306,29 @@ def run_turn_tasks(
     if extra_evidence and outputs:
         agent = "general"
     reply_error = None
+    writer_error_code = None
+    writer_started = time.perf_counter()
     try:
         reply = write_reply(message, evidence, agent=agent, profile=profile)
     except ReplyWriterError as exc:
         reply = safe_reply_fallback()
         reply_error = exc.code
+        writer_error_code = exc.detail
     except Exception as exc:
         logger.error("[TurnOrchestrator:ReplyError] type=%s", type(exc).__name__)
-        from app.core.observability import record_failure
         record_failure("reply_writer", "unexpected_error")
         reply = safe_reply_fallback()
         reply_error = "reply_generation_failed"
+        writer_error_code = "unexpected_error"
     if missing:
         session_service.set_consultation_offer(session_id, new_consultation_offer(missing))
-    logger.info(
-        "[TurnOrchestrator:Reply] tasks=%d evidence_kinds=%s writer=%s reply_length=%d",
-        len(tasks), [item.get("kind") for item in evidence], agent, len(reply),
+    log_agent_event(
+        logger, "writer", "reply_composed",
+        writer=agent, task_count=len(tasks),
+        evidence=[item.get("kind") for item in evidence],
+        reply_chars=len(reply), result_status="failed" if reply_error else "success",
+        error_code=writer_error_code,
+        duration_ms=round((time.perf_counter() - writer_started) * 1000, 2),
     )
     result = dict(outputs[-1]) if outputs else {}
     result.update({

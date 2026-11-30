@@ -11,21 +11,29 @@ warnings.filterwarnings("ignore")
 
 from typing import Any, Dict, List, Optional
 from app.core.config import settings
+from app.core.observability import log_agent_event
+from app.core.tools import ToolCall
 from app.services.llm import llm_service  # Shared instance used by the final reply writer.
 from app.agents.product.state import ProductAgentState
-from app.agents.product.tools import (
-    find_rentzy_products,
-)
+from app.agents.product.tools import find_rentzy_products  # compatibility export
 from app.agents.product.prompts import (
     VISUAL_SEARCH_UPLOAD_ACTION,
 )
 from app.agents.product.constraints import parse_user_constraints
 from app.agents.product.vision import product_vision_analyzer
 from app.services.rentzy_catalog import rentzy_catalog_service
-from app.services.product_context import catalog_size_sub_intent, normalize_text
+from app.services.product_context import catalog_overview_sub_intent, catalog_size_sub_intent, normalize_text
 from app.services.product_fact_response import build_product_facts
 
 logger = logging.getLogger(__name__)
+
+PRODUCT_FACT_FIELDS = {
+    "product_overview": ("name", "brand", "category", "description", "price", "size", "detail_url"),
+    "product_size": ("size",),
+    "product_price": ("price",),
+    "product_price_size": ("price", "size"),
+    "product_rental_duration": ("rental_duration",),
+}
 
 
 def _catalog_product_detail(product_id: Any) -> Optional[Dict[str, Any]]:
@@ -81,8 +89,8 @@ def _product_image_reply(state: ProductAgentState) -> Dict[str, Any]:
         card = dict(selected[0])
         image_url = _displayable_url(card.get("primary_image_url"))
         if not image_url:
-            detail = _catalog_product_detail(card.get("product_id"))
-            image_url = _displayable_url((detail or {}).get("primary_image_url"))
+            detail = ((state.get("tool_result") or {}).get("data") or {}).get("product") or {}
+            image_url = _displayable_url(detail.get("primary_image_url"))
         if image_url:
             card["primary_image_url"] = image_url
             cards = [card]
@@ -136,17 +144,15 @@ def _compared_size(message: str, history: List[Dict[str, Any]]) -> Optional[str]
 
 def _product_fact_reply(state: ProductAgentState) -> Dict[str, Any]:
     referenced = state.get("referenced_products") or []
-    fields = ["size"] if state.get("sub_intent") == "product_size" else ["price"]
-    if state.get("sub_intent") == "product_price_size":
-        fields = ["price", "size"]
-    elif state.get("sub_intent") == "product_rental_duration":
-        fields = ["rental_duration"]
+    fields = list(PRODUCT_FACT_FIELDS.get(state.get("sub_intent"), ()))
     facts = []
+    tool_result = state.get("tool_result") or {}
+    detail = (tool_result.get("data") or {}).get("product")
+    if referenced and isinstance(detail, dict):
+        details = {str(detail.get("product_id")): detail}
+    else:
+        details = {str(item.get("product_id")): None for item in referenced}
     if referenced:
-        details = {
-            str(item.get("product_id")): _catalog_product_detail(item.get("product_id"))
-            for item in referenced
-        }
         facts = build_product_facts(referenced, details, fields)
         compared_size = (
             _compared_size(state.get("message") or "", state.get("chat_history") or [])
@@ -309,7 +315,10 @@ def analyze_product_query_node(state: ProductAgentState) -> Dict[str, Any]:
     - Giai đoạn gửi ảnh: Khách gửi kèm ảnh -> sub_intent="image_consultation", chuyển sang Gemini Vision đàm thoại tự nhiên.
     """
     if state.get("image_bytes"):
-        logger.info("  └── [ProductAgent:SubIntent] Nhận thấy ảnh đính kèm -> sub_intent='image_consultation'")
+        log_agent_event(
+            logger, "decision", "product_sub_intent_selected",
+            sub_intent="image_consultation", reason="image_attached",
+        )
         return {
             "sub_intent": "image_consultation",
             "need_clarification": False,
@@ -317,7 +326,10 @@ def analyze_product_query_node(state: ProductAgentState) -> Dict[str, Any]:
         }
 
     if state.get("intent_detail") == "visual_search_guidance":
-        logger.info("  └── [ProductAgent:SubIntent] LLM detected visual_search_guidance")
+        log_agent_event(
+            logger, "decision", "product_sub_intent_selected",
+            sub_intent="visual_search_guidance", reason="classifier_result",
+        )
         return {
             "sub_intent": "visual_search_guidance",
             "need_clarification": False,
@@ -337,7 +349,7 @@ def analyze_product_query_node(state: ProductAgentState) -> Dict[str, Any]:
     if state.get("sub_intent") == "product_history":
         return {"sub_intent": "product_history", "need_clarification": False, "suggested_options": None}
 
-    if state.get("sub_intent") in {"product_price", "product_size", "product_price_size", "product_rental_duration"}:
+    if state.get("sub_intent") in PRODUCT_FACT_FIELDS:
         return {
             "sub_intent": state["sub_intent"],
             "need_clarification": False,
@@ -352,13 +364,20 @@ def analyze_product_query_node(state: ProductAgentState) -> Dict[str, Any]:
                 "need_clarification": False,
                 "suggested_options": None,
             }
+        guarded_overview_intent = catalog_overview_sub_intent(state["message"])
+        if guarded_overview_intent:
+            return {
+                "sub_intent": guarded_overview_intent,
+                "need_clarification": False,
+                "suggested_options": None,
+            }
 
     # Supervisor has already classified natural-language intent once. Keep
     # product provenance in backend, but do not classify the text again.
     if state.get("classification_status") == "success":
         sub_intent = state.get("sub_intent") or "general"
         if state.get("referenced_products"):
-            if sub_intent not in {"product_price", "product_size", "product_price_size", "product_rental_duration", "image_inquiry"}:
+            if sub_intent not in {*PRODUCT_FACT_FIELDS, "image_inquiry"}:
                 sub_intent = "image_inquiry"
             return {
                 "sub_intent": sub_intent,
@@ -484,6 +503,10 @@ def retrieve_product_knowledge_node(state: ProductAgentState) -> Dict[str, Any]:
             and not state.get("need_clarification")
             and sub_intent == "product_search"):
         try:
+            # Lazy import avoids the product package initialization cycle while
+            # keeping the canonical executor as the only catalog entry point.
+            from app.services.action_workflow import tool_executor
+
             constraints = parse_user_constraints(state["message"])
             query_text = state["message"]
             clean_msg = state["message"].strip().lower()
@@ -499,28 +522,146 @@ def retrieve_product_knowledge_node(state: ProductAgentState) -> Dict[str, Any]:
             elif any(b in clean_msg for b in ["300k", "500k", "800k", "dưới", "triệu"]) and not any(w in clean_msg for w in ["đầm", "váy", "áo", "quần", "set"]):
                 query_text = "đầm váy dự tiệc sang trọng thanh lịch"
 
-            products = find_rentzy_products(
-                query_text,
-                min_price=constraints.get("min_price"),
-                max_price=constraints.get("max_price"),
-                size=constraints.get("size"),
-                category=constraints.get("category"),
-                color=constraints.get("color"),
-                limit=3,
+            tool_result = tool_executor.execute(
+                state["session_id"],
+                ToolCall(
+                    name="search_catalog",
+                    source="internal",
+                    arguments={
+                        "query": query_text,
+                        "min_price": constraints.get("min_price"),
+                        "max_price": constraints.get("max_price"),
+                        "size": constraints.get("size"),
+                        "category": constraints.get("category"),
+                        "color": constraints.get("color"),
+                        "limit": 3,
+                    },
+                ),
             )
+            products = list(tool_result.data.get("products") or [])
             logger.info("[ProductAgent:CatalogAPI] result_count=%d", len(products))
         except Exception as exc:
             logger.warning("[ProductAgent:CatalogDB] error_type=%s", type(exc).__name__)
     else:
         if not settings.ENABLE_PRODUCT_RECOMMENDATIONS:
-            logger.info("  └── [ProductAgent:Knowledge] Tính năng recommend sản phẩm đang tạm tắt (products=[])")
+            log_agent_event(
+                logger, "decision", "catalog_recommendations_skipped",
+                reason="feature_disabled",
+            )
 
-    logger.info("  └── [ProductAgent:Knowledge] Catalog/session only: %d products", len(products))
+    log_agent_event(
+        logger, "tool_result", "catalog_context_loaded",
+        result_status="success", products=len(products),
+    )
     return {
         "retrieved_chunks": [],
         "sources": [],
         "products": products,
     }
+
+
+def prepare_product_operation_node(state: ProductAgentState) -> Dict[str, Any]:
+    """Build one backend-grounded operation for this Product Graph task."""
+
+    sub_intent = state.get("sub_intent") or "general"
+    if state.get("image_bytes") and settings.ENABLE_UNIFIED_VISUAL_TOOL:
+        constraints = parse_user_constraints(state.get("message") or "")
+        return {
+            "operation_type": "visual_tool",
+            "tool_call": {
+                "name": "visual_catalog_search",
+                "source": "internal",
+                "arguments": {
+                    "image_bytes": state["image_bytes"],
+                    "image_mime_type": state.get("image_mime_type") or "image/jpeg",
+                    "message": state.get("message") or "",
+                    "constraints": constraints,
+                    "limit": 4,
+                },
+            },
+        }
+
+    if sub_intent == "product_search" and not state.get("need_clarification"):
+        constraints = parse_user_constraints(state.get("message") or "")
+        arguments = {
+            "query": state.get("message") or "trang phục",
+            "limit": 4,
+            **{
+                key: constraints.get(key)
+                for key in ("min_price", "max_price", "size", "color", "category")
+                if constraints.get(key) is not None
+            },
+        }
+        return {
+            "operation_type": "catalog_tool",
+            "tool_call": {"name": "search_catalog", "source": "internal", "arguments": arguments},
+        }
+
+    if sub_intent in PRODUCT_FACT_FIELDS:
+        referenced = state.get("referenced_products") or []
+        product_id = str((referenced[0] if len(referenced) == 1 else {}).get("product_id") or "")
+        if not product_id.isdecimal():
+            return {"operation_type": "clarification", "tool_call": None}
+        return {
+            "operation_type": "catalog_tool",
+            "tool_call": {
+                "name": "get_product_detail",
+                "source": "internal",
+                "arguments": {"product_id": product_id},
+            },
+        }
+
+    if sub_intent == "product_image":
+        referenced = state.get("referenced_products") or []
+        if len(referenced) == 1 and not _displayable_url(referenced[0].get("primary_image_url")):
+            product_id = str(referenced[0].get("product_id") or "")
+            if product_id.isdecimal():
+                return {
+                    "operation_type": "catalog_tool",
+                    "tool_call": {
+                        "name": "get_product_detail", "source": "internal",
+                        "arguments": {"product_id": product_id},
+                    },
+                }
+    return {"operation_type": "no_tool", "tool_call": None}
+
+
+def route_product_operation(state: ProductAgentState) -> str:
+    return str(state.get("operation_type") or "no_tool")
+
+
+def execute_product_tool_node(state: ProductAgentState) -> Dict[str, Any]:
+    from app.services.action_workflow import tool_executor
+
+    call = state.get("tool_call") or {}
+    request = ToolCall(
+        name=str(call.get("name") or ""),
+        arguments=call.get("arguments") or {},
+        source=str(call.get("source") or "internal"),
+    )
+    log_agent_event(
+        logger, "tool", "tool_planned",
+        tool=request.name, source=request.source,
+        result_status="planned", call_id=request.call_id,
+    )
+    result = tool_executor.execute(
+        state.get("session_id") or "legacy-product-node",
+        request,
+        grounded_product_ids={
+            str(item.get("product_id") or item.get("id") or "")
+            for item in state.get("referenced_products") or []
+            if str(item.get("product_id") or item.get("id") or "").isdecimal()
+        },
+    )
+    return {"tool_result": result.model_dump(mode="python")}
+
+
+def build_no_tool_evidence_node(state: ProductAgentState) -> Dict[str, Any]:
+    return {"tool_result": None}
+
+
+def build_product_clarification_node(state: ProductAgentState) -> Dict[str, Any]:
+    return {"need_clarification": True, "tool_result": None}
 
 
 # ---------------------------------------------------------------------------
@@ -534,6 +675,63 @@ def generate_product_response_node(state: ProductAgentState) -> Dict[str, Any]:
         return render_node_evidence(state, result, agent="product")
 
     sub_intent = state.get("sub_intent")
+    # Compatibility for direct node callers: still use the same explicit tool
+    # path as the Product Graph instead of executing business services here.
+    if not state.get("operation_type") and (
+        (state.get("image_bytes") and settings.ENABLE_UNIFIED_VISUAL_TOOL)
+        or sub_intent in PRODUCT_FACT_FIELDS
+        or sub_intent in {"product_search", "product_image"}
+    ):
+        prepared = prepare_product_operation_node(state)
+        operation_type = prepared.get("operation_type")
+        if operation_type in {"catalog_tool", "visual_tool"}:
+            executed = execute_product_tool_node({**state, **prepared})
+            return generate_product_response_node({**state, **prepared, **executed})
+        if operation_type == "clarification":
+            state = {**state, **prepared, "need_clarification": True}
+        else:
+            state = {**state, **prepared}
+    tool_result = state.get("tool_result") or {}
+    tool_data = tool_result.get("data") or {}
+    if state.get("operation_type") == "visual_tool":
+        products = list(tool_data.get("products") or [])
+        recommendations = list(tool_data.get("recommendation_products") or [])
+        status = tool_data.get("visual_result_type") or (
+            "unavailable" if tool_result.get("status") != "success" else "no_confident_match"
+        )
+        evidence = {
+            "kind": "visual_search",
+            "status": status,
+            "visual_search_issue": tool_data.get("visual_search_issue"),
+            "is_fashion_image": tool_data.get("is_fashion_image"),
+            "products": products,
+            "recommendation_products": recommendations,
+        }
+        return {
+            "reply_message": "", "reply_evidence": evidence,
+            "reply_evidence_items": [evidence], "sources": [],
+            "products": products, "recommendation_products": recommendations,
+            "suggest_sales": False, "suggested_options": None,
+            "need_clarification": False, "handled_by": "product_agent",
+            "actions": tool_result.get("ui_actions") or [],
+            "visual_result_type": status,
+            "visual_search_issue": tool_data.get("visual_search_issue"),
+        }
+    if state.get("operation_type") == "catalog_tool" and sub_intent == "product_search":
+        products = list(tool_data.get("products") or [])
+        evidence = {
+            "kind": "catalog_search",
+            "status": "found" if products else (
+                "no_result" if tool_result.get("status") == "success" else "unavailable"
+            ),
+            "products": products,
+        }
+        return {
+            "reply_message": "", "reply_evidence": evidence,
+            "reply_evidence_items": [evidence], "sources": [], "products": products,
+            "actions": [], "suggest_sales": False, "suggested_options": None,
+            "need_clarification": False, "handled_by": "product_agent",
+        }
     if sub_intent == "visual_search_guidance":
         return {
             "reply_message": "",
@@ -566,9 +764,10 @@ def generate_product_response_node(state: ProductAgentState) -> Dict[str, Any]:
         clean_bytes = state["image_bytes"]
         user_msg = state.get("message") or ""
 
-        logger.info(
-            "  └── [ProductAgent:Vision] Khởi chạy Catalog-first Visual Retrieval (Size: %d KB)...",
-            len(clean_bytes) // 1024,
+        log_agent_event(
+            logger, "tool", "visual_catalog_retrieval_started",
+            tool="visual_catalog_retrieval",
+            image_kb=len(clean_bytes) // 1024,
         )
 
         products: List[Dict[str, Any]] = []
@@ -651,9 +850,11 @@ def generate_product_response_node(state: ProductAgentState) -> Dict[str, Any]:
                             limit=4,
                         )
                     except Exception as recommendation_exc:
-                        logger.warning(
-                            "  ├── [CatalogRetrieval:RecommendationsUnavailable] %s",
-                            recommendation_exc,
+                        log_agent_event(
+                            logger, "tool_result", "visual_recommendations_failed",
+                            level=logging.WARNING,
+                            tool="visual_catalog_retrieval", result_status="failed",
+                            reason=type(recommendation_exc).__name__,
                         )
                         raw_recommendations = []
 
@@ -687,14 +888,19 @@ def generate_product_response_node(state: ProductAgentState) -> Dict[str, Any]:
                         "match_type": None,
                         "recommendation_reason": recommendation.get("recommendation_reason") or "Thiết kế tham khảo từ catalog Rentzy",
                     })
-                logger.info(
-                    "  ├── [CatalogRetrieval:Recommendations] Source=%s Count=%d",
-                    recommendation_source,
-                    len(recommendation_products),
+                log_agent_event(
+                    logger, "tool_result", "visual_recommendations_loaded",
+                    tool="visual_catalog_retrieval",
+                    result_status="success", source=recommendation_source,
+                    recommendations=len(recommendation_products),
                 )
             _hydrate_display_sizes(products, recommendation_products)
         except Exception as exc:
-            logger.error("[ProductAgent:Vision] error_type=%s", type(exc).__name__)
+            log_agent_event(
+                logger, "tool_result", "visual_catalog_retrieval_failed",
+                level=logging.ERROR, tool="visual_catalog_retrieval",
+                result_status="failed", reason=type(exc).__name__,
+            )
             visual_result_type = None
             visual_search_issue = "processing_unavailable"
             products = []
@@ -720,7 +926,7 @@ def generate_product_response_node(state: ProductAgentState) -> Dict[str, Any]:
             "recommendation_products": recommendation_products,
         }
 
-    if sub_intent in {"product_size", "product_price_size", "product_price", "product_rental_duration"}:
+    if sub_intent in PRODUCT_FACT_FIELDS:
         return _product_fact_reply(state)
     if state.get("need_clarification"):
         options = state.get("suggested_options")

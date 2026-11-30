@@ -8,6 +8,7 @@ import time
 from typing import Any, Dict, List, Optional
 
 from app.core.config import settings
+from app.core.observability import log_agent_event
 from app.services.catalog_fingerprint import catalog_fingerprint_service
 from app.services.catalog_visual_retrieval import catalog_visual_retrieval_service
 from app.services.embedder import validate_and_process_image
@@ -83,11 +84,11 @@ class ProductVisionAnalyzer:
             recommendations.append(self._catalog_recommendation(dict(product), score=score))
             if len(recommendations) == 4:
                 break
-        logger.warning(
-            "  ├── [CatalogRetrieval:VerificationUnavailable] Status=%s Top=%.4f ScoredRecommendations=%d",
-            status,
-            top_score,
-            len(recommendations),
+        log_agent_event(
+            logger, "tool_result", "visual_verification_unavailable",
+            level=logging.WARNING, tool="visual_reranker",
+            result_status=status, confidence=round(top_score, 4),
+            recommendations=len(recommendations),
         )
         return {
             "is_fashion_image": None,
@@ -112,11 +113,19 @@ class ProductVisionAnalyzer:
         """Run fingerprint, catalog embedding recall, then external fallback."""
         started = time.perf_counter()
         clean_bytes, _mime_type = validate_and_process_image(image_bytes)
+        log_agent_event(
+            logger, "tool", "catalog_fingerprint_started",
+            tool="catalog_fingerprint",
+        )
 
         try:
             fingerprint_match = catalog_fingerprint_service.match_image(clean_bytes)
         except Exception as exc:
-            logger.warning("[CatalogRetrieval:FingerprintUnavailable] type=%s", type(exc).__name__)
+            log_agent_event(
+                logger, "tool_result", "catalog_fingerprint_failed",
+                level=logging.WARNING, tool="catalog_fingerprint",
+                result_status="failed", reason=type(exc).__name__,
+            )
             fingerprint_match = None
 
         if fingerprint_match:
@@ -147,13 +156,13 @@ class ProductVisionAnalyzer:
                 )
                 if related_product.get("product_id") != primary.get("product_id"):
                     products.append(related_product)
-            logger.info(
-                "  ├── [CatalogRetrieval:Fingerprint] Product=%s Brand=%s Evidence=%s Distance=%s Exact=%s",
-                primary.get("product_id"),
-                primary.get("brand"),
-                fingerprint_match.evidence_source,
-                fingerprint_match.distance,
-                fingerprint_exact,
+            log_agent_event(
+                logger, "tool_result", "catalog_fingerprint_matched",
+                tool="catalog_fingerprint", result_status="success",
+                product_id=primary.get("product_id"), distance=fingerprint_match.distance,
+                matched_regions=fingerprint_match.matched_regions,
+                match_type="exact" if fingerprint_exact else "same_design_variant",
+                duration_ms=round((time.perf_counter() - started) * 1000, 2),
             )
             return self._build_catalog_result(
                 product=primary,
@@ -175,7 +184,11 @@ class ProductVisionAnalyzer:
                 top_k=max(5, int(settings.CATALOG_RETRIEVAL_TOP_K)),
             )
         except Exception as exc:
-            logger.warning("[CatalogRetrieval:SearchUnavailable] type=%s", type(exc).__name__)
+            log_agent_event(
+                logger, "tool_result", "catalog_embedding_search_failed",
+                level=logging.WARNING, tool="catalog_embedding_search",
+                result_status="failed", reason=type(exc).__name__,
+            )
             return self._build_fallback_response(type(exc).__name__)
 
         if candidates:
@@ -219,7 +232,11 @@ class ProductVisionAnalyzer:
                             top_k=min(4, len(rerank_input)),
                         )
                     except Exception as exc:
-                        logger.warning("[CatalogRetrieval:VerificationError] type=%s", type(exc).__name__)
+                        log_agent_event(
+                            logger, "tool_result", "visual_verification_failed",
+                            level=logging.WARNING, tool="visual_reranker",
+                            result_status="failed", reason=type(exc).__name__,
+                        )
                         return self._build_scored_recommendations(candidates, status="error")
                     if reranked and any(item.get("is_clothing_image") is False for item in reranked):
                         return {
@@ -252,12 +269,11 @@ class ProductVisionAnalyzer:
                         )
                         reason = selected.get("rerank_reason") or reason
                         decision_reason = "catalog_embedding_vlm_rerank"
-                    logger.info(
-                        "  ├── [CatalogRetrieval:Ambiguous] Top=%.4f RunnerUp=%.4f Margin=%.4f Selected=%s",
-                        top_score,
-                        runner_up,
-                        margin,
-                        selected.get("product_id"),
+                    log_agent_event(
+                        logger, "decision", "visual_candidates_disambiguated",
+                        product_id=selected.get("product_id"),
+                        confidence=round(confidence, 4), candidates=len(candidates),
+                        reason="vlm_rerank",
                     )
 
                 if exact or confidence >= float(settings.CATALOG_RETRIEVAL_MIN_SCORE):
@@ -268,14 +284,12 @@ class ProductVisionAnalyzer:
                         match_type="exact" if exact else "catalog_visual_match",
                         reason=reason,
                     )
-                    logger.info(
-                        "  ├── [CatalogRetrieval:Accepted] Product=%s Brand=%s Score=%.4f Margin=%.4f Exact=%s Reason=%s",
-                        product.get("product_id"),
-                        product.get("brand"),
-                        confidence,
-                        margin,
-                        exact,
-                        decision_reason,
+                    log_agent_event(
+                        logger, "decision", "visual_candidate_accepted",
+                        product_id=product.get("product_id"),
+                        confidence=round(confidence, 4),
+                        match_type="exact" if exact else "catalog_visual_match",
+                        reason=decision_reason,
                     )
                     return self._build_catalog_result(
                         product=product,
@@ -285,16 +299,16 @@ class ProductVisionAnalyzer:
                         elapsed_ms=(time.perf_counter() - started) * 1000.0,
                     )
 
-                logger.info(
-                    "  ├── [CatalogRetrieval:RerankBelowThreshold] Score=%.4f Threshold=%.4f",
-                    confidence,
-                    float(settings.CATALOG_RETRIEVAL_MIN_SCORE),
+                log_agent_event(
+                    logger, "decision", "visual_rerank_below_threshold",
+                    confidence=round(confidence, 4),
+                    result_status="not_matched",
                 )
 
-            logger.info(
-                "  ├── [CatalogRetrieval:LowConfidence] Top=%.4f Threshold=%.4f",
-                top_score,
-                float(settings.CATALOG_RETRIEVAL_MIN_SCORE),
+            log_agent_event(
+                logger, "decision", "visual_candidates_below_threshold",
+                confidence=round(top_score, 4),
+                result_status="not_matched", candidates=len(candidates),
             )
 
         recommendation_products: List[Dict[str, Any]] = []
@@ -340,9 +354,11 @@ class ProductVisionAnalyzer:
             "brand_evidence_source": "google_lens_external_fallback" if lens_brand else "unverified",
             "recommendation_products": recommendation_products,
         }
-        logger.info(
-            "  └── [CatalogRetrieval:ResultType] Type=no_confident_match Products=0 Recommendations=%d",
-            len(recommendation_products),
+        log_agent_event(
+            logger, "decision", "visual_match_not_confident",
+            match_type="no_confident_match",
+            products=0, recommendations=len(recommendation_products),
+            duration_ms=round((time.perf_counter() - started) * 1000, 2),
         )
         return {
             "is_fashion_image": True,
@@ -398,16 +414,11 @@ class ProductVisionAnalyzer:
             for item in products
             if item.get("detail_url")
         ]
-        logger.info(
-            "  └── [CatalogRetrieval:Done] Product=%s Confidence=%.4f Time=%.1fms",
-            product.get("product_id"),
-            confidence,
-            elapsed_ms,
-        )
-        logger.info(
-            "  └── [CatalogRetrieval:ResultType] Type=%s Products=%d",
-            visual_result_type,
-            len(products),
+        log_agent_event(
+            logger, "decision", "visual_match_selected",
+            product_id=product.get("product_id"),
+            confidence=round(confidence, 4), match_type=visual_result_type,
+            products=len(products), duration_ms=round(elapsed_ms, 2),
         )
         return {
             "is_fashion_image": True,
@@ -424,7 +435,11 @@ class ProductVisionAnalyzer:
 
     @staticmethod
     def _build_fallback_response(error_msg: str) -> Dict[str, Any]:
-        logger.warning("  └── [CatalogRetrieval:ResultUnavailable] Reason=%s", error_msg)
+        log_agent_event(
+            logger, "decision", "visual_match_unavailable",
+            level=logging.WARNING,
+            result_status="unavailable", reason=error_msg,
+        )
         return {
             "is_fashion_image": True,
             "visual_result_type": None,

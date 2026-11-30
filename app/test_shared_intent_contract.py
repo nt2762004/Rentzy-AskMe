@@ -113,7 +113,7 @@ def test_supervisor_passes_backend_context_once_without_pii(monkeypatch):
                         seen.append(chat_history) or IntentClassificationResult(
                             intent="product", sub_intent="image_inquiry", confidence=0.95))
     classified = graph.classify_intent_node({"session_id": session.session_id,
-                                            "message": "Mẫu này thế nào?", "chat_history": []})
+                                            "message": "Mẫu này hợp đi tiệc không?", "chat_history": []})
     assert classified["sub_intent"] == "image_inquiry"
     assert len(seen) == 1
     assert "has_visual_result" in seen[0][-1]["content"]
