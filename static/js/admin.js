@@ -1339,7 +1339,7 @@ function renderDocumentsTable(docs) {
             <button class="action-btn btn-toggle" onclick="toggleDocumentStatus('${d.id}', '${toggleTarget}', this)" title="Bật/Tắt hiệu lực tài liệu">
               ${toggleIcon}
             </button>
-            <button class="action-btn btn-delete" onclick="deleteDocument('${d.id}', '${escapeHtml(d.title)}', this)" title="Xóa tài liệu và Vector trên Qdrant">
+            <button class="action-btn btn-delete" title="Xóa tài liệu và Vector trên Qdrant">
               🗑
             </button>
           </div>
@@ -1347,6 +1347,11 @@ function renderDocumentsTable(docs) {
       </tr>
     `;
   }).join("");
+
+  tbody.querySelectorAll(".btn-delete").forEach((button, index) => {
+    const doc = filtered[index];
+    button.addEventListener("click", () => deleteDocument(doc.id, doc.title, button));
+  });
 
   // Gắn sự kiện chọn cho từng checkbox dòng
   tbody.querySelectorAll(".doc-row-checkbox").forEach(cb => {

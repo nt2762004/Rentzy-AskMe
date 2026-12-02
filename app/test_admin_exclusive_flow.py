@@ -36,6 +36,23 @@ def test_password_is_the_only_login_step(admin_client):
     assert client.post("/auth/admin-setup", json={"email": "x", "password": "x"}).status_code == 404
 
 
+def test_incorrect_unicode_password_is_rejected(admin_client):
+    client, _ = admin_client
+    assert _login(client, "mật khẩu sai 🔒").status_code == 401
+
+
+def test_unicode_admin_password_can_log_in(admin_client, monkeypatch):
+    client, _ = admin_client
+    password = "mật khẩu quản trị 🔒 123"
+    monkeypatch.setattr(auth_api.settings, "ADMIN_PASSWORD", password)
+    assert _login(client, "wrong").status_code == 401
+    assert _login(client, password + "x").status_code == 401
+    response = _login(client, password)
+    assert response.status_code == 200
+    token = response.json()["token"]
+    assert client.get("/auth/admin-verify", headers={"Authorization": f"Bearer {token}"}).json() == {"valid": True}
+
+
 def test_multiple_admin_sessions_logout_and_idle_expiry_are_independent(admin_client):
     client, store = admin_client
     first_token = _login(client).json()["token"]
