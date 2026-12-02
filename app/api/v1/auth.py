@@ -19,7 +19,9 @@ class AdminLoginRequest(BaseModel):
 @router.post("/admin-login")
 def admin_login(req: AdminLoginRequest):
     expected = settings.ADMIN_PASSWORD or ""
-    if not expected or not secrets.compare_digest(req.password, expected):
+    if not expected or not secrets.compare_digest(
+        req.password.encode("utf-8"), expected.encode("utf-8")
+    ):
         raise HTTPException(status_code=401, detail="Invalid Admin password")
     try:
         token = generate_admin_token()

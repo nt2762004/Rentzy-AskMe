@@ -1,46 +1,90 @@
-# Triển khai Rentzy chatbot bằng Docker Compose
+# Dịch vụ và cấu hình triển khai Rentzy chatbot
 
-Nhánh `release` chỉ chứa mã chạy và cấu hình mẫu. Không có database, bản backup, khóa API hoặc file `.env` trong Git hay Docker image. PostgreSQL, Redis và Qdrant phải được cấp riêng và truy cập được từ máy chạy container.
+Rentzy cấp tài khoản, đăng ký gói và quản lý các dịch vụ production. Source bàn giao gồm core chatbot, Docker/Compose và `.env.example`; secret, dữ liệu và backup được cấp riêng. Môi trường demo hiện dùng Free Tier.
 
-Đây là gói triển khai, **không phải** bản sao dữ liệu đang chạy. Bên nhận cần chuẩn bị hạ tầng và dữ liệu theo mục 1 trước khi bật chatbot cho khách.
+## 1. Dịch vụ cần chuẩn bị
 
-## 1. Chuẩn bị máy chủ và dữ liệu
+### Bắt buộc
 
-- Cài Docker Engine và Docker Compose plugin; dành đủ RAM cho ứng dụng và cache catalog (thực tế thường trên 400 MiB khi nạp xong, cộng thêm phần xử lý yêu cầu).
-- Chuẩn bị PostgreSQL, Redis, Qdrant bên ngoài container. Nếu dùng dữ liệu hiện có, chuyển bản sao PostgreSQL **mới được xác nhận đầy đủ** và snapshot Qdrant qua kênh bảo mật riêng. Khôi phục vào đích đã xác định, so sánh số bản ghi catalog/fingerprint/visual embedding và số point, tên collection, kích thước vector Qdrant với nguồn trước khi mở truy cập. Không khôi phục đè lên cơ sở dữ liệu đang sử dụng; Redis có thể bắt đầu mới nếu không cần giữ phiên chat cũ.
-- Đặt reverse proxy HTTPS trước cổng `127.0.0.1:10000` của máy chủ. Không công khai cổng ứng dụng trực tiếp ra Internet.
-- Cấp DNS/domain HTTPS cho chatbot và cấu hình Google OAuth consent/client nếu cần xuất tư vấn ra Google Drive.
+| Dịch vụ | Cấu hình cần cấp | Yêu cầu triển khai |
+| --- | --- | --- |
+| Server ứng dụng | Docker Engine + Compose hoặc hosting chạy Docker; domain HTTPS | Mốc khởi đầu để benchmark: 1 CPU, 2 GB RAM cho riêng app; giữ 1 worker. Reverse proxy tới `127.0.0.1:10000`. Compose chỉ chạy app. |
+| PostgreSQL | `DATABASE_URL` | Neon hoặc PostgreSQL tương thích, database production riêng, TLS và backup. Chọn compute/storage theo dữ liệu và tải thực tế. |
+| Redis | `REDIS_HOST`, `REDIS_PORT`, `REDIS_PASSWORD`, `REDIS_DB` | TCP Redis hỗ trợ HASH, SETEX, GETDEL, EXPIRE, EVAL. Lưu session/token; cấp đủ RAM, kết nối và operations. Nếu dùng Redis Cloud, 250 MB là mốc tham khảo để benchmark. |
+| Qdrant | `QDRANT_URL`, `QDRANT_API_KEY`, `QDRANT_COLLECTION_NAME` | Collection knowledge đúng model/chiều vector, đủ RAM/disk; có backup/snapshot. |
+| Gemini API | `GEMINI_API_KEY`, các biến model/embedding trong `.env.example` | Project/billing của Rentzy; xác nhận quyền model và quota RPM/TPM/RPD thực tế. Đề xuất Paid API khi mở cho khách. |
+| Rentzy API và ảnh | Cho phép server truy cập API/ảnh; xác nhận contract | Các endpoint đang tích hợp được liệt kê bên dưới. |
 
-## 2. Tạo cấu hình trên máy chủ
+Các mức tài nguyên trên là điểm bắt đầu đo tải, không phải cam kết chịu tải. Nếu tự host PostgreSQL/Redis/Qdrant cùng máy, cấp thêm tài nguyên riêng. Chọn gói production theo quota, backup, SLA và tải; không mặc định Free Tier đủ dùng.
 
-Sau khi checkout nhánh `release`, tạo `.env` từ `.env.example` ngay trên máy chủ và giới hạn quyền đọc (`chmod 600 .env` trên Linux). Điền giá trị thật; không đưa `.env` vào Git, Docker build context hoặc lệnh `docker build --build-arg`.
+API hiện dùng:
 
-Các nhóm quan trọng cần kiểm tra:
+- `https://api.rentzy.vn/v1/consumer/product/list`
+- `https://api.rentzy.vn/v1/product/product-detail/{id}`
+- `https://api.rentzy.vn/v1/brand` và `/v1/brand/{id}`
+- `https://img.rentzy.vn`
 
-- `ENVIRONMENT=production`, `DEBUG=false`, `ADMIN_PASSWORD` là bí mật mạnh tối thiểu 16 ký tự; `SESSION_AUTH_ENFORCED=true` là bắt buộc để API chat kiểm tra token phiên.
-- `DATABASE_URL` là URL PostgreSQL thật (nên có TLS); `QDRANT_URL`/`QDRANT_API_KEY` và thông tin `REDIS_*` trỏ tới dịch vụ ngoài. Trong container, `localhost` là chính container, không phải máy chủ.
-- `GEMINI_API_KEY` và các model được phép sử dụng đúng tài khoản/quota production.
-- `CORS_ALLOWED_ORIGINS` bao gồm các origin website thực sự nhúng widget; không dùng `*` cho production.
-- Với gói dữ liệu bàn giao mới, **không** sao chép kết nối Gmail, refresh token, Drive file ID hay khóa mã hóa cũ. Rentzy tạo OAuth client và `GOOGLE_DRIVE_TOKEN_ENCRYPTION_KEY` mới, đặt `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, `GOOGLE_OAUTH_REDIRECT_URI`; redirect URI phải khớp **chính xác** URI HTTPS đã đăng ký: `https://<domain-chatbot>/api/v1/admin/drive/oauth/callback`. Sau khi ứng dụng chạy, Admin kết nối tài khoản Google Workspace được chọn; code hiện lưu TXT trong **My Drive** của tài khoản đó, không phải Shared Drive. Workspace cần cho phép quyền `drive.file`; chỉ thử xuất bằng phiên dùng dữ liệu giả, không dùng dữ liệu khách thật.
+Đổi domain, thêm auth hoặc thay response các API này cần cập nhật service; hiện chưa có biến môi trường chung cho toàn bộ endpoint.
 
-Các URL/khóa trong `.env.example` chỉ là ví dụ. Nếu dịch vụ ngoài chặn IP, mở quyền truy cập từ máy chủ này trước khi triển khai. Dữ liệu backup không nằm trong nhánh này; bàn giao backup qua kênh riêng có kiểm soát.
+### Theo tính năng
 
-Trước khi chạy, kiểm tra file cấu hình bằng `docker compose config --quiet` (không in giá trị secret ra terminal). Nếu không có file `.env`, Compose sẽ báo lỗi; không bỏ `env_file` để lách bước cấu hình. Không trỏ môi trường thử nghiệm vào PostgreSQL/Redis/Qdrant production để làm các phép thử có ghi.
+| Dịch vụ | Cấu hình cần cấp | Điều kiện sử dụng |
+| --- | --- | --- |
+| Google Drive | `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, `GOOGLE_OAUTH_REDIRECT_URI`, `GOOGLE_DRIVE_TOKEN_ENCRYPTION_KEY` | Cần cho luồng xuất tư vấn hiện tại. Bật Drive API, OAuth client Web, consent phù hợp production; Fernet key hợp lệ. Redirect URI: `https://<domain-chatbot>/api/v1/admin/drive/oauth/callback`. Admin liên kết tài khoản Rentzy; file lưu vào My Drive. |
+| SerpAPI | `SERPAPI_KEY` | Google Lens dự phòng; chọn quota theo số lần fallback và throughput giờ. |
+| Meta | `META_CHANNEL_ENABLED`, `META_VERIFY_TOKEN`, `META_APP_SECRET`, `META_PAGE_ACCESS_TOKEN` | Mặc định tắt; chỉ cấu hình khi triển khai kênh Meta. |
 
-## 3. Chạy và kiểm tra
+Tham chiếu gói/quota: [Render](https://render.com/docs/free), [Neon](https://neon.com/docs/introduction/plans), [Redis Cloud](https://redis.io/docs/latest/operate/rc/subscriptions/view-essentials-subscription/essentials-plan-details/), [Qdrant](https://qdrant.tech/documentation/cloud/), [Gemini](https://ai.google.dev/gemini-api/docs/rate-limits), [SerpAPI](https://serpapi.com/pricing). Xác nhận lại trong dashboard khi đăng ký.
+
+## 2. Cấu hình ứng dụng
+
+Tạo `.env` từ [`.env.example`](../.env.example), giữ model và thông số cache khớp dữ liệu đã bàn giao.
+
+| Biến | Giá trị hoặc yêu cầu |
+| --- | --- |
+| `ENVIRONMENT` | `production` |
+| `DEBUG` | `false` |
+| `ADMIN_PASSWORD` | Bí mật riêng, tối thiểu 16 ký tự |
+| `SESSION_AUTH_ENFORCED` | `true` |
+| `CORS_ALLOWED_ORIGINS` | Origin chính xác của website/domain chatbot; không dùng `*` |
+| `REDIS_HOST` | Hostname, không phải URL `redis://`; không dùng localhost của container cho dịch vụ ngoài |
+| `EMBEDDING_MODEL_NAME`, `EMBEDDING_DIMENSION` | Khớp Qdrant knowledge; chiều mẫu hiện tại là `3072` |
+| `CATALOG_RETRIEVAL_DIMENSION` | Khớp visual embedding cache; mẫu hiện tại là `768` |
+| `ENABLE_UNIFIED_PRODUCT_TOOL_GRAPH`, `ENABLE_UNIFIED_VISUAL_TOOL` | Khai báo rõ theo bản đã nghiệm thu. Production mặc định tắt khi không khai báo; hai cờ này chưa có trong file mẫu hiện tại. |
+| `CATALOG_SYNC_ON_STARTUP`, `CATALOG_RETRIEVAL_SYNC_ON_STARTUP` | Giữ `false` khi đã bàn giao cache; lần sync đầu chạy riêng trước mở dịch vụ |
+| `CATALOG_SYNC_MAX_WORKERS` | File mẫu là `6`; trên máy nhỏ bắt đầu `1` hoặc `2`, đo RAM trước tăng |
+
+Redis client hiện chưa có cấu hình TLS/ACL username riêng. Cần mạng riêng được bảo vệ hoặc proxy/tunnel tương thích; nếu dịch vụ yêu cầu TLS/username trực tiếp thì phải bổ sung hỗ trợ trong core. Không tự thêm biến `REDIS_SSL` vì code chưa đọc biến này.
+
+## 3. Dữ liệu cần bàn giao
+
+- PostgreSQL: tài liệu/chunk, brand registry, `product_visual_fingerprints`, `visual_embedding_cache`. Bàn giao manifest số lượng, model, dimension và preprocessing version.
+- Qdrant: snapshot knowledge collection, tên/chiều vector và point ID khớp chunk PostgreSQL. Restore vào đích mới, đối chiếu trước mở dịch vụ.
+- Hoặc khởi tạo mới: nạp tài liệu và lần lượt sync brand, fingerprint, visual embedding qua Admin; cần quota/thời gian cho lần nạp đầu. Schema rỗng chưa đủ để tra cứu.
+- Redis có thể bắt đầu mới nếu chấp nhận kết thúc phiên cũ. Với bộ seed mới, không mang theo dữ liệu khách, kết nối Drive hoặc refresh token cá nhân. Secret/backup chuyển qua kênh riêng, không đưa vào Git/image.
+
+## 4. Khởi chạy và kiểm tra
+
+Các lệnh dành cho host Linux, chạy tại source release đã bàn giao:
 
 ```sh
+# Chỉ tạo khi chưa có .env; điền cấu hình trước khi chạy app.
+if [ ! -f .env ]; then cp .env.example .env; fi
+chmod 600 .env
+docker compose config --quiet
 docker compose up -d --build
 docker compose ps
-docker compose logs -f rentzy-bot
+docker compose logs --tail=100 rentzy-bot
 curl -fsS http://127.0.0.1:10000/api/v1/health
 curl -fsS http://127.0.0.1:10000/api/v1/ready
 ```
 
-`/api/v1/health` chỉ xác nhận tiến trình HTTP đang trả lời. `/api/v1/ready` và healthcheck Compose hiện **chỉ kiểm tra PostgreSQL, Redis, Qdrant**; chúng có thể báo đạt **trước khi** cache tra ảnh hoàn tất. Vì vậy, trước khi mở widget cho khách, phải thấy log `[CatalogFingerprint:CacheDone]` và `[CatalogRetrieval:Matrix] ... ready=True`, đối chiếu số sản phẩm/vector với dữ liệu đã khôi phục, rồi thử tra ảnh trên dữ liệu thử. Nếu một bước cache lỗi hoặc thiếu dữ liệu, không coi tra ảnh đã sẵn sàng dù `/ready` trả 200. Cache trong RAM được nạp lại sau mỗi lần khởi động tiến trình và có thể mất vài phút.
+- Cấu hình HTTPS/proxy cho `/`, `/admin`, `/api/v1/`, `/static/`; giới hạn request ở gateway và bảo vệ `/metrics`, `/api/v1/metrics`.
+- `/ready` chỉ đọc cờ khởi tạo PostgreSQL/Redis/Qdrant. Kiểm tra thêm cache fingerprint và log `[CatalogRetrieval:Matrix] ... ready=True`, rồi smoke test chat/ảnh/hỏi tiếp/auth; thử xuất Drive bằng dữ liệu giả nếu sử dụng.
+- Khi thay `.env`, dùng `docker compose up -d --force-recreate rentzy-bot` để nhận cấu hình mới. Giữ image cũ và backup PostgreSQL/Qdrant trước cập nhật.
 
-Nếu lỗi PostgreSQL, production không tự chuyển sang SQLite. Nếu schema cũ không tương thích, ứng dụng không xóa bảng. Nếu Qdrant lỗi hoặc kích thước vector không khớp, ứng dụng không xóa collection để tạo lại; sửa cấu hình/dữ liệu rồi khởi động lại. Nếu `/ready` trả 503, xem trạng thái từng thành phần trong JSON và log; không sửa bằng cách tắt kiểm tra bảo mật hoặc xóa dữ liệu.
+## 5. Lưu ý ảnh hưởng triển khai
 
-Kiểm tra tiếp qua domain HTTPS: `/`, `/admin`, asset widget và Lit nội bộ, tạo phiên chat, gửi chữ, tra ảnh và hỏi tiếp đúng sản phẩm; xác nhận API lịch sử từ chối yêu cầu thiếu/sai token phiên. Với Drive, liên kết Gmail qua Admin rồi thử một phiên có số điện thoại bằng dữ liệu thử: TXT được tạo và cập nhật đúng cùng file. `/docs` không phải tiêu chí kiểm tra vì endpoint này bị tắt trong production. Xác nhận callback OAuth hoạt động trên domain cuối cùng, không phải `localhost`.
-
-Khi cập nhật, pull nhánh `release` rồi chạy lại `docker compose up -d --build`. Để dừng: `docker compose down` (không xóa dữ liệu của các dịch vụ ngoài). Theo dõi log/healthcheck và chuẩn bị bản sao lưu độc lập cho PostgreSQL và Qdrant.
+- Worker tư vấn truy vấn PostgreSQL khoảng mỗi 10 giây, kể cả khi không có khách; tính compute Neon theo hoạt động này, không chỉ theo lượt chat.
+- Cache ảnh và khóa sync nằm trong từng tiến trình; giữ 1 worker/instance đến khi kiểm thử scale và RAM. Test tải trên đúng build, dữ liệu và hạ tầng đích.
+- Drive cần liên kết mới với tài khoản Rentzy cho bộ seed mới; lưu Fernet key để phục hồi. External OAuth app còn Testing có thể hết hạn refresh token sau 7 ngày với scope Drive; dùng cấu hình consent production phù hợp. Hiện chưa có UI tự đổi/kết nối lại tài khoản đã liên kết.
