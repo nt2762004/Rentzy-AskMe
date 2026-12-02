@@ -70,7 +70,7 @@ codegraph/
 .mcp/
 
 # AI Assistant & IDE Agent Metadata
-AGENTS.md
+!/AGENTS.md
 .agents/
 .cursor/
 .claude/
