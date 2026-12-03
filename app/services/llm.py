@@ -7,6 +7,7 @@ Tự động chuyển đổi mượt mà khi gặp lỗi 503 UNAVAILABLE, high d
 import logging
 import re
 import time
+from importlib.metadata import PackageNotFoundError, version
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 from typing import Any, List, Optional
 from google import genai
@@ -14,6 +15,33 @@ from google.genai import types
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
+
+try:
+    _GENAI_SDK_VERSION = version("google-genai")
+except PackageNotFoundError:
+    _GENAI_SDK_VERSION = "unknown"
+
+_PROVIDER_STATUSES = frozenset({
+    "INVALID_ARGUMENT", "FAILED_PRECONDITION", "UNAUTHENTICATED",
+    "PERMISSION_DENIED", "NOT_FOUND", "RESOURCE_EXHAUSTED", "INTERNAL",
+    "UNAVAILABLE", "DEADLINE_EXCEEDED", "CANCELLED", "UNKNOWN",
+})
+_PROVIDER_REASONS = frozenset({
+    "API_KEY_INVALID", "API_KEY_EXPIRED", "API_KEY_SERVICE_BLOCKED",
+    "API_KEY_HTTP_REFERRER_BLOCKED", "API_KEY_IP_ADDRESS_BLOCKED",
+    "API_KEY_ANDROID_APP_BLOCKED", "API_KEY_IOS_APP_BLOCKED",
+    "API_KEY_NOT_FOUND", "API_KEY_LEAKED", "BILLING_DISABLED",
+    "BILLING_NOT_ACTIVE", "SERVICE_DISABLED", "CONSUMER_INVALID",
+    "ACCESS_TOKEN_EXPIRED", "ACCESS_TOKEN_SCOPE_INSUFFICIENT",
+    "FREE_TIER_UNAVAILABLE", "FREE_TIER_VERIFICATION_REQUIRED",
+})
+_REQUEST_FIELDS = (
+    "temperature", "top_p", "topP", "top_k", "topK",
+    "response_mime_type", "responseMimeType", "response_schema", "responseSchema",
+    "system_instruction", "systemInstruction", "thinking_config", "thinkingConfig",
+    "max_output_tokens", "maxOutputTokens", "candidate_count", "candidateCount",
+    "tools", "tool_config", "toolConfig", "generation_config", "generationConfig",
+)
 
 
 class LLMServiceUnavailableError(RuntimeError):
@@ -97,6 +125,34 @@ class LLMService:
         """Map provider errors to stable, non-sensitive diagnostic codes."""
         status_code = cls._error_status_code(exc)
         message = str(exc).lower()
+        if status_code in {400, 401, 403}:
+            if "api_key_invalid" in message or "api key not valid" in message:
+                return "api_key_invalid"
+            if "api_key_expired" in message or "api key expired" in message:
+                return "api_key_expired"
+            if "leaked" in message and "key" in message:
+                return "api_key_leaked"
+            if "user location is not supported" in message or "not available in your country" in message:
+                return "location_unsupported"
+            if "free tier" in message or "free_tier" in message:
+                return "free_tier_restricted"
+            if "billing" in message:
+                return "billing_required"
+            if "api_key_" in message and "blocked" in message:
+                return "api_key_restricted"
+            if "service_disabled" in message or "api has not been used" in message:
+                return "api_disabled"
+            if "unknown name" in message or "unknown field" in message:
+                return "unsupported_request_field"
+            if "not supported" in message or "unsupported" in message:
+                return "unsupported_request"
+            if "failed_precondition" in message:
+                return "failed_precondition"
+            if status_code == 401:
+                return "authentication_failed"
+            if status_code == 403:
+                return "permission_denied"
+            return "invalid_request"
         if status_code == 429 or "resource_exhausted" in message or "quota" in message:
             return "rate_limited"
         if status_code == 503:
@@ -114,6 +170,45 @@ class LLMService:
         if "timeout" in message or "timeout" in type(exc).__name__.lower():
             return "client_timeout"
         return "provider_error"
+
+    @classmethod
+    def _log_provider_error(cls, exc: Exception, model_name: str, *, operation: str) -> None:
+        """Log only allowlisted diagnostics; provider messages may echo prompts/secrets."""
+        provider_status = "unknown"
+        provider_reasons: set[str] = set()
+        payload = getattr(exc, "details", None)
+        if payload is None:
+            payload = getattr(exc, "response_json", None)
+        if isinstance(payload, list) and len(payload) == 1:
+            payload = payload[0]
+        error = payload.get("error", {}) if isinstance(payload, dict) else {}
+        if isinstance(error, dict):
+            status = error.get("status")
+            if isinstance(status, str) and status in _PROVIDER_STATUSES:
+                provider_status = status
+            details = error.get("details", [])
+            if isinstance(details, list):
+                for detail in details:
+                    reason = detail.get("reason") if isinstance(detail, dict) else None
+                    if isinstance(reason, str) and reason in _PROVIDER_REASONS:
+                        provider_reasons.add(reason)
+        # Match fixed tokens only. Never print response JSON, free text, metadata,
+        # field paths, request contents, URLs, headers, or exception tracebacks.
+        message = str(exc)
+        fields = [field for field in _REQUEST_FIELDS if re.search(
+            r"(?<![\w])" + re.escape(field) + r"(?![\w])", message
+        )]
+        safe_model = model_name if re.fullmatch(
+            r"(?:models/)?gemini-[a-zA-Z0-9.-]{1,80}", model_name
+        ) and "AIza" not in model_name else "redacted"
+        logger.warning(
+            "[LLMService:ProviderError] operation=%s model=%s sdk=%s "
+            "status=%s provider_status=%s reason=%s provider_reason=%s fields=%s",
+            operation, safe_model, _GENAI_SDK_VERSION,
+            cls._error_status_code(exc) or "none", provider_status,
+            cls._error_reason(exc), ",".join(sorted(provider_reasons)) or "none",
+            ",".join(fields) or "none",
+        )
 
     @staticmethod
     def _config_with_timeout(
@@ -208,6 +303,7 @@ class LLMService:
                 continue
             except Exception as exc:
                 last_error = exc
+                self._log_provider_error(exc, model_name, operation="generate_content")
                 if self._is_recoverable_error(exc):
                     if idx < len(models) - 1:
                         logger.warning(
@@ -288,6 +384,7 @@ class LLMService:
 
             except Exception as exc:
                 last_error = exc
+                self._log_provider_error(exc, model_name, operation="chat")
                 if fallback_timeout is not None and time.monotonic() - started >= fallback_timeout:
                     logger.warning(
                         "  [LLMService:ChatTimeout] model=%s status=none reason=client_timeout limit=%.1fs",

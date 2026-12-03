@@ -147,6 +147,101 @@ def test_provider_deadline_is_distinct_from_client_timeout():
     assert llm_service._error_reason(TimeoutError("local timeout")) == "client_timeout"
 
 
+@pytest.mark.parametrize(("message", "reason"), [
+    ("API key not valid", "api_key_invalid"),
+    ("API_KEY_EXPIRED", "api_key_expired"),
+    ("Your API key was reported as leaked", "api_key_leaked"),
+    ("User location is not supported for the API use", "location_unsupported"),
+    ("Free tier is not available for this project", "free_tier_restricted"),
+    ("Enable billing", "billing_required"),
+    ("API_KEY_IP_ADDRESS_BLOCKED", "api_key_restricted"),
+    ("SERVICE_DISABLED", "api_disabled"),
+    ('Unknown name "thinkingConfig"', "unsupported_request_field"),
+    ("Feature not supported", "unsupported_request"),
+    ("FAILED_PRECONDITION", "failed_precondition"),
+    ("Request rejected", "invalid_request"),
+])
+def test_bad_request_has_actionable_reason_without_free_text(message, reason):
+    error = errors.ClientError(400, {"error": {"code": 400, "message": message}})
+    assert llm_service._error_reason(error) == reason
+
+
+def test_nonrecoverable_error_logs_diagnostics_and_preserves_exception(caplog):
+    error = errors.ClientError(400, {"error": {
+        "code": 400, "status": "INVALID_ARGUMENT",
+        "message": 'API key not valid. private customer message secret-key secret-token',
+        "details": [{"reason": "API_KEY_INVALID", "metadata": {
+            "key": "secret-key", "token": "secret-token",
+        }}],
+    }})
+    client = MagicMock()
+    client.models.generate_content.side_effect = error
+    with patch.object(llm_service, "_client", client), caplog.at_level("WARNING"):
+        with pytest.raises(errors.ClientError) as raised:
+            llm_service.generate_content(
+                "private customer message", primary_model="gemini-3.1-flash-lite",
+                fallback_models=["gemini-3.5-flash"],
+            )
+    assert raised.value is error
+    assert client.models.generate_content.call_count == 1
+    for expected in ("[LLMService:ProviderError]", "operation=generate_content",
+                     "model=gemini-3.1-flash-lite", "sdk=", "status=400",
+                     "provider_status=INVALID_ARGUMENT", "reason=api_key_invalid",
+                     "provider_reason=API_KEY_INVALID"):
+        assert expected in caplog.text
+    for secret in ("private customer message", "secret-key", "secret-token", "Traceback"):
+        assert secret not in caplog.text
+
+
+def test_diagnostics_never_echo_untrusted_provider_fields(caplog):
+    error = errors.ClientError(400, {"error": {
+        "code": 400, "status": "customer-secret-status",
+        "message": 'Unknown name "thinkingConfig": customer-secret-prompt\nFORGED_LOG',
+        "details": [
+            {"reason": "customer-secret-reason", "metadata": {"token": "secret-token"}},
+            {"fieldViolations": [{"field": "private.customer-data", "description": "secret-desc"}]},
+        ],
+    }})
+    with caplog.at_level("WARNING"):
+        llm_service._log_provider_error(error, "gemini-secret\nFORGED_MODEL", operation="generate_content")
+    assert "model=redacted" in caplog.text
+    assert "provider_status=unknown" in caplog.text
+    assert "reason=unsupported_request_field" in caplog.text
+    assert "provider_reason=none" in caplog.text
+    assert "fields=thinkingConfig" in caplog.text
+    for secret in ("customer-secret", "secret-token", "secret-desc", "private.customer-data", "FORGED"):
+        assert secret not in caplog.text
+
+
+@pytest.mark.parametrize("payload", [None, [], {"error": None}, {"error": []},
+                                      {"error": {"status": [], "details": [None, {"reason": []}]}}])
+def test_malformed_error_metadata_does_not_mask_original_failure(payload, caplog):
+    error = RuntimeError("private failure text")
+    error.details = payload
+    with caplog.at_level("WARNING"):
+        llm_service._log_provider_error(error, "gemini-3.1-flash-lite", operation="generate_content")
+    assert "provider_status=unknown" in caplog.text
+    assert "private failure text" not in caplog.text
+
+
+def test_chat_error_is_logged_before_generate_fallback(caplog):
+    error = errors.ClientError(400, {"error": {
+        "code": 400, "status": "FAILED_PRECONDITION", "message": "Enable billing; secret-token",
+    }})
+    client = MagicMock()
+    client.chats.create.side_effect = error
+    client.models.generate_content.return_value = MagicMock(text="fallback ok")
+    with patch.object(llm_service, "_client", client), caplog.at_level("WARNING"):
+        assert llm_service.send_chat_message(
+            "private prompt", primary_model="gemini-3.1-flash-lite", fallback_models=[],
+        ) == "fallback ok"
+    assert "operation=chat" in caplog.text
+    assert "provider_status=FAILED_PRECONDITION" in caplog.text
+    assert "reason=billing_required" in caplog.text
+    assert "private prompt" not in caplog.text
+    assert "secret-token" not in caplog.text
+
+
 def test_visual_failover_does_not_downgrade_to_general_model():
     mock_client = MagicMock()
     mock_client.models.generate_content.side_effect = RuntimeError("503 UNAVAILABLE")
