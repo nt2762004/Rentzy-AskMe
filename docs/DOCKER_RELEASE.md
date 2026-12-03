@@ -2,6 +2,8 @@
 
 Rentzy cấp tài khoản, đăng ký gói và quản lý các dịch vụ production. Source bàn giao gồm core chatbot, Docker/Compose và `.env.example`; secret, dữ liệu và backup được cấp riêng. Môi trường demo hiện dùng Free Tier.
 
+Tra cứu thêm [chức năng chatbot](CHATBOT_FEATURES.md), [chi tiết API](API_REFERENCE.md) và [schema OpenAPI](openapi.json). Các tài liệu này đi kèm source; Dockerfile hiện chỉ sao chép app/static nên không phục vụ chúng trong image. Bản sửa khóa phiên/readiness định kỳ ở working tree `main` chưa được áp dụng vào runtime release.
+
 ## 1. Dịch vụ cần chuẩn bị
 
 ### Bắt buộc

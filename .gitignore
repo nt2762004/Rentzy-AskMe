@@ -54,6 +54,9 @@ docs/
 !docs/
 docs/*
 !docs/DOCKER_RELEASE.md
+!docs/CHATBOT_FEATURES.md
+!docs/API_REFERENCE.md
+!docs/openapi.json
 
 # Database backups
 /backups/
