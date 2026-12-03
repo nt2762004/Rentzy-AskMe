@@ -1,5 +1,7 @@
 """Displayed catalog products stay separate from the customer's selected product."""
 
+from tests.redis_fake import RedisFake
+
 import json
 from types import SimpleNamespace
 
@@ -359,18 +361,7 @@ def test_second_image_followup_reaches_product_inquiry_not_generic_menu(monkeypa
 
 
 def test_displayed_groups_survive_session_reload(monkeypatch):
-    class HashStore:
-        def __init__(self):
-            self.data = {}
-
-        def hgetall(self, key):
-            return self.data.get(key, {})
-
-        def hset(self, key, mapping):
-            self.data[key] = dict(mapping)
-
-        def expire(self, key, seconds):
-            return True
+    HashStore = RedisFake
 
     monkeypatch.setattr(SessionService, "_init_redis", lambda self: None)
     redis = HashStore()
@@ -392,15 +383,7 @@ def test_displayed_groups_survive_session_reload(monkeypatch):
 
 def test_full_visual_cards_survive_session_reload(monkeypatch):
     monkeypatch.setattr(SessionService, "_init_redis", lambda self: None)
-    class HashStore:
-        def __init__(self):
-            self.data = {}
-        def hgetall(self, key):
-            return self.data.get(key, {})
-        def hset(self, key, mapping):
-            self.data[key] = dict(mapping)
-        def expire(self, key, seconds):
-            return True
+    HashStore = RedisFake
     store = HashStore()
     writer = SessionService()
     writer._redis_client = store

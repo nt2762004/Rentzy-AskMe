@@ -12,6 +12,7 @@ from app.schemas.chat import (
     ChatContactResponse,
 )
 from app.services.session import SessionStoreUnavailable, session_service
+from app.core.session_errors import SessionError, SessionInvalid
 from app.services.customer_identity import customer_identity_service
 from app.graph.dialogue_graph import dialogue_graph
 from app.core.intents import INTENT_CATALOG
@@ -71,6 +72,8 @@ def _try_write_reply(question: str, evidence: list[dict], *, agent: str, profile
         return _reply_contract(write_reply(question, evidence, agent=agent, profile=profile), None)
     except ReplyWriterError as exc:
         return safe_reply_fallback(), exc.code
+    except SessionError:
+        raise
     except Exception as exc:
         logger.error("[Chat:ReplyError] type=%s", type(exc).__name__)
         record_failure("reply_writer", "unexpected_error")
@@ -144,6 +147,8 @@ def get_chat_history(
             chat_history=session.messages,
             contact_invited=session.contact_invited,
         )
+    except SessionError:
+        raise
     except Exception as e:
         logger.error("[ChatHistory] error_type=%s", type(e).__name__)
         raise HTTPException(
@@ -174,6 +179,8 @@ def reset_chat_session(
             expires_in=created.expires_in,
             message=f"Đã làm mới phiên chat {req.session_id} thành công."
         )
+    except SessionError:
+        raise
     except Exception as e:
         logger.error("[ChatReset] error_type=%s", type(e).__name__)
         raise HTTPException(
@@ -189,13 +196,13 @@ def submit_visual_contact(
 ):
     require_session_access(req.session_id, x_rentzy_session_token)
     if not validate_session_token(req.session_id, x_rentzy_session_token):
-        raise HTTPException(status_code=401, detail="Session token không hợp lệ hoặc đã hết hạn.")
+        raise SessionInvalid()
     try:
         capture_allowed = can_capture_consultation(req.session_id)
         current = session_service.get_session(req.session_id)
     except SessionStoreUnavailable as exc:
         logger.warning("[ConsultationExport:SessionUnavailable] Session=%s stage=eligibility", req.session_id)
-        raise HTTPException(status_code=503, detail="Phiên chat chưa truy cập được. Vui lòng thử lại.") from exc
+        raise SessionStoreUnavailable() from exc
     if not capture_allowed:
         logger.info("[ConsultationExport:ContactRejected] Session=%s reason=consultation_not_authorized", req.session_id)
         raise HTTPException(status_code=409, detail="Phiên chưa có yêu cầu tư vấn được xác nhận.")
@@ -206,7 +213,9 @@ def submit_visual_contact(
         enqueue_contact(req.session_id, **profile)
     except SessionStoreUnavailable as exc:
         logger.warning("[ConsultationExport:SessionUnavailable] Session=%s stage=snapshot", req.session_id)
-        raise HTTPException(status_code=503, detail="Phiên chat chưa truy cập được. Vui lòng thử lại.") from exc
+        raise SessionStoreUnavailable() from exc
+    except SessionError:
+        raise
     except Exception as exc:
         logger.error(
             "[ConsultationExport:ContactEnqueueFailed] Session=%s type=%s sqlstate=%s",
@@ -224,11 +233,15 @@ def submit_visual_contact(
         if pending and pending.name == "request_consultation":
             session_service.set_pending_action(req.session_id, None)
         session_service.add_message(req.session_id, role="user", content="[Khách đã cung cấp thông tin liên hệ]")
+    except SessionError:
+        raise
     except Exception as exc:
         logger.error("[ConsultationExport:ContactSessionFailed] Session=%s type=%s", req.session_id, type(exc).__name__)
         raise HTTPException(status_code=503, detail="Thông tin đã được tiếp nhận nhưng phiên chat chưa cập nhật được. Vui lòng thử lại.") from exc
     try:
         enqueue_update(req.session_id)
+    except SessionError:
+        raise
     except Exception:
         logger.exception("[ConsultationExport:ContactUpdateEnqueueFailed] Session=%s", req.session_id)
     reply, reply_error = _try_write_reply(
@@ -311,6 +324,8 @@ def chat_with_askme(
                 session_service.add_message(active_session_id, role="assistant", content=action_reply, intent=intent_code)
             try:
                 enqueue_update(active_session_id)
+            except SessionError:
+                raise
             except Exception:
                 logger.exception("[ConsultationExport:ActionEnqueueFailed] Session=%s", active_session_id)
             intent_info = INTENT_CATALOG.get(intent_code, {})
@@ -369,6 +384,8 @@ def chat_with_askme(
                     name=profile.get("name"), email=profile.get("email"),
                 )
                 session_service.mark_consultation_requested(active_session_id)
+            except SessionError:
+                raise
             except Exception as exc:
                 logger.exception("[ConsultationExport:IdentityEnqueueFailed] Session=%s", active_session_id)
                 raise HTTPException(status_code=503, detail="Chưa thể ghi nhận thông tin tư vấn. Vui lòng thử lại.") from exc
@@ -407,6 +424,8 @@ def chat_with_askme(
             if current.has_contact_info:
                 try:
                     enqueue_update(active_session_id)
+                except SessionError:
+                    raise
                 except Exception:
                     logger.exception("[ConsultationExport:IdentityUpdateFailed] Session=%s", active_session_id)
             log_agent_event(
@@ -465,6 +484,8 @@ def chat_with_askme(
             session_service.add_message(active_session_id, role="assistant", content=reply, intent=intent_code)
         try:
             enqueue_update(active_session_id)
+        except SessionError:
+            raise
         except Exception:
             logger.exception("[ConsultationExport:ChatEnqueueFailed] Session=%s", active_session_id)
 
@@ -500,6 +521,8 @@ def chat_with_askme(
 
 
     except HTTPException:
+        raise
+    except SessionError:
         raise
     except Exception as e:
         logger.error("[Chat] processing_error type=%s", type(e).__name__)

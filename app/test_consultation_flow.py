@@ -1,5 +1,7 @@
 """Consultation invitation, consent and contact capture regressions."""
 
+from tests.redis_fake import RedisFake
+
 import json
 from types import SimpleNamespace
 
@@ -330,21 +332,7 @@ def test_contact_request_is_general_but_product_interest_alone_is_not(monkeypatc
 
 
 def test_redis_hash_round_trip_keeps_consultation_state(sessions):
-    class RedisHash:
-        def __init__(self):
-            self.rows = {}
-
-        def hset(self, key, mapping):
-            self.rows[key] = mapping
-
-        def hgetall(self, key):
-            return self.rows.get(key, {})
-
-        def expire(self, key, ttl):
-            return True
-
-        def get(self, key):
-            return None
+    RedisHash = RedisFake
 
     sessions._redis_client = RedisHash()
     sessions.set_consultation_offer("chat-redis", {"reasons": ["product_size_unavailable"]})

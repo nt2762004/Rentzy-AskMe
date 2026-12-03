@@ -50,32 +50,32 @@ from app.api.v1.admin_drive import router as admin_drive_router
 import asyncio
 from app.db.postgres import init_postgres_db
 from app.db.qdrant import init_qdrant_collection
-from app.core.readiness import readiness_state
-from app.core.token_store import security_token_store
+from app.core.readiness import ReadinessMonitor, readiness_state
+from app.core.session_errors import SessionError, session_error_response
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    readiness_state.reset()
     export_task = asyncio.create_task(_run_export_worker())
+    monitor_task = asyncio.create_task(ReadinessMonitor(readiness_state).run())
     # Khởi tạo Postgres & Qdrant Cloud dạng background task để Server mở Port lập tức (tránh Render Deploy Timeout)
     async def _init_services():
         logger.info("[Startup:Begin] Initializing managed services")
         log_process_memory(logger, "startup_begin")
+        initialized = {"postgres": False, "qdrant": False}
         try:
             await asyncio.to_thread(init_postgres_db)
-            readiness_state.set("postgres", True)
+            initialized["postgres"] = True
             log_process_memory(logger, "postgres_ready")
         except Exception as e:
-            readiness_state.set("postgres", False)
             logger.warning(f"[Lifespan Warning] Khởi tạo DB: {e}")
         try:
             await asyncio.to_thread(init_qdrant_collection)
-            readiness_state.set("qdrant", True)
+            initialized["qdrant"] = True
             log_process_memory(logger, "qdrant_ready")
         except Exception as e:
-            readiness_state.set("qdrant", False)
             logger.warning(f"[Lifespan Warning] Khởi tạo Qdrant: {e}")
-        readiness_state.set("redis", await asyncio.to_thread(security_token_store.ready))
-        if readiness_state.snapshot().get("postgres") and readiness_state.snapshot().get("qdrant"):
+        if all(initialized.values()):
             try:
                 from app.db.postgres import SessionLocal
                 from app.services.vector_cleanup import vector_cleanup_service
@@ -120,13 +120,13 @@ async def lifespan(app: FastAPI):
         log_process_memory(logger, "startup_complete")
         logger.info("[Startup:Complete] Managed services initialized")
 
-    asyncio.create_task(_init_services())
-    yield
-    export_task.cancel()
+    init_task = asyncio.create_task(_init_services())
     try:
-        await export_task
-    except asyncio.CancelledError:
-        pass
+        yield
+    finally:
+        for task in (init_task, monitor_task, export_task):
+            task.cancel()
+        await asyncio.gather(init_task, monitor_task, export_task, return_exceptions=True)
 
 
 async def _run_export_worker():
@@ -144,6 +144,7 @@ app = FastAPI(
 )
 
 app.add_middleware(RequestObservabilityMiddleware)
+app.add_exception_handler(SessionError, session_error_response)
 app.add_api_route("/metrics", metrics_endpoint, include_in_schema=False)
 
 # CORS configuration

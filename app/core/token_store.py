@@ -9,8 +9,11 @@ import time
 from typing import Dict, Optional, Tuple
 
 from redis import Redis
+from redis.backoff import NoBackoff
+from redis.retry import Retry
 
 from app.core.config import settings
+from app.core.session_errors import SessionStoreUnavailable
 
 
 class SecurityTokenStore:
@@ -36,6 +39,8 @@ class SecurityTokenStore:
                 db=settings.REDIS_DB,
                 decode_responses=True,
                 socket_timeout=3,
+                socket_connect_timeout=3,
+                retry=Retry(NoBackoff(), 0),
             )
             client.ping()
             self._redis = client
@@ -73,16 +78,16 @@ class SecurityTokenStore:
             self._memory[key] = (subject, time.time() + int(ttl_seconds))
         return token
 
-    def validate(self, namespace: str, token: Optional[str], subject: str) -> bool:
-        value = self.resolve(namespace, token)
+    def validate(self, namespace: str, token: Optional[str], subject: str, *, strict: bool = False) -> bool:
+        value = self.resolve(namespace, token, strict=strict)
         return bool(value and secrets.compare_digest(value, str(subject)))
 
-    def resolve(self, namespace: str, token: Optional[str]) -> Optional[str]:
+    def resolve(self, namespace: str, token: Optional[str], *, strict: bool = False) -> Optional[str]:
         if not token:
             return None
-        return self.resolve_digest(namespace, self._digest(token))
+        return self.resolve_digest(namespace, self._digest(token), strict=strict)
 
-    def resolve_digest(self, namespace: str, digest: str) -> Optional[str]:
+    def resolve_digest(self, namespace: str, digest: str, *, strict: bool = False) -> Optional[str]:
         if len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest):
             return None
         key = f"rentzy:security:{namespace}:{digest}"
@@ -90,14 +95,22 @@ class SecurityTokenStore:
         if client is not None:
             try:
                 return client.get(key)
-            except Exception:
+            except Exception as exc:
                 self._mark_redis_failed()
+                if strict:
+                    raise SessionStoreUnavailable() from exc
                 return None
         if settings.is_production:
+            if strict:
+                raise SessionStoreUnavailable()
             return None
         with self._lock:
             entry = self._memory.get(key)
             if not entry:
+                if strict and self._redis_checked:
+                    # A failed connection/cooldown is not proof that a shared
+                    # token expired, including a development Redis outage.
+                    raise SessionStoreUnavailable()
                 return None
             stored_subject, expires_at = entry
             if expires_at <= time.time():

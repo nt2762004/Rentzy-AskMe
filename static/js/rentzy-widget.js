@@ -88,7 +88,7 @@
   const VISUAL_SEARCH_TIMEOUT_MS = 5 * 60 * 1000;
   const VISUAL_SEARCH_RECOVERY_WINDOW_MS = 90 * 1000;
   const VISUAL_SEARCH_RECOVERY_POLL_MS = 3 * 1000;
-  const CHAT_HISTORY_REQUEST_TIMEOUT_MS = 8 * 1000;
+  const CHAT_HISTORY_REQUEST_TIMEOUT_MS = 10 * 1000;
   const SERVER_READINESS_TIMEOUT_MS = 4 * 1000;
   const SERVER_READINESS_POLL_MS = 30 * 1000;
 
@@ -909,16 +909,60 @@
   }
 
   async function createSecureSession() {
-    const response = await fetch(`${apiBaseUrl}/api/v1/chat/session`, { method: "POST" });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const data = await response.json();
-    if (!data.session_id || !data.session_token) throw new Error("Invalid session response");
-    storeSessionCredentials(data);
-    return true;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), CHAT_HISTORY_REQUEST_TIMEOUT_MS);
+    try {
+      const response = await fetch(`${apiBaseUrl}/api/v1/chat/session`, { method: "POST", signal: controller.signal });
+      const data = await readApiResponse(response);
+      if (!data.session_id || !data.session_token) throw new Error("Invalid session response");
+      storeSessionCredentials(data);
+      return true;
+    } finally {
+      clearTimeout(timeout);
+    }
   }
 
   let historyLoaded = false;
   let historyLoadPromise = null;
+  let sessionExpired = false;
+
+  async function readApiResponse(response) {
+    if (response.ok) return response.json();
+    const payload = await response.json().catch(() => null);
+    const error = new Error(`HTTP ${response.status}`);
+    error.httpStatus = response.status;
+    error.code = payload?.code;
+    throw error;
+  }
+
+  function sessionFailureMessage(error, fallback) {
+    if (error?.code === "session_invalid" || error?.httpStatus === 401) {
+      sessionExpired = true;
+      const root = widgetRoot();
+      if (root) {
+        root.sessionExpired = true;
+        root.sessionNotice = "Phiên đã hết hạn. Nội dung vẫn được giữ ở đây. Bạn có thể bắt đầu cuộc trò chuyện mới.";
+      }
+      return "Phiên đã hết hạn. Bạn chọn bắt đầu cuộc trò chuyện mới để tiếp tục nhé.";
+    }
+    if (error?.code === "session_store_unavailable") return "Dịch vụ phiên chat đang gián đoạn. Nội dung vẫn được giữ; bạn thử lại sau nhé.";
+    return fallback;
+  }
+
+  function clearSubmittedDraft(text, file = null) {
+    const input = document.getElementById("rw-input");
+    if (input && input.value.trim() === (text || "").trim()) {
+      input.value = "";
+      input.style.height = "36px";
+    }
+    if (file && selectedImageFile === file) clearSelectedImage();
+  }
+
+  function removeRejectedMessage(index, error) {
+    if (error?.httpStatus !== 401) return;
+    const root = widgetRoot();
+    if (root && Number.isInteger(index)) root.messageItems = root.messageItems.filter((_, i) => i !== index);
+  }
 
   /* ============================================================
      STATE
@@ -1206,7 +1250,9 @@
       serverStatus: { state: true },
       contactFormVisible: { state: true },
       contactSubmitting: { state: true },
-      contactError: { state: true }
+      contactError: { state: true },
+      sessionExpired: { state: true },
+      sessionNotice: { state: true }
     };
 
     constructor() {
@@ -1224,6 +1270,8 @@
       this.contactFormVisible = false;
       this.contactSubmitting = false;
       this.contactError = "";
+      this.sessionExpired = false;
+      this.sessionNotice = "";
       this._readinessRequest = null;
       this._readinessInterval = null;
       this._handleVisibilityChange = () => {
@@ -1398,6 +1446,14 @@
             ${this.renderProgress()}
             ${this.renderContactForm()}
           </main>
+          ${this.sessionNotice ? html`
+            <div class="rw-msg rw-msg-error" role="alert">
+              <p>${this.sessionNotice}</p>
+              <button id=${this.sessionExpired ? "rw-session-new" : "rw-session-retry"} type="button"
+                ?disabled=${this.sending || this.contactSubmitting || this.historyPending}>
+                ${this.sessionExpired ? "Bắt đầu cuộc trò chuyện mới" : "Thử tải lại lịch sử"}
+              </button>
+            </div>` : nothing}
           <div class="rw-footer-container" id="rw-footer-container">
             <div class=${this.quickActionsOpen ? "rw-quick-actions-panel rw-quick-actions-panel--open" : "rw-quick-actions-panel"}
               id="rw-quick-actions-panel" role="region" aria-label="Thao tác nhanh"
@@ -1437,7 +1493,7 @@
                 aria-label="Nhập câu hỏi cho ${ASSISTANT_DISPLAY_NAME}"
                 ?disabled=${this.historyPending}></textarea>
               <button class="rw-send-btn" id="rw-send" type="button" aria-label="Gửi tin nhắn"
-                ?disabled=${this.sending || this.historyPending}>
+                ?disabled=${this.sending || this.historyPending || this.contactSubmitting || this.sessionExpired}>
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/></svg>
               </button>
             </div>
@@ -1519,51 +1575,43 @@
   }
 
   function loadChatHistoryIfNeeded() {
+    if (sessionExpired) {
+      const error = new Error("Session expired");
+      error.code = "session_invalid";
+      return Promise.reject(error);
+    }
     if (historyLoaded) return Promise.resolve(true);
     if (historyLoadPromise) return historyLoadPromise;
-
-    if (!SESSION_ID || !SESSION_TOKEN) {
-      return createSecureSession().then(() => loadChatHistoryIfNeeded());
-    }
-    const sessionAtStart = SESSION_ID;
     const root = widgetRoot();
     if (root) root.historyPending = true;
-
-    historyLoadPromise = fetch(`${apiBaseUrl}/api/v1/chat/history/${sessionAtStart}`, {
-      headers: { "X-Rentzy-Session-Token": SESSION_TOKEN },
-      cache: "no-store"
-    })
-      .then((res) => {
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return res.json();
-      })
-      .then((data) => {
-        if (SESSION_ID !== sessionAtStart) return true;
-        if (data.chat_history && Array.isArray(data.chat_history) && data.chat_history.length > 0) {
-          renderChatHistoryMessages(data.chat_history);
-        }
+    historyLoadPromise = (async () => {
+      if (!SESSION_ID || !SESSION_TOKEN) await createSecureSession();
+      const sessionAtStart = SESSION_ID;
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), CHAT_HISTORY_REQUEST_TIMEOUT_MS);
+      try {
+        const response = await fetch(`${apiBaseUrl}/api/v1/chat/history/${sessionAtStart}`, {
+          headers: { "X-Rentzy-Session-Token": SESSION_TOKEN },
+          cache: "no-store", signal: controller.signal
+        });
+        const data = await readApiResponse(response);
+        if (!Array.isArray(data.chat_history)) throw new Error("Invalid history response");
+        if (SESSION_ID !== sessionAtStart) return false;
+        if (data.chat_history.length > 0) renderChatHistoryMessages(data.chat_history);
         historyLoaded = true;
+        if (root) root.sessionNotice = "";
         return true;
-      })
-      .catch(async (error) => {
-        console.warn("[RentzyWidget:HistoryRestoreFailed] Starting a fresh session.", error);
-        if (SESSION_ID === sessionAtStart) {
-          SESSION_ID = null;
-          SESSION_TOKEN = null;
-          localStorage.removeItem(STORAGE_KEY_SESSION);
-          localStorage.removeItem(STORAGE_KEY_SESSION_TOKEN);
-          await createSecureSession();
-          historyLoaded = true;
-          resetRenderedMessages();
-        }
-        return true;
-      })
-      .finally(() => {
-        historyLoadPromise = null;
-        const currentRoot = widgetRoot();
-        if (currentRoot) currentRoot.historyPending = false;
-      });
-
+      } finally {
+        clearTimeout(timeout);
+      }
+    })().catch((error) => {
+      const message = sessionFailureMessage(error, "Chưa tải được lịch sử. Phiên và nội dung bạn nhập vẫn được giữ; bạn thử lại nhé.");
+      if (root && !sessionExpired) root.sessionNotice = message;
+      throw error;
+    }).finally(() => {
+      historyLoadPromise = null;
+      if (root) root.historyPending = false;
+    });
     return historyLoadPromise;
   }
 
@@ -1714,6 +1762,11 @@
     const root = widgetRoot();
     if (root) {
       root.addEventListener("click", (event) => {
+        if (event.target.closest("#rw-session-new")) { resetChat(); return; }
+        if (event.target.closest("#rw-session-retry")) {
+          loadChatHistoryIfNeeded().catch(() => {});
+          return;
+        }
         if (event.target.closest("#rw-contact-dismiss, #rw-contact-later")) {
           dismissContactForm();
           return;
@@ -1962,19 +2015,13 @@
     const input = document.getElementById("rw-input");
     const text = input ? input.value.trim() : "";
 
-    if ((!text && !selectedImageFile) || isSending) return;
+    if ((!text && !selectedImageFile) || isSending || widgetRoot()?.contactSubmitting) return;
 
     closeQuickActions();
-
-    if (input) {
-      input.value = "";
-      input.style.height = "36px";
-    }
 
     if (selectedImageFile) {
       const fileToSend = selectedImageFile;
       const dataUrlToSend = selectedImageDataUrl;
-      clearSelectedImage();
       sendVisualSearch(fileToSend, text, dataUrlToSend);
     } else {
       sendMessage(text);
@@ -2034,30 +2081,35 @@
     setSending(true);
 
     try {
-      await ensureSessionReady();
-      const oldSessionId = SESSION_ID;
-      const response = await fetch(`${apiBaseUrl}/api/v1/chat/reset`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json",
-          "X-Rentzy-Session-Token": SESSION_TOKEN
-        },
-        body: JSON.stringify({ session_id: oldSessionId })
-      });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-
-      clearSelectedImage();
-      const resetData = await response.json();
-      storeSessionCredentials(resetData);
+      if (sessionExpired) {
+        // An explicit click is the only way to replace an expired capability.
+        await createSecureSession();
+      } else {
+        await ensureSessionReady();
+        const response = await fetch(`${apiBaseUrl}/api/v1/chat/reset`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json", Accept: "application/json",
+            "X-Rentzy-Session-Token": SESSION_TOKEN
+          },
+          body: JSON.stringify({ session_id: SESSION_ID })
+        });
+        const data = await readApiResponse(response);
+        if (!data.session_id || !data.session_token) throw new Error("Invalid reset response");
+        storeSessionCredentials(data);
+      }
+      sessionExpired = false;
       historyLoaded = true;
       historyLoadPromise = null;
 
+      clearSelectedImage();
       resetRenderedMessages();
       const currentRoot = widgetRoot();
       if (currentRoot) {
         currentRoot.contactFormVisible = false;
         currentRoot.contactError = "";
+        currentRoot.sessionExpired = false;
+        currentRoot.sessionNotice = "";
       }
 
       const input = document.getElementById("rw-input");
@@ -2068,7 +2120,7 @@
       }
     } catch (error) {
       console.warn("[RentzyWidget:ResetFailed]", error);
-      appendServiceError("Không làm mới được cuộc trò chuyện. Vui lòng thử lại.");
+      appendServiceError(sessionFailureMessage(error, "Chưa xác nhận được việc làm mới. Nội dung cũ vẫn được giữ; bạn thử lại sau nhé."));
     } finally {
       setSending(false);
     }
@@ -2423,15 +2475,19 @@
      ============================================================ */
 
   async function sendChatRequest(payload, displayText) {
-    if (!displayText || isSending) return;
+    if (!displayText || isSending || widgetRoot()?.contactSubmitting) return;
 
     setSending(true);
+    let optimisticIndex = null;
+    let requestSent = false;
 
     try {
       await ensureSessionReady();
+      optimisticIndex = widgetRoot()?.messageItems.length;
       appendUserMessage(displayText);
       showTyping();
 
+      requestSent = true;
       const response = await fetch(`${apiBaseUrl}/api/v1/chat`, {
         method: "POST",
         headers: {
@@ -2444,17 +2500,20 @@
           ...payload
         })
       });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const data = await response.json();
+      const data = await readApiResponse(response);
       if (data && data.session_id && data.session_id !== SESSION_ID) {
         SESSION_ID = data.session_id;
         localStorage.setItem(STORAGE_KEY_SESSION, SESSION_ID);
       }
       appendBotResponse(data);
+      if (payload.message) clearSubmittedDraft(payload.message);
       if (data.identity_updated && widgetRoot()) widgetRoot().contactFormVisible = false;
       else if (data.offer_contact || data.require_contact_info) showContactForm();
-    } catch (_) {
-      appendServiceError("Không kết nối được với máy chủ. Vui lòng thử lại.");
+    } catch (error) {
+      removeRejectedMessage(optimisticIndex, error);
+      appendServiceError(sessionFailureMessage(error, requestSent
+        ? "Chưa xác nhận được kết quả gửi tin. Nội dung vẫn được giữ; bạn kiểm tra hội thoại trước khi gửi lại nhé."
+        : "Chưa kết nối được với phiên chat. Nội dung vẫn được giữ; bạn thử lại sau nhé."));
     } finally {
       setSending(false);
     }
@@ -2479,7 +2538,7 @@
 
   async function submitContactForm(form) {
     const root = widgetRoot();
-    if (!root || root.contactSubmitting) return;
+    if (!root || root.contactSubmitting || isSending) return;
     const fields = new FormData(form);
     const rawPhone = String(fields.get("phone") || "");
     const digits = rawPhone.replace(/\D/g, "");
@@ -2508,6 +2567,8 @@
           503: "Dịch vụ ghi nhận tư vấn đang tạm thời không sẵn sàng. Bạn thử lại sau nhé."
         };
         const error = new Error(`HTTP ${response.status}`);
+        error.httpStatus = response.status;
+        error.code = payload?.code;
         error.userMessage = ([409, 503].includes(response.status) && detail)
           || messages[response.status]
           || (response.status >= 500 ? "Máy chủ chưa thể ghi nhận thông tin lúc này. Bạn thử lại sau nhé." : null);
@@ -2519,7 +2580,7 @@
       if (result.reply_message) appendBotResponse(result);
       if (result.reply_error) appendServiceError("Đã ghi nhận thông tin liên hệ, nhưng không tạo được câu trả lời.");
     } catch (error) {
-      root.contactError = error?.userMessage || "Không kết nối được để ghi nhận thông tin. Bạn thử lại sau nhé.";
+      root.contactError = sessionFailureMessage(error, error?.userMessage || "Chưa xác nhận được kết quả ghi nhận. Thông tin vẫn được giữ; bạn kiểm tra trước khi gửi lại nhé.");
       console.warn("[RentzyWidget:ContactSubmitFailed]", error?.message || "network_error");
     } finally {
       root.contactSubmitting = false;
@@ -2536,20 +2597,22 @@
      ============================================================ */
 
   async function sendVisualSearch(file, text, dataUrl) {
-    if (!file || isSending) return;
+    if (!file || isSending || widgetRoot()?.contactSubmitting) return;
 
     const root = widgetRoot();
-    if (root) root.contactFormVisible = false;
     setSending(true);
     let baselineMessageCount = null;
     let timeoutId = null;
     let previewObjectUrl = null;
+    let optimisticIndex = null;
+    let requestSent = false;
 
     try {
       await ensureSessionReady();
 
       // Show the selected image immediately while the visual search runs.
       const previewSrc = dataUrl || (previewObjectUrl = URL.createObjectURL(file));
+      optimisticIndex = widgetRoot()?.messageItems.length;
       appendUserMessage(text || null, previewSrc);
       showVisualProgress();
 
@@ -2564,6 +2627,7 @@
 
       const controller = new AbortController();
       timeoutId = setTimeout(() => controller.abort(), VISUAL_SEARCH_TIMEOUT_MS);
+      requestSent = true;
       const response = await fetch(`${apiBaseUrl}/api/v1/products/visual-search`, {
         method: "POST",
         headers: { "X-Rentzy-Session-Token": SESSION_TOKEN },
@@ -2571,24 +2635,25 @@
         signal: controller.signal
       });
       clearTimeout(timeoutId);
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
-      }
-
-      const data = await response.json();
+      const data = await readApiResponse(response);
       if (data && data.session_id && data.session_id !== SESSION_ID) {
         SESSION_ID = data.session_id;
         localStorage.setItem(STORAGE_KEY_SESSION, SESSION_ID);
       }
       appendBotResponse(data);
+      clearSubmittedDraft(text, file);
       if (data.offer_contact || data.require_contact_info) showContactForm();
     } catch (err) {
       clearTimeout(timeoutId);
       console.warn("[RentzyWidget:VisualSearch] Primary response failed; checking session history.", err);
 
-      const recoveredResponse = await recoverVisualSearchFromHistory(baselineMessageCount);
+      removeRejectedMessage(optimisticIndex, err);
+      // Never mistake another tab's reply for a request rejected as busy/expired.
+      const canRecover = requestSent && !err?.code && (!err?.httpStatus || err.httpStatus === 504);
+      const recoveredResponse = canRecover ? await recoverVisualSearchFromHistory(baselineMessageCount) : null;
       if (recoveredResponse) {
         appendBotResponse(recoveredResponse);
+        clearSubmittedDraft(text, file);
       } else {
         const isTimeout = err && (
           err.name === "AbortError" ||
@@ -2596,9 +2661,9 @@
           String(err).includes("504")
         );
         const errMsg = isTimeout
-          ? "Tìm kiếm ảnh quá thời gian. Vui lòng thử lại."
-          : "Không kết nối được với dịch vụ tìm kiếm ảnh. Vui lòng thử lại.";
-        appendServiceError(errMsg);
+          ? "Chưa xác nhận được kết quả tìm ảnh sau khi chờ. Ảnh và nội dung vẫn được giữ; bạn kiểm tra trước khi gửi lại nhé."
+          : "Chưa xác nhận được kết quả tìm ảnh. Ảnh và nội dung vẫn được giữ; bạn thử lại sau nhé.";
+        appendServiceError(sessionFailureMessage(err, errMsg));
       }
     } finally {
       clearTimeout(timeoutId);

@@ -2,6 +2,7 @@
 .env
 .env.local
 .env.production
+/northenv
 *.env
 
 # Python Virtual Environments
@@ -52,6 +53,9 @@ docs/
 !docs/
 docs/*
 !docs/GOOGLE_DRIVE_PRODUCTION_SETUP.txt
+!docs/CHATBOT_FEATURES.md
+!docs/API_REFERENCE.md
+!docs/openapi.json
 
 # Database backups
 /backups/

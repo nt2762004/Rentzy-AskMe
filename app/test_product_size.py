@@ -1,5 +1,7 @@
 """Regression tests for catalog-backed product sizes."""
 
+from tests.redis_fake import RedisFake
+
 import httpx
 import json
 from types import SimpleNamespace
@@ -344,18 +346,7 @@ def test_inbound_log_records_metadata_without_question_preview(monkeypatch, capl
 
 
 def test_displayed_size_survives_session_reload(monkeypatch):
-    class HashStore:
-        def __init__(self):
-            self.data = {}
-
-        def hgetall(self, key):
-            return self.data.get(key, {})
-
-        def hset(self, key, mapping):
-            self.data[key] = dict(mapping)
-
-        def expire(self, key, seconds):
-            return True
+    HashStore = RedisFake
 
     monkeypatch.setattr(SessionService, "_init_redis", lambda self: None)
     store = HashStore()

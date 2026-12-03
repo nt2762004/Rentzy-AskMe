@@ -1,0 +1,122 @@
+"""Exercise the actual Lit widget with deterministic offline API responses."""
+
+from pathlib import Path
+
+from tests.browser_support import run_browser_page
+
+
+def test_widget_preserves_session_drafts_and_requires_explicit_restart(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    source = (root / "static/js/rentzy-widget.js").read_text(encoding="utf-8")
+    # Keep the production code intact except for offline loading and a private
+    # test bridge in the temporary served copy; no test hooks ship to users.
+    source = source.replace("import(litCdnUrl)", "import(litLocalUrl)")
+    source = source.replace("  async function initialize() {", r'''
+  window.widgetProbe = {
+    get state() { return { SESSION_ID, SESSION_TOKEN, historyLoaded, sessionExpired, selectedImageFile }; },
+    set historyLoaded(value) { historyLoaded = value; },
+    set image(file) { selectedImageFile = file; selectedImageDataUrl = "data:image/png;base64,aA=="; },
+    loadChatHistoryIfNeeded, sendMessage, sendVisualSearch, submitContactForm, resetChat,
+    get root() { return widgetRoot(); }
+  };
+  async function initialize() {''')
+    bootstrap = r'''
+window.RENTZY_API_URL = location.origin;
+window.apiMode = "ok";
+window.apiCalls = [];
+window.createFails = false;
+window.createdSessions = 0;
+window.fetch = async (url, options = {}) => {
+  const path = new URL(url, location.href).pathname;
+  apiCalls.push({ path, options });
+  let status = 200;
+  let body = { session_id: "original", session_token: "original-token", chat_history: [], reply_message: "reply", accepted: true };
+  if (path.endsWith("/ready")) return new Response(JSON.stringify({status: "ready"}));
+  if (path.endsWith("/session")) {
+    if (createFails) status = 503;
+    body = { session_id: `session-${++createdSessions}`, session_token: `token-${createdSessions}` };
+  } else if (apiMode === "network") throw new TypeError("offline");
+  else if (apiMode === "timeout") {
+    return new Promise((resolve, reject) => options.signal.addEventListener("abort", () => reject(new DOMException("timeout", "AbortError")), {once:true}));
+  } else if (apiMode === "invalid-json") return new Response("not-json");
+  else if (apiMode === "unavailable") { status = 503; body = {code: "session_store_unavailable"}; }
+  else if (apiMode === "expired") { status = 401; body = {code: "session_invalid"}; }
+  return new Response(JSON.stringify(body), {status, headers:{"Content-Type":"application/json"}});
+};
+'''
+    checks = r'''
+(async () => {
+  function check(condition, message) { if (!condition) throw new Error(message); }
+  while (!window.widgetProbe || !widgetProbe.root || widgetProbe.root.historyPending) await new Promise(resolve => setTimeout(resolve, 1));
+  const p = widgetProbe;
+  await p.root.updateComplete;
+  try {
+    await p.loadChatHistoryIfNeeded();
+    const original = p.state.SESSION_ID;
+    const token = p.state.SESSION_TOKEN;
+    p.root.chatOpen = true;
+    p.root.messageItems = ['<div id="old-history">old conversation</div>'];
+    p.root.contactFormVisible = true;
+    await p.root.updateComplete;
+    const input = document.getElementById("rw-input");
+    input.value = "draft question";
+    const phone = document.getElementById("rw-contact-phone");
+    phone.value = "0901234567";
+    const image = new File(["image"], "dress.png", {type: "image/png"});
+    p.image = image;
+    for (const mode of ["unavailable", "network", "invalid-json", "timeout"]) {
+      apiMode = mode;
+      p.historyLoaded = false;
+      const before = apiCalls.filter(c => c.path.endsWith("/session")).length;
+      try { await p.loadChatHistoryIfNeeded(); throw new Error("History should fail"); }
+      catch (error) { check(error.message !== "History should fail", "Unexpected history success"); }
+      check(p.state.SESSION_ID === original && p.state.SESSION_TOKEN === token, "Transient error replaced credentials");
+      check(apiCalls.filter(c => c.path.endsWith("/session")).length === before, "Transient error created a new session");
+      check(!p.state.historyLoaded && !p.root.historyPending, "Failed history became loaded or stuck");
+      check(document.getElementById("old-history"), "History was erased");
+      check(input.value === "draft question" && phone.value === "0901234567" && p.state.selectedImageFile === image, "Draft/form/image was lost");
+    }
+    apiMode = "ok";
+    await p.loadChatHistoryIfNeeded();
+    check(p.state.historyLoaded, "History did not recover");
+    apiMode = "unavailable";
+    const count = apiCalls.filter(c => c.path === "/api/v1/chat").length;
+    await p.sendMessage("draft question");
+    check(input.value === "draft question", "Unavailable request erased draft");
+    check(apiCalls.filter(c => c.path === "/api/v1/chat").length === count + 1, "Unavailable request was retried");
+    await p.sendVisualSearch(image, "draft question", "data:image/png;base64,aA==");
+    check(p.state.selectedImageFile === image && input.value === "draft question", "Unavailable visual search lost draft");
+    check(p.root.contactFormVisible && phone.value === "0901234567", "Visual search hid/reset contact form");
+    apiMode = "expired";
+    await p.sendMessage("draft question");
+    await p.root.updateComplete;
+    check(p.state.sessionExpired && document.getElementById("rw-session-new"), "Expired session has no explicit restart");
+    check(p.state.SESSION_ID === original && document.getElementById("old-history"), "401 erased existing conversation");
+    createFails = true;
+    await p.resetChat();
+    check(p.state.SESSION_ID === original && p.state.selectedImageFile === image, "Failed restart replaced credentials or image");
+    check(document.getElementById("old-history") && phone.value === "0901234567", "Failed restart erased history/form");
+    createFails = false;
+    apiMode = "ok";
+    await p.resetChat();
+    await p.root.updateComplete;
+    check(p.state.SESSION_ID !== original && !p.state.sessionExpired, "Explicit restart failed");
+    check(!document.getElementById("old-history") && !p.state.selectedImageFile && input.value === "", "Successful restart did not reset view");
+    input.value = "successful message";
+    await p.sendMessage("successful message");
+    check(input.value === "", "Successful send did not clear draft");
+    document.getElementById("result").textContent = "PASS";
+  } catch (error) { document.getElementById("result").textContent = "FAIL: " + error.stack; }
+})();
+'''
+    routes = {
+        "/": ('<!doctype html><meta charset="utf-8"><pre id="result">PENDING</pre>'
+               '<script src="/bootstrap.js"></script><script src="/static/js/rentzy-widget.js"></script>'
+               '<script src="/checks.js"></script>', "text/html; charset=utf-8"),
+        "/bootstrap.js": (bootstrap, "text/javascript; charset=utf-8"),
+        "/checks.js": (checks, "text/javascript; charset=utf-8"),
+        "/static/js/rentzy-widget.js": (source, "text/javascript; charset=utf-8"),
+        "/static/vendor/lit-all.min.js": ((root / "static/vendor/lit-all.min.js").read_bytes(), "text/javascript"),
+        "/static/css/rentzy-widget.css": ((root / "static/css/rentzy-widget.css").read_bytes(), "text/css"),
+    }
+    run_browser_page(tmp_path, routes)

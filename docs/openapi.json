@@ -1,0 +1,5513 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Rentzy chatbot API",
+    "version": "2026-12-03",
+    "description": "Rentzy chatbot API reference. Meta routes are optional and mounted only when META_CHANNEL_ENABLED=true. Manually annotated authentication and session-error responses describe runtime checks omitted by the generated schema. Generic success responses have no typed response model; see API_REFERENCE.md for their fields."
+  },
+  "paths": {
+    "/api/v1/auth/admin-login": {
+      "post": {
+        "tags": [
+          "Admin Auth"
+        ],
+        "summary": "Admin Login",
+        "operationId": "admin_login_api_v1_auth_admin_login_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdminLoginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/admin-verify": {
+      "get": {
+        "tags": [
+          "Admin Auth"
+        ],
+        "summary": "Admin Verify",
+        "operationId": "admin_verify_api_v1_auth_admin_verify_get",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/admin-logout": {
+      "post": {
+        "tags": [
+          "Admin Auth"
+        ],
+        "summary": "Admin Logout",
+        "operationId": "admin_logout_api_v1_auth_admin_logout_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/chat/session": {
+      "post": {
+        "tags": [
+          "AskMe Conversation AI"
+        ],
+        "summary": "Create a secure chat session",
+        "operationId": "create_chat_session_api_v1_chat_session_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatSessionResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/chat/init": {
+      "post": {
+        "tags": [
+          "AskMe Conversation AI"
+        ],
+        "summary": "Create a new session with optional profile through the legacy init interface",
+        "operationId": "init_chat_session_api_v1_chat_init_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatInitRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatInitResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "description": "Always creates a new session; does not restore by supplied session_id or phone and does not perform OTP verification."
+      }
+    },
+    "/api/v1/chat/history/{session_id}": {
+      "get": {
+        "tags": [
+          "AskMe Conversation AI"
+        ],
+        "summary": "Tải lại lịch sử hội thoại trong 24h",
+        "description": "Tải lại toàn bộ tin nhắn của phiên làm việc từ Redis (nếu chưa quá 24h):\n- Dùng khi khách F5 hoặc quay lại trang web.",
+        "operationId": "get_chat_history_api_v1_chat_history__session_id__get",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "X-Rentzy-Session-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Rentzy-Session-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatHistoryResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid or expired chat capability; some existing business errors contain detail only",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Session/outbox temporarily unavailable; some existing business errors contain detail only",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "ChatCapability": []
+          }
+        ]
+      }
+    },
+    "/api/v1/chat/reset": {
+      "post": {
+        "tags": [
+          "AskMe Conversation AI"
+        ],
+        "summary": "Làm mới (xóa trắng) phiên hội thoại trong Redis",
+        "description": "Xóa sạch hoàn toàn lịch sử tin nhắn của session trong Redis để bắt đầu cuộc trò chuyện mới tinh.",
+        "operationId": "reset_chat_session_api_v1_chat_reset_post",
+        "parameters": [
+          {
+            "name": "X-Rentzy-Session-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Rentzy-Session-Token"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatResetRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatResetResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid or expired chat capability; some existing business errors contain detail only",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Session/outbox temporarily unavailable; some existing business errors contain detail only",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "ChatCapability": []
+          }
+        ]
+      }
+    },
+    "/api/v1/chat/contact": {
+      "post": {
+        "tags": [
+          "AskMe Conversation AI"
+        ],
+        "summary": "Submit Visual Contact",
+        "operationId": "submit_visual_contact_api_v1_chat_contact_post",
+        "parameters": [
+          {
+            "name": "X-Rentzy-Session-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Rentzy-Session-Token"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatContactRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatContactResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid or expired chat capability; some existing business errors contain detail only",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Session/outbox temporarily unavailable; some existing business errors contain detail only",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Consultation prerequisites or contact details conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "detail"
+                  ],
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "ChatCapability": []
+          }
+        ]
+      }
+    },
+    "/api/v1/chat": {
+      "post": {
+        "tags": [
+          "AskMe Conversation AI"
+        ],
+        "summary": "Gửi tin nhắn hội thoại với AskMe AI (LangGraph + Gemini Flash Lite)",
+        "description": "API tiếp nhận câu hỏi hội thoại tự nhiên của khách hàng:\n- Lưu và duy trì lịch sử phiên chat theo `session_id` qua Redis.\n- Bảo mật PII: Tự động mask SĐT/Email trước khi gửi cho LLM.\n- Tin nhắn tự do qua LLM; client_action rõ nghĩa đi thẳng vào backend Action Workflow.\n- Backend quản lý pending action và xác thực dữ liệu khách hàng trước khi thực thi.",
+        "operationId": "chat_with_askme_api_v1_chat_post",
+        "parameters": [
+          {
+            "name": "X-Rentzy-Session-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Rentzy-Session-Token"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid or expired chat capability; some existing business errors contain detail only",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Session/outbox temporarily unavailable; some existing business errors contain detail only",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "ChatCapability": []
+          }
+        ]
+      }
+    },
+    "/api/v1/health": {
+      "get": {
+        "tags": [
+          "Health"
+        ],
+        "summary": "Health Check",
+        "operationId": "health_check",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/ready": {
+      "get": {
+        "tags": [
+          "Health"
+        ],
+        "summary": "Readiness Check",
+        "operationId": "readiness_check",
+        "responses": {
+          "200": {
+            "description": "Cached readiness snapshot; Cache-Control: no-store",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadinessReport"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Cached readiness snapshot; Cache-Control: no-store",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadinessReport"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/knowledge/upload-docx": {
+      "post": {
+        "tags": [
+          "Knowledge Base"
+        ],
+        "summary": "Tải lên và nạp tự động file Word (.docx) vào Knowledge Base",
+        "description": "Tiếp nhận file .docx, tự động bóc tách:\n- Tiêu đề, phân cấp Heading (H1, H2, H3), nội dung Bảng biểu (Markdown Table).\n- Các ô chọn Dropdown / Selection Control (<w:sdt>).\n- Tự động phân đoạn theo cấu trúc phân cấp (Hierarchical Chunking) kèm Breadcrumb Context.\n- Lưu trữ Metadata vào PostgreSQL và Vector Embedding vào Qdrant Collection.",
+        "operationId": "upload_docx_document_api_v1_knowledge_upload_docx_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_upload_docx_document_api_v1_knowledge_upload_docx_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Embedding quota exhausted; detail contains reason, quota_scope and resume_after"
+          }
+        },
+        "security": [
+          {
+            "AdminBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/knowledge/upload-docx-batch": {
+      "post": {
+        "tags": [
+          "Knowledge Base"
+        ],
+        "summary": "Tải lên và nạp hàng loạt file Word (.docx) vào Knowledge Base",
+        "description": "Tiếp nhận nhiều file .docx cùng một lúc:\n- Lần lượt bóc tách cấu trúc từng file.\n- Nếu để trống topic, tự động nhận diện chủ đề riêng theo từng file.\n- Phân đoạn và đồng bộ vector lên Qdrant cho từng file.\n- Báo cáo chi tiết số lượng thành công, thất bại và lỗi cụ thể.",
+        "operationId": "upload_docx_batch_api_v1_knowledge_upload_docx_batch_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_upload_docx_batch_api_v1_knowledge_upload_docx_batch_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AdminBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/knowledge/seed-excel": {
+      "post": {
+        "tags": [
+          "Knowledge Base"
+        ],
+        "summary": "Nạp toàn bộ dữ liệu từ file Excel Rentzy vào Postgres & Qdrant Cloud",
+        "description": "Đọc dữ liệu từ docs/Rentzy_AskMe_AI_Training_Data.xlsx và nạp tự động vào hệ thống.",
+        "operationId": "seed_excel_data_api_v1_knowledge_seed_excel_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AdminBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/knowledge/ingest": {
+      "post": {
+        "tags": [
+          "Knowledge Base"
+        ],
+        "summary": "Nạp tài liệu mới thủ công",
+        "description": "Nạp một bài viết/tài liệu mới kèm metadata đầy đủ.",
+        "operationId": "ingest_document_api_v1_knowledge_ingest_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DocumentCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AdminBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/knowledge/search": {
+      "post": {
+        "tags": [
+          "Knowledge Base"
+        ],
+        "summary": "Tìm kiếm ngữ nghĩa với bộ lọc Đa Metadata",
+        "description": "Tìm kiếm thông tin trong Kho kiến thức.\nBộ lọc mặc định chỉ trả về các chunk có status == 'active'.\nCó thể lọc kết hợp thêm: topic, sub_topic, record_id, approver, version, source_url.",
+        "operationId": "search_knowledge_api_v1_knowledge_search_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SearchRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SearchResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AdminBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/knowledge/stats": {
+      "get": {
+        "tags": [
+          "Knowledge Base"
+        ],
+        "summary": "Thống kê tổng quan dữ liệu Knowledge Base",
+        "description": "Trả về số liệu thống kê giữa PostgreSQL và Qdrant Cloud.",
+        "operationId": "get_knowledge_stats_api_v1_knowledge_stats_get",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AdminBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/knowledge/documents/{doc_id}/status": {
+      "put": {
+        "tags": [
+          "Knowledge Base"
+        ],
+        "summary": "Cập nhật trạng thái Active/Inactive của tài liệu",
+        "description": "Cập nhật trạng thái tài liệu trong Postgres và đồng bộ tức thì trên Qdrant Cloud.",
+        "operationId": "update_document_status_api_v1_knowledge_documents__doc_id__status_put",
+        "parameters": [
+          {
+            "name": "doc_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Doc Id"
+            }
+          },
+          {
+            "name": "new_status",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^(active|inactive)$",
+              "title": "New Status"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AdminBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/knowledge/documents": {
+      "get": {
+        "tags": [
+          "Knowledge Base"
+        ],
+        "summary": "Danh sách tài liệu trong PostgreSQL",
+        "description": "Liệt kê danh sách tài liệu đang lưu trữ kèm số lượng chunk.",
+        "operationId": "list_documents_api_v1_knowledge_documents_get",
+        "parameters": [
+          {
+            "name": "topic",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Topic"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AdminBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/knowledge/documents/{doc_id}": {
+      "get": {
+        "tags": [
+          "Knowledge Base"
+        ],
+        "summary": "Xem chi tiết một tài liệu kèm danh sách Chunks",
+        "description": "Trả về chi tiết một văn bản cùng toàn bộ Chunks đã được phân đoạn và metadata từ Qdrant.",
+        "operationId": "get_document_details_api_v1_knowledge_documents__doc_id__get",
+        "parameters": [
+          {
+            "name": "doc_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Doc Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AdminBearer": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "Knowledge Base"
+        ],
+        "summary": "Cập nhật toàn diện tài liệu & tự động nạp lại Vector vào Qdrant",
+        "description": "Cập nhật nội dung hoặc metadata của tài liệu:\n- Nếu nội dung hoặc tiêu đề thay đổi: Tự động xóa vector cũ, cắt lại Chunks phân cấp và nạp lại Vector Embedding mới lên Qdrant.\n- Nếu chỉ cập nhật trạng thái/chủ đề: Đồng bộ payload tương ứng trên Qdrant.",
+        "operationId": "update_document_api_v1_knowledge_documents__doc_id__put",
+        "parameters": [
+          {
+            "name": "doc_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Doc Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DocumentUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AdminBearer": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "Knowledge Base"
+        ],
+        "summary": "Xóa tài liệu khỏi hệ thống",
+        "description": "Xóa hoàn toàn tài liệu khỏi Postgres và Qdrant Cloud.",
+        "operationId": "delete_document_api_v1_knowledge_documents__doc_id__delete",
+        "parameters": [
+          {
+            "name": "doc_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Doc Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AdminBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/knowledge/documents/batch-delete": {
+      "post": {
+        "tags": [
+          "Knowledge Base"
+        ],
+        "summary": "Xóa hàng loạt tài liệu khỏi hệ thống",
+        "description": "Xóa nhiều tài liệu cùng một lúc:\n- Xóa toàn bộ văn bản và các chunk con trong PostgreSQL.\n- Xóa toàn bộ vector points liên quan trên Qdrant Cloud theo batch.",
+        "operationId": "delete_documents_batch_endpoint_api_v1_knowledge_documents_batch_delete_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BatchDeleteRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BatchDeleteResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AdminBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/knowledge/sync-brands": {
+      "post": {
+        "tags": [
+          "Knowledge Base"
+        ],
+        "summary": "Đồng bộ danh bạ thương hiệu mới từ Rentzy API",
+        "description": "Kích hoạt đồng bộ danh sách thương hiệu mới từ Rentzy API (https://api.rentzy.vn/v1/brand):\n- Quét các brand được API và catalog Rentzy tham chiếu rồi lưu vào PostgreSQL.\n- Được bảo mật bằng phiên đăng nhập Admin.",
+        "operationId": "sync_brands_endpoint_api_v1_knowledge_sync_brands_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AdminBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/knowledge/sync-brands/status": {
+      "get": {
+        "tags": [
+          "Knowledge Base"
+        ],
+        "summary": "Trạng thái registry thương hiệu persistent",
+        "operationId": "sync_brands_status_endpoint_api_v1_knowledge_sync_brands_status_get",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AdminBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/products/catalog-sync": {
+      "post": {
+        "tags": [
+          "Product Visual Search"
+        ],
+        "summary": "Đồng bộ fingerprint từ catalog Rentzy",
+        "operationId": "sync_catalog_fingerprints_api_v1_products_catalog_sync_post",
+        "parameters": [
+          {
+            "name": "force_refresh",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Force Refresh"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AdminBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/products/catalog-sync-status": {
+      "get": {
+        "tags": [
+          "Product Visual Search"
+        ],
+        "summary": "Trạng thái catalog fingerprint",
+        "operationId": "catalog_sync_status_api_v1_products_catalog_sync_status_get",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AdminBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/products/catalog-visual-sync": {
+      "post": {
+        "tags": [
+          "Product Visual Search"
+        ],
+        "summary": "Đồng bộ Gemini embedding và NumPy catalog matrix",
+        "operationId": "sync_catalog_visual_retrieval_api_v1_products_catalog_visual_sync_post",
+        "parameters": [
+          {
+            "name": "max_products",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Max Products"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AdminBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/products/catalog-visual-sync-status": {
+      "get": {
+        "tags": [
+          "Product Visual Search"
+        ],
+        "summary": "Trạng thái Gemini embedding và NumPy matrix",
+        "operationId": "catalog_visual_sync_status_api_v1_products_catalog_visual_sync_status_get",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AdminBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/products/visual-search": {
+      "post": {
+        "tags": [
+          "Product Visual Search"
+        ],
+        "summary": "Tìm kiếm trang phục bằng hình ảnh (Multimodal Visual Search)",
+        "description": "Tiếp nhận ảnh trang phục khách hàng tải lên:\n1. Xác thực file (MIME type, giới hạn dung lượng < 5MB).\n2. Ưu tiên fingerprint để xác minh ảnh catalog gốc.\n3. Dùng Gemini embedding 768 chiều và NumPy matrix để recall toàn catalog.\n4. Chỉ dùng VLM cho ứng viên mơ hồ; Google Lens là external fallback.\n5. Lưu vector ảnh vào session để phục vụ câu hỏi nối tiếp (follow-up).\n6. Trả về danh sách thẻ sản phẩm cùng câu trả lời tư vấn tự nhiên.",
+        "operationId": "visual_product_search_api_v1_products_visual_search_post",
+        "parameters": [
+          {
+            "name": "X-Rentzy-Session-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Rentzy-Session-Token"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_visual_product_search_api_v1_products_visual_search_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VisualSearchResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid or expired chat capability; some existing business errors contain detail only",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Session/outbox temporarily unavailable; some existing business errors contain detail only",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Empty, oversized or unprocessable image"
+          }
+        },
+        "security": [
+          {
+            "ChatCapability": []
+          }
+        ]
+      }
+    },
+    "/api/v1/admin/drive/status": {
+      "get": {
+        "tags": [
+          "Admin Drive"
+        ],
+        "summary": "Status",
+        "operationId": "status_api_v1_admin_drive_status_get",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AdminBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/admin/drive/oauth/start": {
+      "post": {
+        "tags": [
+          "Admin Drive"
+        ],
+        "summary": "Start",
+        "operationId": "start_api_v1_admin_drive_oauth_start_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AdminBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/admin/drive/oauth/callback": {
+      "get": {
+        "tags": [
+          "Admin Drive"
+        ],
+        "summary": "Callback",
+        "operationId": "callback_api_v1_admin_drive_oauth_callback_get",
+        "parameters": [
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "State"
+            }
+          },
+          {
+            "name": "code",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Code"
+            }
+          }
+        ],
+        "responses": {
+          "303": {
+            "description": "Redirect to /admin?drive=connected or /admin?drive=error",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/visual-evaluation/summary": {
+      "get": {
+        "tags": [
+          "Visual Evaluation"
+        ],
+        "summary": "Evaluation Summary",
+        "operationId": "evaluation_summary_api_v1_visual_evaluation_summary_get",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AdminBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/visual-evaluation/cases": {
+      "get": {
+        "tags": [
+          "Visual Evaluation"
+        ],
+        "summary": "List Cases",
+        "operationId": "list_cases_api_v1_visual_evaluation_cases_get",
+        "parameters": [
+          {
+            "name": "active_only",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": true,
+              "title": "Active Only"
+            }
+          },
+          {
+            "name": "case_type",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Case Type"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/VisualEvaluationCaseOut"
+                  },
+                  "title": "Response List Cases Api V1 Visual Evaluation Cases Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AdminBearer": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "Visual Evaluation"
+        ],
+        "summary": "Create Case",
+        "operationId": "create_case_api_v1_visual_evaluation_cases_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VisualEvaluationCaseCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VisualEvaluationCaseOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AdminBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/visual-evaluation/cases/seed-catalog": {
+      "post": {
+        "tags": [
+          "Visual Evaluation"
+        ],
+        "summary": "Seed Catalog Cases",
+        "description": "Seed deterministic catalog-original cases without downloading images.",
+        "operationId": "seed_catalog_cases_api_v1_visual_evaluation_cases_seed_catalog_post",
+        "parameters": [
+          {
+            "name": "product_limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 2000,
+              "minimum": 1,
+              "default": 100,
+              "title": "Product Limit"
+            }
+          },
+          {
+            "name": "images_per_product",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 6,
+              "minimum": 1,
+              "default": 1,
+              "title": "Images Per Product"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AdminBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/visual-evaluation/cases/{case_id}": {
+      "patch": {
+        "tags": [
+          "Visual Evaluation"
+        ],
+        "summary": "Update Case",
+        "operationId": "update_case_api_v1_visual_evaluation_cases__case_id__patch",
+        "parameters": [
+          {
+            "name": "case_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Case Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VisualEvaluationCaseUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VisualEvaluationCaseOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AdminBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/visual-evaluation/runs": {
+      "post": {
+        "tags": [
+          "Visual Evaluation"
+        ],
+        "summary": "Start Benchmark",
+        "operationId": "start_benchmark_api_v1_visual_evaluation_runs_post",
+        "parameters": [
+          {
+            "name": "retriever_name",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9_-]+$",
+              "default": "fingerprint",
+              "title": "Retriever Name"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 5000,
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "output_dimensionality",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 768,
+              "title": "Output Dimensionality"
+            }
+          },
+          {
+            "name": "candidate_product_limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 2000,
+              "minimum": 10,
+              "default": 100,
+              "title": "Candidate Product Limit"
+            }
+          },
+          {
+            "name": "images_per_product",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 6,
+              "minimum": 1,
+              "default": 1,
+              "title": "Images Per Product"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AdminBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/visual-evaluation/status": {
+      "get": {
+        "tags": [
+          "Visual Evaluation"
+        ],
+        "summary": "Benchmark Status",
+        "operationId": "benchmark_status_api_v1_visual_evaluation_status_get",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AdminBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/visual-evaluation/runs/{run_id}": {
+      "get": {
+        "tags": [
+          "Visual Evaluation"
+        ],
+        "summary": "Get Benchmark Run",
+        "operationId": "get_benchmark_run_api_v1_visual_evaluation_runs__run_id__get",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AdminBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/meta/webhook": {
+      "get": {
+        "tags": [
+          "Meta Webhook"
+        ],
+        "summary": "Verify Meta Webhook",
+        "operationId": "verify_meta_webhook_api_v1_meta_webhook_get",
+        "parameters": [
+          {
+            "name": "hub.mode",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Hub.Mode"
+            }
+          },
+          {
+            "name": "hub.verify_token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Hub.Verify Token"
+            }
+          },
+          {
+            "name": "hub.challenge",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Hub.Challenge"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Challenge string",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Verification rejected"
+          }
+        },
+        "x-enabled-by": "META_CHANNEL_ENABLED=true"
+      },
+      "post": {
+        "tags": [
+          "Meta Webhook"
+        ],
+        "summary": "Receive Meta Webhook",
+        "operationId": "receive_meta_webhook_api_v1_meta_webhook_post",
+        "responses": {
+          "200": {
+            "description": "EVENT_RECEIVED or IGNORED_EVENT",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "INVALID_JSON",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "INVALID_SIGNATURE",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "x-enabled-by": "META_CHANNEL_ENABLED=true",
+        "security": [
+          {
+            "MetaSignature": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "AdminLoginRequest": {
+        "properties": {
+          "password": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Password"
+          }
+        },
+        "type": "object",
+        "required": [
+          "password"
+        ],
+        "title": "AdminLoginRequest"
+      },
+      "BatchDeleteRequest": {
+        "properties": {
+          "document_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Document Ids",
+            "description": "Danh sách ID các tài liệu cần xóa"
+          }
+        },
+        "type": "object",
+        "required": [
+          "document_ids"
+        ],
+        "title": "BatchDeleteRequest"
+      },
+      "BatchDeleteResponse": {
+        "properties": {
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "deleted_count": {
+            "type": "integer",
+            "title": "Deleted Count"
+          },
+          "deleted_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Deleted Ids"
+          },
+          "cleanup_status": {
+            "type": "string",
+            "enum": [
+              "completed",
+              "pending"
+            ],
+            "title": "Cleanup Status"
+          }
+        },
+        "type": "object",
+        "required": [
+          "message",
+          "deleted_count",
+          "deleted_ids",
+          "cleanup_status"
+        ],
+        "title": "BatchDeleteResponse"
+      },
+      "Body_upload_docx_batch_api_v1_knowledge_upload_docx_batch_post": {
+        "properties": {
+          "files": {
+            "items": {
+              "type": "string",
+              "contentMediaType": "application/octet-stream"
+            },
+            "type": "array",
+            "title": "Files",
+            "description": "Danh sách các file Word .docx của Rentzy"
+          },
+          "topic": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Topic",
+            "description": "Chủ đề chính (áp dụng chung nếu điền, để trống sẽ tự động nhận diện từ từng file)"
+          },
+          "approver": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approver",
+            "description": "Người phê duyệt (tùy chọn, mặc định: Rentzy Business Team)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "files"
+        ],
+        "title": "Body_upload_docx_batch_api_v1_knowledge_upload_docx_batch_post"
+      },
+      "Body_upload_docx_document_api_v1_knowledge_upload_docx_post": {
+        "properties": {
+          "file": {
+            "type": "string",
+            "contentMediaType": "application/octet-stream",
+            "title": "File",
+            "description": "File Word .docx của Rentzy"
+          },
+          "topic": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Topic",
+            "description": "Chủ đề chính (tùy chọn ghi đè, VD: Chính sách, Gói thành viên)"
+          },
+          "approver": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approver",
+            "description": "Người phê duyệt (tùy chọn, mặc định: Rentzy Business Team)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "file"
+        ],
+        "title": "Body_upload_docx_document_api_v1_knowledge_upload_docx_post"
+      },
+      "Body_visual_product_search_api_v1_products_visual_search_post": {
+        "properties": {
+          "image": {
+            "type": "string",
+            "contentMediaType": "application/octet-stream",
+            "title": "Image",
+            "description": "File hình ảnh trang phục (PNG, JPG, WEBP, tối đa 5MB)"
+          },
+          "session_id": {
+            "type": "string",
+            "title": "Session Id",
+            "description": "Mã phiên hội thoại (UUID)"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message",
+            "description": "Yêu cầu / câu hỏi đi kèm"
+          },
+          "limit": {
+            "type": "integer",
+            "title": "Limit",
+            "description": "Số lượng sản phẩm tối đa trả về",
+            "default": 4
+          }
+        },
+        "type": "object",
+        "required": [
+          "image",
+          "session_id"
+        ],
+        "title": "Body_visual_product_search_api_v1_products_visual_search_post"
+      },
+      "ChatAction": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "upload_image",
+              "call_support",
+              "open_map",
+              "open_zalo"
+            ],
+            "title": "Type",
+            "description": "Loại thao tác UI được phép thực hiện"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label",
+            "description": "Nhãn hiển thị trên nút thao tác",
+            "default": "📷 Gửi ảnh"
+          },
+          "phone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Phone",
+            "description": "Số hotline chính thức do backend cung cấp"
+          },
+          "display_phone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Phone",
+            "description": "Số hotline đã định dạng để hiển thị"
+          },
+          "address": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Address",
+            "description": "Địa chỉ showroom chính thức do backend cung cấp"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url",
+            "description": "Liên kết backend đã cho phép cho thao tác UI"
+          }
+        },
+        "type": "object",
+        "required": [
+          "type"
+        ],
+        "title": "ChatAction"
+      },
+      "ChatContactRequest": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "phone": {
+            "type": "string",
+            "title": "Phone"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email"
+          }
+        },
+        "type": "object",
+        "required": [
+          "session_id",
+          "phone"
+        ],
+        "title": "ChatContactRequest"
+      },
+      "ChatContactResponse": {
+        "properties": {
+          "accepted": {
+            "type": "boolean",
+            "title": "Accepted",
+            "default": true
+          },
+          "masked_phone": {
+            "type": "string",
+            "title": "Masked Phone"
+          },
+          "reply_message": {
+            "type": "string",
+            "title": "Reply Message"
+          },
+          "reply_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reply Error"
+          }
+        },
+        "type": "object",
+        "required": [
+          "masked_phone",
+          "reply_message"
+        ],
+        "title": "ChatContactResponse"
+      },
+      "ChatHistoryResponse": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "is_active": {
+            "type": "boolean",
+            "title": "Is Active"
+          },
+          "has_contact_info": {
+            "type": "boolean",
+            "title": "Has Contact Info"
+          },
+          "user_profile": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "User Profile"
+          },
+          "chat_history": {
+            "items": {
+              "$ref": "#/components/schemas/ChatMessage"
+            },
+            "type": "array",
+            "title": "Chat History"
+          },
+          "contact_invited": {
+            "type": "boolean",
+            "title": "Contact Invited",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "session_id",
+          "is_active",
+          "has_contact_info"
+        ],
+        "title": "ChatHistoryResponse"
+      },
+      "ChatInitRequest": {
+        "properties": {
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id",
+            "description": "Legacy compatibility input. Current init creates a new session; this value does not restore history."
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name",
+            "description": "Họ và tên khách hàng"
+          },
+          "phone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Phone",
+            "description": "Số điện thoại liên hệ"
+          },
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email",
+            "description": "Email (tùy chọn)"
+          },
+          "is_guest": {
+            "type": "boolean",
+            "title": "Is Guest",
+            "description": "True nếu khách bấm 'Bỏ qua để hỏi nhanh'",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "ChatInitRequest"
+      },
+      "ChatInitResponse": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "session_token": {
+            "type": "string",
+            "title": "Session Token"
+          },
+          "expires_in": {
+            "type": "integer",
+            "title": "Expires In"
+          },
+          "is_guest": {
+            "type": "boolean",
+            "title": "Is Guest"
+          },
+          "has_contact_info": {
+            "type": "boolean",
+            "title": "Has Contact Info"
+          },
+          "user_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "User Name"
+          },
+          "masked_phone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Masked Phone"
+          },
+          "chat_history": {
+            "items": {
+              "$ref": "#/components/schemas/ChatMessage"
+            },
+            "type": "array",
+            "title": "Chat History"
+          },
+          "restored_from_history": {
+            "type": "boolean",
+            "title": "Restored From History",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "session_id",
+          "session_token",
+          "expires_in",
+          "is_guest",
+          "has_contact_info"
+        ],
+        "title": "ChatInitResponse"
+      },
+      "ChatMessage": {
+        "properties": {
+          "role": {
+            "type": "string",
+            "title": "Role",
+            "description": "Vai trò: 'user', 'assistant', 'system'"
+          },
+          "content": {
+            "type": "string",
+            "title": "Content",
+            "description": "Nội dung tin nhắn"
+          },
+          "image_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Image Url",
+            "description": "Đường dẫn ảnh nếu tin nhắn có đính kèm ảnh"
+          },
+          "timestamp": {
+            "type": "string",
+            "title": "Timestamp",
+            "description": "Thời gian gửi tin nhắn"
+          }
+        },
+        "type": "object",
+        "required": [
+          "role",
+          "content"
+        ],
+        "title": "ChatMessage"
+      },
+      "ChatRequest": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "Session Id",
+            "description": "Mã định danh phiên làm việc (Session UUID)"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message",
+            "description": "Tin nhắn/câu hỏi tự nhiên của người dùng"
+          },
+          "client_action": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "show_visual_search_guidance",
+                  "get_support_hotline",
+                  "get_showroom_address"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Action",
+            "description": "Thao tác UI rõ nghĩa, không cần LLM phân loại"
+          },
+          "user_profile": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UserProfile"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Thông tin khách hàng cung cấp (nếu có)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "session_id"
+        ],
+        "title": "ChatRequest"
+      },
+      "ChatResetRequest": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "session_id"
+        ],
+        "title": "ChatResetRequest"
+      },
+      "ChatResetResponse": {
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "title": "Success",
+            "default": true
+          },
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "session_token": {
+            "type": "string",
+            "title": "Session Token"
+          },
+          "expires_in": {
+            "type": "integer",
+            "title": "Expires In"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "default": "Đã làm mới phiên hội thoại thành công."
+          }
+        },
+        "type": "object",
+        "required": [
+          "session_id",
+          "session_token",
+          "expires_in"
+        ],
+        "title": "ChatResetResponse"
+      },
+      "ChatResponse": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "Session Id",
+            "description": "Mã định danh phiên làm việc"
+          },
+          "intent": {
+            "type": "string",
+            "title": "Intent",
+            "description": "Backend intent label; primary groups are overview, product, booking, support and fallback, with additional specialized response labels."
+          },
+          "intent_title": {
+            "type": "string",
+            "title": "Intent Title",
+            "description": "Tên tiếng Việt hiển thị của Intent"
+          },
+          "confidence": {
+            "type": "number",
+            "title": "Confidence",
+            "description": "Độ tin cậy nhận diện Intent (0.00 -> 1.00)"
+          },
+          "reply_message": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Reply Message",
+            "description": "Câu trả lời phản hồi cho khách hàng"
+          },
+          "reply_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reply Error"
+          },
+          "visual_result_type": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "exact_match",
+                  "similar_match",
+                  "no_confident_match"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Visual Result Type",
+            "description": "Trạng thái kết quả tìm kiếm ảnh do backend xác định"
+          },
+          "need_clarification": {
+            "type": "boolean",
+            "title": "Need Clarification",
+            "description": "True nếu chatbot cần hỏi lại để làm rõ ý định",
+            "default": false
+          },
+          "suggest_sales": {
+            "type": "boolean",
+            "title": "Suggest Sales",
+            "description": "True nếu đề xuất chuyển sang nhân viên Sales",
+            "default": false
+          },
+          "suggested_options": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suggested Options",
+            "description": "Danh sách gợi ý chọn lựa khi cần làm rõ nhu cầu"
+          },
+          "sources": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sources",
+            "description": "Trích dẫn các bài viết nguồn từ Story 1 nếu có"
+          },
+          "products": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Products",
+            "description": "Danh sách sản phẩm gợi ý nếu có"
+          },
+          "recommendation_products": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recommendation Products",
+            "description": "Danh sách sản phẩm tham khảo, không phải kết quả nhận diện"
+          },
+          "actions": {
+            "items": {
+              "$ref": "#/components/schemas/ChatAction"
+            },
+            "type": "array",
+            "title": "Actions",
+            "description": "Các thao tác UI có cấu trúc"
+          },
+          "handled_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Handled By",
+            "description": "Tên Agent hoặc Sub-agent chịu trách nhiệm xử lý yêu cầu"
+          },
+          "require_contact_info": {
+            "type": "boolean",
+            "title": "Require Contact Info",
+            "description": "True nếu hành động yêu cầu khách phải cung cấp Tên/SĐT (Lazy Gate)",
+            "default": false
+          },
+          "has_contact_info": {
+            "type": "boolean",
+            "title": "Has Contact Info",
+            "description": "True khi session đã được định danh đầy đủ",
+            "default": false
+          },
+          "identity_updated": {
+            "type": "boolean",
+            "title": "Identity Updated",
+            "description": "True khi request này vừa nâng cấp session khách",
+            "default": false
+          },
+          "offer_contact": {
+            "type": "boolean",
+            "title": "Offer Contact",
+            "description": "Backend mời khách để lại liên hệ sau khi xác nhận quan tâm mẫu từ ảnh",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "session_id",
+          "intent",
+          "intent_title",
+          "confidence",
+          "reply_message"
+        ],
+        "title": "ChatResponse"
+      },
+      "ChatSessionResponse": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "session_token": {
+            "type": "string",
+            "title": "Session Token"
+          },
+          "expires_in": {
+            "type": "integer",
+            "title": "Expires In"
+          }
+        },
+        "type": "object",
+        "required": [
+          "session_id",
+          "session_token",
+          "expires_in"
+        ],
+        "title": "ChatSessionResponse"
+      },
+      "ChunkMetadata": {
+        "properties": {
+          "record_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Record Id",
+            "description": "Mã bản ghi nghiệp vụ (VD: DOC-CHINH-SACH-01)"
+          },
+          "document_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Document Title",
+            "description": "Tiêu đề tài liệu đầy đủ"
+          },
+          "topic": {
+            "type": "string",
+            "title": "Topic",
+            "description": "Chủ đề chính (VD: chinh_sach, hoi_vien, quy_trinh)"
+          },
+          "sub_topic": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sub Topic",
+            "description": "Chủ đề con (VD: hang_nhap_moi)"
+          },
+          "target_audience": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Audience",
+            "description": "Đối tượng áp dụng (VD: Khách thuê hàng mới)"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "inactive"
+            ],
+            "title": "Status",
+            "description": "Trạng thái hiệu lực của bài viết",
+            "default": "active"
+          },
+          "version": {
+            "type": "string",
+            "title": "Version",
+            "description": "Phiên bản tài liệu",
+            "default": "1.0"
+          },
+          "effective_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Effective Date",
+            "description": "Ngày có hiệu lực (YYYY-MM-DD)"
+          },
+          "updated_at": {
+            "type": "string",
+            "title": "Updated At",
+            "description": "Ngày cập nhật (định dạng YYYY-MM-DD)"
+          },
+          "approver": {
+            "type": "string",
+            "title": "Approver",
+            "description": "Người phê duyệt nội dung (VD: Rentzy Business Team)"
+          },
+          "source_url": {
+            "type": "string",
+            "title": "Source Url",
+            "description": "URL nguồn chính thức của bài viết"
+          },
+          "section_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Section Title",
+            "description": "Tên tiểu mục trực tiếp"
+          },
+          "parent_section": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Section",
+            "description": "Tên mục cha"
+          },
+          "heading_level": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Heading Level",
+            "description": "Cấp độ phân cấp (1, 2, 3...)"
+          },
+          "breadcrumb": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Breadcrumb",
+            "description": "Đường dẫn phân cấp đầy đủ [Tài liệu > Mục 1 > Mục 1.1]"
+          },
+          "content_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Content Type",
+            "description": "Loại nội dung: summary, policy_rule, faq, table, contact",
+            "default": "policy_rule"
+          },
+          "key_terms": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Key Terms",
+            "description": "Danh sách từ khóa quan trọng / số liệu then chốt"
+          },
+          "question": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Question",
+            "description": "Câu hỏi mẫu của người dùng (nếu có)"
+          },
+          "answer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answer",
+            "description": "Câu trả lời chính thức (nếu có)"
+          },
+          "document_id": {
+            "type": "string",
+            "title": "Document Id"
+          },
+          "chunk_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chunk Id",
+            "description": "Mã định danh duy nhất của chunk (VD: chk_45eeed6c_003)"
+          },
+          "chunk_index": {
+            "type": "integer",
+            "title": "Chunk Index"
+          },
+          "total_chunks": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Chunks",
+            "description": "Tổng số chunks của tài liệu"
+          },
+          "prev_chunk_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prev Chunk Id",
+            "description": "ID của chunk liền trước"
+          },
+          "next_chunk_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Chunk Id",
+            "description": "ID của chunk liền sau"
+          }
+        },
+        "type": "object",
+        "required": [
+          "topic",
+          "updated_at",
+          "approver",
+          "source_url",
+          "document_id",
+          "chunk_index"
+        ],
+        "title": "ChunkMetadata"
+      },
+      "DocumentCreate": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "title": "Title",
+            "description": "Tiêu đề tài liệu sạch (không chứa mã ID thừa)"
+          },
+          "content": {
+            "type": "string",
+            "title": "Content",
+            "description": "Nội dung bài viết dùng cho Vector Search & RAG"
+          },
+          "metadata": {
+            "$ref": "#/components/schemas/DocumentMetadata"
+          }
+        },
+        "type": "object",
+        "required": [
+          "title",
+          "content",
+          "metadata"
+        ],
+        "title": "DocumentCreate"
+      },
+      "DocumentMetadata": {
+        "properties": {
+          "record_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Record Id",
+            "description": "Mã bản ghi nghiệp vụ (VD: DOC-CHINH-SACH-01)"
+          },
+          "document_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Document Title",
+            "description": "Tiêu đề tài liệu đầy đủ"
+          },
+          "topic": {
+            "type": "string",
+            "title": "Topic",
+            "description": "Chủ đề chính (VD: chinh_sach, hoi_vien, quy_trinh)"
+          },
+          "sub_topic": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sub Topic",
+            "description": "Chủ đề con (VD: hang_nhap_moi)"
+          },
+          "target_audience": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Audience",
+            "description": "Đối tượng áp dụng (VD: Khách thuê hàng mới)"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "inactive"
+            ],
+            "title": "Status",
+            "description": "Trạng thái hiệu lực của bài viết",
+            "default": "active"
+          },
+          "version": {
+            "type": "string",
+            "title": "Version",
+            "description": "Phiên bản tài liệu",
+            "default": "1.0"
+          },
+          "effective_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Effective Date",
+            "description": "Ngày có hiệu lực (YYYY-MM-DD)"
+          },
+          "updated_at": {
+            "type": "string",
+            "title": "Updated At",
+            "description": "Ngày cập nhật (định dạng YYYY-MM-DD)"
+          },
+          "approver": {
+            "type": "string",
+            "title": "Approver",
+            "description": "Người phê duyệt nội dung (VD: Rentzy Business Team)"
+          },
+          "source_url": {
+            "type": "string",
+            "title": "Source Url",
+            "description": "URL nguồn chính thức của bài viết"
+          },
+          "section_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Section Title",
+            "description": "Tên tiểu mục trực tiếp"
+          },
+          "parent_section": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Section",
+            "description": "Tên mục cha"
+          },
+          "heading_level": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Heading Level",
+            "description": "Cấp độ phân cấp (1, 2, 3...)"
+          },
+          "breadcrumb": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Breadcrumb",
+            "description": "Đường dẫn phân cấp đầy đủ [Tài liệu > Mục 1 > Mục 1.1]"
+          },
+          "content_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Content Type",
+            "description": "Loại nội dung: summary, policy_rule, faq, table, contact",
+            "default": "policy_rule"
+          },
+          "key_terms": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Key Terms",
+            "description": "Danh sách từ khóa quan trọng / số liệu then chốt"
+          },
+          "question": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Question",
+            "description": "Câu hỏi mẫu của người dùng (nếu có)"
+          },
+          "answer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answer",
+            "description": "Câu trả lời chính thức (nếu có)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "topic",
+          "updated_at",
+          "approver",
+          "source_url"
+        ],
+        "title": "DocumentMetadata"
+      },
+      "DocumentResponse": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "metadata": {
+            "$ref": "#/components/schemas/DocumentMetadata"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at_dt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At Dt"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "metadata",
+          "created_at",
+          "updated_at_dt"
+        ],
+        "title": "DocumentResponse"
+      },
+      "DocumentUpdate": {
+        "properties": {
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "content": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Content"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "active",
+                  "inactive"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          },
+          "topic": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Topic"
+          },
+          "sub_topic": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sub Topic"
+          },
+          "record_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Record Id"
+          },
+          "question": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Question"
+          },
+          "answer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answer"
+          },
+          "source_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Url"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          },
+          "approver": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approver"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          },
+          "breadcrumb": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Breadcrumb"
+          },
+          "content_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Content Type"
+          }
+        },
+        "type": "object",
+        "title": "DocumentUpdate"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
+      },
+      "ProductCard": {
+        "properties": {
+          "product_id": {
+            "type": "string",
+            "title": "Product Id",
+            "description": "Mã sản phẩm SKU của Rentzy"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "Tên trang phục"
+          },
+          "category": {
+            "type": "string",
+            "title": "Category",
+            "description": "Phân loại (dress, evening_dress, skirt, top, pants)"
+          },
+          "color": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Color",
+            "description": "Màu sắc chính"
+          },
+          "rental_price": {
+            "type": "integer",
+            "title": "Rental Price",
+            "description": "Giá thuê niêm yết (VNĐ)"
+          },
+          "brand_price": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Brand Price",
+            "description": "Giá mua mới thương hiệu"
+          },
+          "available_sizes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Available Sizes",
+            "description": "Danh sách size có sẵn (S, M, L, F)"
+          },
+          "primary_image_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Primary Image Url",
+            "description": "Đường dẫn ảnh đại diện sản phẩm"
+          },
+          "product_detail_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Product Detail Url",
+            "description": "Link xem chi tiết sản phẩm trên website Rentzy"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "description": "Trạng thái sản phẩm (active)",
+            "default": "active"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description",
+            "description": "Mô tả kiểu dáng, chất liệu",
+            "default": ""
+          },
+          "similarity_score": {
+            "type": "number",
+            "title": "Similarity Score",
+            "description": "Độ tương đồng thị giác Cosine (0.00 -> 1.00)"
+          },
+          "rerank_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rerank Reason",
+            "description": "Lý do đánh giá tương đồng của Stylist AI"
+          },
+          "brand_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Brand Name",
+            "description": "Tên thương hiệu đã được Rentzy xác minh"
+          },
+          "match_type": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "exact",
+                  "same_design_variant",
+                  "catalog_visual_match"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Match Type",
+            "description": "Mức khớp do backend xác định: exact, same_design_variant hoặc catalog_visual_match"
+          }
+        },
+        "type": "object",
+        "required": [
+          "product_id",
+          "name",
+          "category",
+          "rental_price",
+          "similarity_score"
+        ],
+        "title": "ProductCard"
+      },
+      "RecommendationProductCard": {
+        "properties": {
+          "product_id": {
+            "type": "string",
+            "title": "Product Id",
+            "description": "Mã sản phẩm SKU của Rentzy"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "Tên trang phục"
+          },
+          "category": {
+            "type": "string",
+            "title": "Category",
+            "description": "Phân loại (dress, evening_dress, skirt, top, pants)"
+          },
+          "color": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Color",
+            "description": "Màu sắc chính"
+          },
+          "rental_price": {
+            "type": "integer",
+            "title": "Rental Price",
+            "description": "Giá thuê niêm yết (VNĐ)"
+          },
+          "brand_price": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Brand Price",
+            "description": "Giá mua mới thương hiệu"
+          },
+          "available_sizes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Available Sizes",
+            "description": "Danh sách size có sẵn (S, M, L, F)"
+          },
+          "primary_image_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Primary Image Url",
+            "description": "Đường dẫn ảnh đại diện sản phẩm"
+          },
+          "product_detail_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Product Detail Url",
+            "description": "Link xem chi tiết sản phẩm trên website Rentzy"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "description": "Trạng thái sản phẩm (active)",
+            "default": "active"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description",
+            "description": "Mô tả kiểu dáng, chất liệu",
+            "default": ""
+          },
+          "similarity_score": {
+            "type": "number",
+            "title": "Similarity Score",
+            "description": "Độ tương đồng thị giác Cosine (0.00 -> 1.00)"
+          },
+          "rerank_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rerank Reason",
+            "description": "Lý do đánh giá tương đồng của Stylist AI"
+          },
+          "brand_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Brand Name",
+            "description": "Tên thương hiệu đã được Rentzy xác minh"
+          },
+          "match_type": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "exact",
+                  "same_design_variant",
+                  "catalog_visual_match"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Match Type",
+            "description": "Mức khớp do backend xác định: exact, same_design_variant hoặc catalog_visual_match"
+          },
+          "recommendation_reason": {
+            "type": "string",
+            "title": "Recommendation Reason",
+            "description": "Lý do backend đưa sản phẩm vào nhóm tham khảo",
+            "default": "Thiết kế tham khảo từ catalog Rentzy"
+          }
+        },
+        "type": "object",
+        "required": [
+          "product_id",
+          "name",
+          "category",
+          "rental_price",
+          "similarity_score"
+        ],
+        "title": "RecommendationProductCard"
+      },
+      "SearchFilter": {
+        "properties": {
+          "status": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "active",
+                  "inactive"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status",
+            "description": "Mặc định chỉ tìm bài active",
+            "default": "active"
+          },
+          "record_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Record Id",
+            "description": "Lọc chính xác theo Mã nghiệp vụ"
+          },
+          "document_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Document Id",
+            "description": "Lọc theo ID tài liệu gốc"
+          },
+          "topic": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Topic",
+            "description": "Lọc theo chủ đề"
+          },
+          "sub_topic": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sub Topic",
+            "description": "Lọc theo chủ đề con"
+          },
+          "content_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Content Type",
+            "description": "Lọc theo loại nội dung: summary, policy_rule, faq, table"
+          },
+          "approver": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approver",
+            "description": "Lọc theo người phê duyệt"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version",
+            "description": "Lọc theo phiên bản"
+          },
+          "source_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Url",
+            "description": "Lọc theo URL nguồn"
+          }
+        },
+        "type": "object",
+        "title": "SearchFilter"
+      },
+      "SearchRequest": {
+        "properties": {
+          "query": {
+            "type": "string",
+            "title": "Query",
+            "description": "Câu hỏi hoặc từ khóa tìm kiếm"
+          },
+          "top_k": {
+            "type": "integer",
+            "maximum": 50.0,
+            "minimum": 1.0,
+            "title": "Top K",
+            "description": "Số lượng chunk trả về",
+            "default": 5
+          },
+          "filter": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SearchFilter"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Bộ lọc đa metadata"
+          }
+        },
+        "type": "object",
+        "required": [
+          "query"
+        ],
+        "title": "SearchRequest"
+      },
+      "SearchResponse": {
+        "properties": {
+          "query": {
+            "type": "string",
+            "title": "Query"
+          },
+          "total_results": {
+            "type": "integer",
+            "title": "Total Results"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/SearchResultItem"
+            },
+            "type": "array",
+            "title": "Results"
+          }
+        },
+        "type": "object",
+        "required": [
+          "query",
+          "total_results",
+          "results"
+        ],
+        "title": "SearchResponse"
+      },
+      "SearchResultItem": {
+        "properties": {
+          "chunk_id": {
+            "type": "string",
+            "title": "Chunk Id"
+          },
+          "question": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Question",
+            "description": "Câu hỏi trích xuất riêng"
+          },
+          "answer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answer",
+            "description": "Câu trả lời trích xuất riêng"
+          },
+          "content": {
+            "type": "string",
+            "title": "Content",
+            "description": "Nội dung đầy đủ dùng làm Context cho LLM"
+          },
+          "score": {
+            "type": "number",
+            "title": "Score"
+          },
+          "metadata": {
+            "$ref": "#/components/schemas/ChunkMetadata"
+          }
+        },
+        "type": "object",
+        "required": [
+          "chunk_id",
+          "content",
+          "score",
+          "metadata"
+        ],
+        "title": "SearchResultItem"
+      },
+      "UserProfile": {
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name",
+            "description": "Họ và tên khách hàng"
+          },
+          "phone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Phone",
+            "description": "Số điện thoại liên hệ"
+          },
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email",
+            "description": "Email (tùy chọn)"
+          }
+        },
+        "type": "object",
+        "title": "UserProfile"
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Location"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Message"
+          },
+          "type": {
+            "type": "string",
+            "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
+          }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
+      },
+      "VisualEvaluationCaseCreate": {
+        "properties": {
+          "query_image_url": {
+            "type": "string",
+            "maxLength": 2083,
+            "minLength": 1,
+            "format": "uri",
+            "title": "Query Image Url"
+          },
+          "expected_product_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Product Id"
+          },
+          "expected_brand_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Brand Id"
+          },
+          "expected_brand_name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 255
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Brand Name"
+          },
+          "case_type": {
+            "type": "string",
+            "maxLength": 50,
+            "minLength": 2,
+            "title": "Case Type",
+            "default": "catalog_original"
+          },
+          "source": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 2,
+            "title": "Source",
+            "default": "manual"
+          },
+          "notes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "query_image_url"
+        ],
+        "title": "VisualEvaluationCaseCreate"
+      },
+      "VisualEvaluationCaseOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "query_image_url": {
+            "type": "string",
+            "title": "Query Image Url"
+          },
+          "expected_product_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Product Id"
+          },
+          "expected_brand_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Brand Id"
+          },
+          "expected_brand_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Brand Name"
+          },
+          "case_type": {
+            "type": "string",
+            "title": "Case Type"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "notes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notes"
+          },
+          "is_active": {
+            "type": "boolean",
+            "title": "Is Active"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "query_image_url",
+          "expected_product_id",
+          "expected_brand_id",
+          "expected_brand_name",
+          "case_type",
+          "source",
+          "notes",
+          "is_active",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "VisualEvaluationCaseOut"
+      },
+      "VisualEvaluationCaseUpdate": {
+        "properties": {
+          "expected_product_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Product Id"
+          },
+          "expected_brand_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Brand Id"
+          },
+          "expected_brand_name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 255
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Brand Name"
+          },
+          "case_type": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 50,
+                "minLength": 2
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Case Type"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100,
+                "minLength": 2
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "notes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notes"
+          },
+          "is_active": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Is Active"
+          }
+        },
+        "type": "object",
+        "title": "VisualEvaluationCaseUpdate"
+      },
+      "VisualSearchResponse": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "Session Id",
+            "description": "ID phiên hội thoại"
+          },
+          "intent": {
+            "type": "string",
+            "title": "Intent",
+            "description": "Mã Intent",
+            "default": "product_search"
+          },
+          "intent_title": {
+            "type": "string",
+            "title": "Intent Title",
+            "description": "Tên Intent",
+            "default": "Tìm kiếm Trang phục bằng Hình ảnh"
+          },
+          "reply_message": {
+            "type": "string",
+            "title": "Reply Message",
+            "description": "Lời thoại tư vấn của AI"
+          },
+          "reply_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reply Error"
+          },
+          "visual_search_issue": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "verification_unavailable",
+                  "retrieval_unavailable",
+                  "processing_unavailable"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Visual Search Issue"
+          },
+          "visual_result_type": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "exact_match",
+                  "similar_match",
+                  "no_confident_match"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Visual Result Type",
+            "description": "Trạng thái kết quả catalog; null khi dịch vụ thị giác không khả dụng"
+          },
+          "total_found": {
+            "type": "integer",
+            "title": "Total Found",
+            "description": "Tổng số sản phẩm tìm thấy",
+            "default": 0
+          },
+          "products": {
+            "items": {
+              "$ref": "#/components/schemas/ProductCard"
+            },
+            "type": "array",
+            "title": "Products",
+            "description": "Danh sách thẻ sản phẩm gợi ý"
+          },
+          "recommendation_products": {
+            "items": {
+              "$ref": "#/components/schemas/RecommendationProductCard"
+            },
+            "type": "array",
+            "title": "Recommendation Products",
+            "description": "Sản phẩm tham khảo, tách biệt với kết quả nhận diện"
+          },
+          "suggested_options": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suggested Options",
+            "description": "Gợi ý thao tác nhanh tiếp theo"
+          },
+          "image_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Image Url",
+            "description": "Currently null for the in-memory image upload endpoint; the original upload is not returned from history."
+          },
+          "handled_by": {
+            "type": "string",
+            "title": "Handled By",
+            "description": "Agent xử lý",
+            "default": "catalog_visual_agent"
+          },
+          "offer_contact": {
+            "type": "boolean",
+            "title": "Offer Contact",
+            "default": false
+          },
+          "actions": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Actions"
+          },
+          "require_contact_info": {
+            "type": "boolean",
+            "title": "Require Contact Info",
+            "default": false
+          },
+          "has_contact_info": {
+            "type": "boolean",
+            "title": "Has Contact Info",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "session_id",
+          "reply_message"
+        ],
+        "title": "VisualSearchResponse"
+      },
+      "SessionErrorBody": {
+        "type": "object",
+        "required": [
+          "code",
+          "detail"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": [
+              "session_store_unavailable",
+              "session_invalid"
+            ]
+          },
+          "detail": {
+            "type": "string"
+          }
+        }
+      },
+      "ReadinessReport": {
+        "type": "object",
+        "required": [
+          "status",
+          "components",
+          "checked_at"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ready",
+              "not_ready"
+            ]
+          },
+          "components": {
+            "type": "object",
+            "required": [
+              "postgres",
+              "redis",
+              "qdrant"
+            ],
+            "properties": {
+              "postgres": {
+                "type": "boolean"
+              },
+              "redis": {
+                "type": "boolean"
+              },
+              "qdrant": {
+                "type": "boolean"
+              }
+            }
+          },
+          "checked_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "securitySchemes": {
+      "AdminBearer": {
+        "type": "http",
+        "scheme": "bearer"
+      },
+      "ChatCapability": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Rentzy-Session-Token"
+      },
+      "MetaSignature": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Hub-Signature-256",
+        "description": "sha256=HMAC-SHA256 of the raw request body using META_APP_SECRET"
+      }
+    }
+  },
+  "servers": [
+    {
+      "url": "http://localhost:8000",
+      "description": "Local development example"
+    }
+  ]
+}

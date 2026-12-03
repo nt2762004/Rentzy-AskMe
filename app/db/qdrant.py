@@ -11,15 +11,15 @@ from app.core.config import settings
 logger = logging.getLogger(__name__)
 
 
-def get_qdrant_client() -> QdrantClient:
+def get_qdrant_client(timeout: float = 5.0) -> QdrantClient:
     """Create the Qdrant client used by the knowledge base."""
     if settings.QDRANT_API_KEY:
         return QdrantClient(
             url=settings.QDRANT_URL,
             api_key=settings.QDRANT_API_KEY,
-            timeout=5.0,
+            timeout=timeout,
         )
-    return QdrantClient(url=settings.QDRANT_URL, timeout=5.0)
+    return QdrantClient(url=settings.QDRANT_URL, timeout=timeout)
 
 
 def init_qdrant_collection(
@@ -36,7 +36,7 @@ def init_qdrant_collection(
             "Không thể kết nối Qdrant khi khởi động (%s). Bỏ qua bước kiểm tra collection.",
             exc,
         )
-        return
+        raise
 
     need_recreate = force_recreate
     if collection_name in collection_names and not force_recreate:
