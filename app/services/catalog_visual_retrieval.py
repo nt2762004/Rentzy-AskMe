@@ -18,6 +18,7 @@ from app.core.config import settings
 from app.core.runtime_memory import process_rss_mb
 from app.db.postgres import SessionLocal
 from app.models.product_visual_fingerprint import ProductVisualFingerprint
+from app.services.catalog_fingerprint import catalog_fingerprint_service
 from app.services.sync_coordinator import sync_coordinator
 from app.services.visual_embedding_store import (
     EmbeddingQuotaExhausted,
@@ -108,7 +109,7 @@ class CatalogVisualRetrievalService:
 
     @staticmethod
     def _row_payload(row: ProductVisualFingerprint) -> Dict[str, Any]:
-        return {
+        return catalog_fingerprint_service.reuse_product_strings({
             "product_id": str(row.product_id),
             "name": row.product_name,
             "brand_id": str(row.brand_id) if row.brand_id is not None else None,
@@ -123,7 +124,7 @@ class CatalogVisualRetrievalService:
             "sale_price": row.sale_price,
             "content_sha256": row.content_sha256,
             "image_role": row.image_role,
-        }
+        })
 
     @staticmethod
     def _representative_rows(
@@ -173,6 +174,8 @@ class CatalogVisualRetrievalService:
             )
             if max_products is not None:
                 query = query.limit(max(1, int(max_products)) * per_product)
+            query = query.yield_per(max(1, int(settings.CATALOG_FINGERPRINT_LOAD_BATCH_SIZE)))
+            query = query.execution_options(stream_results=True)
             selected = [CatalogVisualRetrievalService._row_payload(row) for row in query]
         finally:
             session.close()

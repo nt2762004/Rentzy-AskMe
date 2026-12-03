@@ -1,6 +1,7 @@
 """Runtime health follows outages/recovery without changing dependency data."""
 
 import asyncio
+from contextlib import contextmanager
 from threading import Event
 from types import SimpleNamespace
 
@@ -8,6 +9,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 from sqlalchemy import create_engine, event, text
+from sqlalchemy.dialects import postgresql
 
 from app.api.v1 import health
 from app.core.config import settings
@@ -107,6 +109,76 @@ def test_database_probe_checks_schema_without_initializing(monkeypatch, tmp_path
         assert not probes.probe_database()
     finally:
         engine.dispose()
+
+
+def test_database_probe_uses_transaction_settings_for_pooled_postgres(monkeypatch):
+    from app.db import postgres
+
+    calls = []
+    in_transaction = [False]
+
+    class Connection:
+        def exec_driver_sql(self, statement):
+            assert in_transaction[0]
+            calls.extend(part.strip() for part in statement.split(';'))
+
+    class ProbeEngine:
+        dialect = postgresql.dialect()
+
+        @contextmanager
+        def begin(self):
+            in_transaction[0] = True
+            try:
+                yield Connection()
+            finally:
+                in_transaction[0] = False
+
+        def dispose(self):
+            calls.append('disposed')
+
+    def pooled_engine(url, **kwargs):
+        # PgBouncer rejects statement/lock timeout options in the handshake.
+        assert 'options' not in kwargs['connect_args']
+        assert kwargs['connect_args']['connect_timeout'] < ReadinessMonitor.timeout_seconds
+        return ProbeEngine()
+
+    monkeypatch.setattr(postgres, 'engine', SimpleNamespace(dialect=SimpleNamespace(name='postgresql'), url='unused'))
+    monkeypatch.setattr(probes, 'create_engine', pooled_engine)
+    assert probes.probe_database()
+    assert calls[:3] == ['SET TRANSACTION READ ONLY', 'SET LOCAL statement_timeout = 2000', 'SET LOCAL lock_timeout = 2000']
+    assert calls[-1] == 'disposed'
+    assert any('LIMIT' in statement for statement in calls)
+    assert not in_transaction[0]
+
+
+def test_probe_failures_log_reason_without_credentials_and_recover(caplog):
+    healthy = [False]
+
+    def pooled_probe():
+        if not healthy[0]:
+            raise RuntimeError('unsupported startup parameter options postgres://user:private-password@private-host')
+        return True
+
+    state = ReadinessState()
+    monitor = ReadinessMonitor(state, {'postgres': pooled_probe, 'redis': lambda: True, 'qdrant': lambda: True})
+
+    async def scenario():
+        await monitor.refresh()
+        await monitor.refresh()
+        assert not state.ready()
+        healthy[0] = True
+        await monitor.refresh()
+        assert state.ready()
+
+    asyncio.run(scenario())
+    failures = [record for record in caplog.records if 'Readiness:ProbeFailed' in record.message]
+    assert len(failures) == 1
+    assert 'component=postgres reason=unsupported_startup_parameter' in failures[0].message
+    assert 'private-password' not in caplog.text and 'private-host' not in caplog.text
+
+
+def test_probe_deadline_and_interval_keep_reports_fresh():
+    assert ReadinessMonitor.timeout_seconds + ReadinessMonitor.interval_seconds < ReadinessState.max_age_seconds
 
 
 @pytest.mark.parametrize("size,status,expected", [(123, "green", False), (768, "red", False), (768, "green", True)])

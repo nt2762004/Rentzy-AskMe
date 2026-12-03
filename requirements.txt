@@ -9,13 +9,13 @@ pandas==3.0.6
 openpyxl==3.1.5
 httpx==0.28.1
 python-dotenv==1.2.4
-google-genai==2.31.0
+google-genai==3.6.1
 google-api-python-client==2.202.0
 google-auth==2.62.0
 cryptography==50.0.2
 langgraph==1.2.15
-langchain-core==1.6.11
-langchain-google-genai==4.4.2
+langchain-core==1.8.5
+langchain-google-genai==4.5.4
 redis==8.1.0
 pillow==13.0.0
 numpy==2.5.4

@@ -323,6 +323,24 @@ class CatalogFingerprintService:
             self._loaded = False
             self._rank_cache.clear()
 
+    def reuse_product_strings(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """Share immutable metadata with recall without substituting stale data."""
+        fields = (
+            ("product_id", "product_id"), ("name", "product_name"),
+            ("brand_id", "brand_id"), ("brand_name", "brand_name"),
+            ("brand", "brand_name"), ("category", "category"),
+            ("detail_url", "detail_url"), ("primary_image_url", "primary_image_url"),
+            ("description", "description"),
+        )
+        with self._lock:
+            product = self._products_by_id.get(payload.get("product_id")) if self._loaded else None
+            if product is not None:
+                for key, attribute in fields:
+                    value = getattr(product, attribute)
+                    if isinstance(value, str) and payload.get(key) == value:
+                        payload[key] = value
+        return payload
+
     def reload_low_memory(self) -> int:
         """Drop the previous snapshot before rebuilding it on small instances."""
         with self._lock:

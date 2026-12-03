@@ -53,7 +53,9 @@ class ReadinessState:
 
 class ReadinessMonitor:
     interval_seconds = 10
-    timeout_seconds = 3
+    # Include connection setup and schema checks when serverless compute wakes.
+    # Keep refresh + sleep below the cached report's freshness window.
+    timeout_seconds = 10
 
     def __init__(self, state, probes=None):
         if probes is None:
@@ -62,22 +64,58 @@ class ReadinessMonitor:
         self.state = state
         self.probes = probes
         self._pending = {}
+        self._failures = {}
 
-    async def _run_probe(self, probe):
+    def _record_failure(self, name, reason, *, error_type="none", sqlstate="none"):
+        signature = (reason, error_type, sqlstate)
+        previous = self._failures.get(name)
+        now = time.monotonic()
+        if previous is None or previous[0] != signature or now - previous[1] >= 60:
+            # Do not log exception messages, URLs, SQL parameters or credentials.
+            logger.warning(
+                "[Readiness:ProbeFailed] component=%s reason=%s error_type=%s sqlstate=%s",
+                name, reason, error_type, sqlstate,
+            )
+            self._failures[name] = (signature, now)
+
+    async def _run_probe(self, name, probe):
         try:
-            return bool(await asyncio.to_thread(probe))
-        except Exception:
+            healthy = bool(await asyncio.to_thread(probe))
+            if healthy:
+                self._failures.pop(name, None)
+            else:
+                self._record_failure(name, "unhealthy")
+            return healthy
+        except Exception as exc:
+            original = getattr(exc, "orig", exc)
+            sqlstate = str(getattr(original, "pgcode", "") or "")
+            sqlstate = sqlstate if len(sqlstate) == 5 and sqlstate.isalnum() else "none"
+            message = str(original).lower()
+            if "unsupported startup parameter" in message:
+                reason = "unsupported_startup_parameter"
+            elif sqlstate in {"42P01", "42703"}:
+                reason = "schema_mismatch"
+            elif sqlstate == "57014" or "timeout" in message or "timed out" in message:
+                reason = "timeout"
+            elif sqlstate == "42501":
+                reason = "permission_denied"
+            elif sqlstate.startswith("28"):
+                reason = "authentication_failed"
+            else:
+                reason = "probe_error"
+            self._record_failure(name, reason, error_type=type(original).__name__, sqlstate=sqlstate)
             return False
 
     async def _check(self, name, probe):
         # Timed-out threads cannot be killed; do not spawn another until done.
         task = self._pending.get(name)
         if task is None or task.done():
-            task = asyncio.create_task(self._run_probe(probe))
+            task = asyncio.create_task(self._run_probe(name, probe))
             self._pending[name] = task
         try:
             return await asyncio.wait_for(asyncio.shield(task), self.timeout_seconds)
         except asyncio.TimeoutError:
+            self._record_failure(name, "deadline_exceeded")
             return False
 
     async def refresh(self):
