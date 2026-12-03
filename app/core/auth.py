@@ -4,6 +4,7 @@ from fastapi import Header, HTTPException, status
 
 from app.core.config import settings
 from app.core.token_store import security_token_store
+from app.core.session_errors import SessionInvalid, SessionStoreUnavailable
 
 
 ADMIN_SUBJECT = "password_admin_v2"
@@ -51,11 +52,14 @@ def verify_admin_access(authorization: Optional[str] = Header(default=None)) -> 
 
 
 def issue_session_token(session_id: str) -> str:
-    return security_token_store.issue("chat", session_id, settings.REDIS_TTL)
+    try:
+        return security_token_store.issue("chat", session_id, settings.REDIS_TTL)
+    except RuntimeError as exc:
+        raise SessionStoreUnavailable() from exc
 
 
 def validate_session_token(session_id: str, token: Optional[str]) -> bool:
-    return security_token_store.validate("chat", token, session_id)
+    return security_token_store.validate("chat", token, session_id, strict=True)
 
 
 def revoke_session_token(token: Optional[str]) -> None:
@@ -66,7 +70,4 @@ def require_session_access(session_id: str, token: Optional[str]) -> None:
     if not settings.SESSION_AUTH_ENFORCED:
         return
     if not validate_session_token(session_id, token):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Missing, invalid, or expired session capability",
-        )
+        raise SessionInvalid()

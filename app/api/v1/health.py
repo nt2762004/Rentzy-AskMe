@@ -19,11 +19,11 @@ def health_check():
 
 @router.get("/ready", tags=["Health"], operation_id="readiness_check")
 def readiness_check(response: Response):
-    components = readiness_state.snapshot()
-    ready = all(components.values())
-    if not ready:
+    report = readiness_state.report()
+    response.headers["Cache-Control"] = "no-store"
+    if report["status"] != "ready":
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
-    return {"status": "ready" if ready else "not_ready", "components": components}
+    return report
 
 
 @router.get("/metrics", include_in_schema=False)

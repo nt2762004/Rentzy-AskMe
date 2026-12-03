@@ -2,6 +2,7 @@
 .env
 .env.local
 .env.production
+/northenv
 .env.*
 !.env.example
 *.env

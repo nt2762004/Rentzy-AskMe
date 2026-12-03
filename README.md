@@ -15,4 +15,4 @@ Rentzy cấp tài khoản/gói production, secret và dữ liệu. Source bao g�
 | [OpenAPI](docs/openapi.json) | Snapshot schema xuất từ mã nguồn nhánh `release`, có chú thích xác thực runtime |
 | [Triển khai Docker](docs/DOCKER_RELEASE.md) | Dịch vụ, cấu hình, dữ liệu và cách khởi chạy bản đóng gói |
 
-Các tài liệu chức năng/API mô tả mã runtime hiện có trên `release`. Các sửa lỗi khóa phiên, chống ghi đè, giữ bản nháp khi gián đoạn và readiness định kỳ đang ở working tree `main`, chưa có trong bản release này; xem mục khác biệt trong tài liệu API trước khi tích hợp. Bộ tài liệu nằm trong source bàn giao, không được Dockerfile hiện tại đưa vào image runtime.
+Tài liệu chức năng/API đi kèm source bàn giao. Docker image chứa ứng dụng và giao diện; tra cứu bộ tài liệu trong repository khi tích hợp và vận hành.

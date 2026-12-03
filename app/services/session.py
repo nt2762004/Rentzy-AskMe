@@ -1,18 +1,18 @@
 import json
 import logging
 import re
+from copy import deepcopy
 from typing import Optional, Dict, Any, List
 from redis import Redis
+from redis.backoff import NoBackoff
+from redis.retry import Retry
 from datetime import datetime
 from app.core.config import settings
 from app.schemas.chat import SessionState, ChatMessage
 from app.core.actions import PendingAction
+from app.core.session_errors import SessionError, SessionStoreUnavailable
 
 logger = logging.getLogger(__name__)
-
-class SessionStoreUnavailable(RuntimeError):
-    """The shared session store could not be read or updated."""
-
 
 class SessionService:
     def __init__(self):
@@ -29,7 +29,9 @@ class SessionService:
                 password=settings.REDIS_PASSWORD or None,
                 db=settings.REDIS_DB,
                 decode_responses=True,
-                socket_timeout=5
+                socket_connect_timeout=3,
+                socket_timeout=3,
+                retry=Retry(NoBackoff(), 0),
             )
             client.ping()
             self._redis_client = client
@@ -82,7 +84,7 @@ class SessionService:
                     pending_action_raw = hash_data.get("pending_action")
                     consultation_offer_raw = hash_data.get("pending_consultation_offer")
 
-                    return SessionState(
+                    restored = SessionState(
                         session_id=session_id,
                         messages=messages,
                         fallback_count=int(hash_data.get("fallback_count", 0)),
@@ -110,6 +112,7 @@ class SessionService:
                         created_at=hash_data.get("created_at", datetime.now().isoformat()),
                         updated_at=hash_data.get("updated_at", datetime.now().isoformat())
                     )
+                    return restored
 
                 # 2. Fallback đọc key cũ (session:{session_id}) nếu có dữ liệu legacy
                 legacy_key = f"session:{session_id}"
@@ -121,10 +124,11 @@ class SessionService:
                     self._redis_client.delete(legacy_key)
                     return session
 
+            except SessionError:
+                raise
             except Exception as e:
                 logger.warning("[SessionStore:ReadFailed] type=%s", type(e).__name__)
-                if settings.is_production:
-                    raise SessionStoreUnavailable("Redis session read failed") from e
+                raise SessionStoreUnavailable() from e
 
         if settings.is_production and self._redis_client is None:
             raise SessionStoreUnavailable("Redis session store unavailable")
@@ -132,38 +136,44 @@ class SessionService:
         # Memory store fallback
         mem_data = self._memory_store.get(key)
         if mem_data:
-            return SessionState(**mem_data)
+            restored = SessionState(**deepcopy(mem_data))
+            return restored
 
         # Chưa có session -> Tạo mới
         return SessionState(session_id=session_id)
 
-    def save_session(self, session: SessionState, ttl_seconds: Optional[int] = None) -> bool:
-        """Lưu SessionState dưới dạng cấu trúc HASH có định dạng đẹp mắt trong Redis Insight."""
-        key = self._get_redis_key(session_id=session.session_id)
+    def save_session(self, session: SessionState, ttl_seconds: Optional[int] = None,
+                     *, previous_phone: Optional[str] = None) -> bool:
+        """Save the current snapshot without locks or version checks."""
+        key = self._get_redis_key(session.session_id)
         session.updated_at = datetime.now().isoformat()
         ttl = ttl_seconds if ttl_seconds is not None else settings.REDIS_TTL
-        mapping = self._serialize_session(session)
-
+        phone = str((session.user_profile or {}).get("phone") or "")
         if self._redis_client:
             try:
-                self._redis_client.hset(key, mapping=mapping)
-                self._redis_client.expire(key, ttl)
-                return True
-            except Exception as e:
-                logger.warning("[SessionStore:WriteFailed] type=%s", type(e).__name__)
-                if settings.is_production:
-                    raise SessionStoreUnavailable("Redis session write failed") from e
-                self._memory_store[key] = session.model_dump()
-                return False
+                old_index = self._get_phone_index_key(previous_phone) if previous_phone else None
+                remove_old = bool(old_index and previous_phone != phone and
+                                  self._redis_client.get(old_index) == session.session_id)
+                # Batch writes without WATCH, MULTI, leases or compare-and-set.
+                with self._redis_client.pipeline(transaction=False) as pipe:
+                    pipe.hset(key, mapping=self._serialize_session(session))
+                    pipe.expire(key, ttl)
+                    if remove_old:
+                        pipe.delete(old_index)
+                    if previous_phone is not None and phone:
+                        pipe.setex(self._get_phone_index_key(phone), ttl, session.session_id)
+                    pipe.execute()
+            except Exception as exc:
+                raise SessionStoreUnavailable() from exc
         else:
             if settings.is_production:
-                raise SessionStoreUnavailable("Redis session store unavailable")
-            self._memory_store[key] = session.model_dump()
-            return True
+                raise SessionStoreUnavailable()
+            self._memory_store[key] = deepcopy(session.model_dump())
+        return True
 
     @staticmethod
     def _serialize_session(session: SessionState) -> Dict[str, str]:
-        """Build the canonical Redis hash payload for regular and transactional writes."""
+        """Build the canonical Redis hash payload for session writes."""
         messages = [message.model_dump() for message in session.messages]
         return {
             "session_id": session.session_id,
@@ -358,17 +368,12 @@ class SessionService:
     def set_user_profile(self, session_id: str, profile: Optional[Dict[str, Any]], is_guest: bool = False) -> SessionState:
         """Cập nhật thông tin khách hàng, đánh dấu trạng thái có SĐT hoặc khách vãng lai."""
         session = self.get_session(session_id)
+        previous_phone = str((session.user_profile or {}).get("phone") or "")
         session.user_profile = profile
         session.is_guest = is_guest
         has_contact = bool(profile and profile.get("phone"))
         session.has_contact_info = has_contact
-        self.save_session(session)
-        if has_contact and self._redis_client:
-            try:
-                phone_key = self._get_phone_index_key(str(profile.get("phone")))
-                self._redis_client.setex(phone_key, settings.REDIS_TTL, session_id)
-            except Exception as e:
-                logger.warning("Lỗi cập nhật phone index cho session %s: %s", session_id, e)
+        self.save_session(session, previous_phone=previous_phone)
         return session
 
     def set_profile_update(self, session_id: str, state: Optional[Dict[str, Any]]) -> SessionState:
@@ -407,23 +412,7 @@ class SessionService:
         session.profile_update = {}
         session.updated_at = datetime.now().isoformat()
 
-        if self._redis_client:
-            try:
-                session_key = self._get_redis_key(session_id)
-                pipeline = self._redis_client.pipeline(transaction=True)
-                pipeline.hset(session_key, mapping=self._serialize_session(session))
-                pipeline.expire(session_key, settings.REDIS_TTL)
-                if old_phone and old_phone != new_phone:
-                    old_key = self._get_phone_index_key(old_phone)
-                    if self._redis_client.get(old_key) == session_id:
-                        pipeline.delete(old_key)
-                pipeline.setex(self._get_phone_index_key(new_phone), settings.REDIS_TTL, session_id)
-                pipeline.execute()
-            except Exception as exc:
-                logger.error("[Identity:PhoneTransactionFailed] Session=%s Error=%s", session_id, exc)
-                raise RuntimeError("Không thể cập nhật thông tin khách hàng vào Redis.") from exc
-        else:
-            self.save_session(session)
+        self.save_session(session, previous_phone=old_phone)
 
         logger.info(
             "[Identity:PhoneIndexUpdated] Session=%s Revision=%s",
@@ -472,8 +461,9 @@ class SessionService:
                 if session_id:
                     return self.get_session(session_id)
             except Exception as e:
-                logger.warning(f"Lỗi tra cứu Redis phone index ({e})")
-        for data in self._memory_store.values():
+                raise SessionStoreUnavailable() from e
+        candidates = deepcopy(list(self._memory_store.values()))
+        for data in candidates:
             try:
                 session = SessionState(**data)
                 stored_phone = str((session.user_profile or {}).get("phone") or "")
@@ -589,10 +579,7 @@ class SessionService:
         # Xóa session cũ trong Redis & Memory store
         old_key = self._get_redis_key(old_session_id)
         if self._redis_client and persisted_to_primary:
-            try:
-                self._redis_client.delete(old_key)
-            except Exception:
-                pass
+            self.clear_session(old_session_id)
         if not self._redis_client or persisted_to_primary:
             self._memory_store.pop(old_key, None)
         elif not persisted_to_primary:
@@ -606,27 +593,23 @@ class SessionService:
         return new_session
 
     def clear_session(self, session_id: str) -> None:
-        """Delete the session and its owned phone index as one reset operation."""
+        """Delete session data and its phone index without acquiring a lock."""
         key = self._get_redis_key(session_id)
         session = self.get_session(session_id)
         phone = str((session.user_profile or {}).get("phone") or "")
         if self._redis_client:
             try:
-                pipeline = self._redis_client.pipeline(transaction=True)
-                pipeline.delete(key)
-                if phone:
-                    phone_key = self._get_phone_index_key(phone)
-                    if self._redis_client.get(phone_key) == session_id:
-                        pipeline.delete(phone_key)
-                pipeline.execute()
-                logger.info(
-                    "[Session:Clear] Session=%s PhoneIndexRemoved=%s",
-                    session_id,
-                    bool(phone),
-                )
-            except Exception as e:
-                logger.error("[Session:ClearFailed] Session=%s Error=%s", session_id, e)
-                raise RuntimeError("Không thể xóa session khỏi Redis.") from e
+                phone_key = self._get_phone_index_key(phone) if phone else None
+                remove_phone = bool(phone_key and self._redis_client.get(phone_key) == session_id)
+                with self._redis_client.pipeline(transaction=False) as pipe:
+                    pipe.delete(key)
+                    pipe.delete(f"session:{session_id}")
+                    if remove_phone:
+                        pipe.delete(phone_key)
+                    pipe.execute()
+                logger.info("[Session:Clear] Session=%s PhoneIndexRemoved=%s", session_id, remove_phone)
+            except Exception as exc:
+                raise SessionStoreUnavailable() from exc
         self._memory_store.pop(key, None)
 
 session_service = SessionService()

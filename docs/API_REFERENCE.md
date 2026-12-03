@@ -1,12 +1,12 @@
 # API Rentzy chatbot
 
-Tài liệu dành cho người tích hợp website, giao diện Admin và vận hành backend. Phạm vi là mã runtime trên nhánh `release` ngày 03/12/2026. Các sửa lỗi phiên/readiness trong working tree `main` chưa được đưa vào release; phần mã lỗi mới bên dưới được ghi rõ là chưa áp dụng.
+Tài liệu dành cho người tích hợp website, giao diện Admin và vận hành backend Rentzy chatbot.
 
 Base URL ví dụ: `http://127.0.0.1:8000`. Prefix mặc định là `/api/v1`, do `API_V1_STR` cấu hình. Các path bên dưới dùng prefix mặc định. Toàn bộ URL, token, số điện thoại và dữ liệu trong ví dụ là minh họa, không phải thông tin đăng nhập hoặc dữ liệu khách thực.
 
 ## 1. Schema và quy ước
 
-- [openapi.json](openapi.json) chứa schema của 39 path, 43 operation trong các router API của release, gồm cả hai operation Meta tùy chọn. Snapshot được bổ sung mô tả xác thực theo kiểm tra runtime; không bao gồm hợp đồng lỗi phiên mới chỉ có ở `main`, và không phải schema tải từ máy production.
+- [openapi.json](openapi.json) chứa schema của 39 path, 43 operation trong các router API, gồm cả hai operation Meta tùy chọn. Snapshot được bổ sung mô tả xác thực/lỗi phiên theo kiểm tra runtime; không phải schema tải từ máy production.
 - Một số endpoint trả dictionary động và không khai báo `response_model`, nên schema thành công trong OpenAPI không liệt kê hết trường. Các trường nghiệp vụ quan trọng được mô tả ở các mục tương ứng bên dưới.
 - Khi development, `/docs`, `/redoc` và `/api/v1/openapi.json` cung cấp tài liệu tự động theo cấu hình đang chạy. Production tắt ba URL này. API Meta chỉ xuất hiện trên server khi `META_CHANNEL_ENABLED=true`.
 - JSON request dùng `Content-Type: application/json`; upload ảnh/Word dùng `multipart/form-data`.
@@ -35,25 +35,23 @@ CORS dùng `CORS_ALLOWED_ORIGINS` là danh sách origin; `allow_credentials=fals
 
 Lỗi FastAPI thông thường có dạng `{"detail":"..."}`; lỗi validation 422 có `detail` là mảng. Một số nghiệp vụ trả `detail` là object. Không giả định mọi lỗi đều có `code` hoặc `detail` luôn là chuỗi.
 
-**Các mã trong bảng và ví dụ sau thuộc bản sửa ở working tree `main`, chưa được hỗ trợ bởi release hiện tại.** Release dùng lỗi `detail` từ từng endpoint, chưa có mã ổn định chung để phân biệt phiên đang bận, snapshot cũ hay kho phiên lỗi:
+Các lỗi phiên có thêm mã để frontend xử lý:
 
 | HTTP | `code` | Cách xử lý |
 | --- | --- | --- |
 | 401 | `session_invalid` | Phiên/token không hợp lệ hoặc hết hạn; giữ nội dung và cho khách chọn bắt đầu mới |
-| 409 | `session_busy` | Request bị từ chối trước thay đổi nghiệp vụ vì phiên đang xử lý; giữ bản nháp, gửi lại khi lượt trước hoàn tất |
-| 409 | `session_conflict` | Snapshot hoặc quyền giữ khóa đã thay đổi; có thể đã có phần xử lý trước đó, cần kiểm tra trước khi gửi lại |
 | 503 | `session_store_unavailable` | Kho phiên/xác thực chưa truy cập được; không coi là hết hạn và không tự tạo phiên thay thế |
 
 ```json
 {
-  "detail": "Phiên đang xử lý yêu cầu trước. Vui lòng thử lại khi hoàn tất.",
-  "code": "session_busy"
+  "detail": "Dịch vụ phiên chat tạm thời chưa truy cập được. Vui lòng thử lại.",
+  "code": "session_store_unavailable"
 }
 ```
 
-409 của form liên hệ còn có thể là xung đột nghiệp vụ chỉ có `detail`, ví dụ chưa có yêu cầu tư vấn hoặc khách gửi số khác số đã ghi nhận. Không xử lý tất cả HTTP 409 như `session_busy`.
+Form liên hệ có thể trả 409 với `detail` khi chưa có yêu cầu tư vấn hoặc khách gửi số khác số đã ghi nhận.
 
-Release chưa có khóa chung bao trùm lượt chat, tìm ảnh, liên hệ và reset; không được kỳ vọng nhận `session_busy` để điều phối request. Tích hợp cần tránh gửi đồng thời nhiều request ghi cho một phiên. Không có hàng đợi phía backend và không có idempotency key công khai. Nếu timeout/mất kết nối sau khi gửi, kết quả có thể chưa xác định; không tự phát lại request ghi, đặc biệt request tư vấn/reset/sync/xóa.
+Nếu timeout hoặc mất kết nối sau khi gửi, kiểm tra trạng thái trước khi gửi lại request tư vấn, reset, sync hoặc xóa.
 
 ## 2. Phiên và hội thoại
 
@@ -401,7 +399,7 @@ Echo bị bỏ qua; backend lấy text, quick reply payload hoặc postback. Phi
 | --- | --- | --- |
 | `GET /api/v1/health` | Public | `status=online`, `project`, `api_version` |
 | `HEAD /api/v1/health` | Public | Kiểm tra HTTP không cần body |
-| `GET /api/v1/ready` | Public | 200 khi tất cả cờ khởi tạo true, nếu không thì 503; JSON `status`, `components` |
+| `GET /api/v1/ready` | Public | 200 khi sẵn sàng, 503 khi không; JSON `status`, `components`, `checked_at`; `Cache-Control: no-store` |
 | `GET /api/v1/metrics` | Không có token trong code | Prometheus text |
 | `GET /metrics` | Không có token trong code | Cùng nội dung metrics ở root |
 | `GET /`, `HEAD /` | Public | Trang website hoặc thông báo root khi thiếu file |
@@ -411,11 +409,12 @@ Echo bị bỏ qua; backend lấy text, quick reply payload hoặc postback. Phi
 ```json
 {
   "status": "ready",
-  "components": {"postgres": true, "redis": true, "qdrant": true}
+  "components": {"postgres": true, "redis": true, "qdrant": true},
+  "checked_at": "2026-12-03T03:00:00+00:00"
 }
 ```
 
-Readiness của release chỉ đọc cờ khởi tạo ba backend, không kiểm tra định kỳ. Chưa có `checked_at`, cơ chế hết hạn snapshot hoặc header `Cache-Control: no-store` do handler thiết lập. Không dùng kết quả này để khẳng định backend vẫn đang kết nối sau khi đã khởi động, hoặc Gemini/Drive/Lens/cache catalog hoạt động. Cơ chế probe 10 giây và snapshot hết hạn sau 30 giây là bản sửa ở `main`, chưa áp dụng tại đây.
+Readiness là snapshot probe mỗi 10 giây, deadline mỗi thành phần 3 giây; snapshot quá 30 giây chuyển thành không sẵn sàng. Probe không tạo schema/collection. `checked_at` có thể null khi chưa probe lần nào. Chỉ kiểm tra ba backend này, không xác nhận Gemini/Drive/Lens/cache catalog hoạt động.
 
 GET metrics và các HEAD/HTML/static route không nằm trong snapshot OpenAPI đã xuất vì được ẩn khỏi schema hoặc là route frontend. Bảo vệ metrics ở gateway nếu chỉ dành cho vận hành.
 
@@ -435,7 +434,7 @@ GET metrics và các HEAD/HTML/static route không nằm trong snapshot OpenAPI 
 | Google OAuth | `https://accounts.google.com/o/oauth2/v2/auth`, `POST https://oauth2.googleapis.com/token` | Kết nối tài khoản Drive, đổi code/làm mới token qua luồng OAuth |
 | Google Drive | SDK Google Drive API v3 | Tìm/tạo thư mục, tạo/cập nhật/xóa file tư vấn theo chức năng worker |
 | Meta Send API | `POST https://graph.facebook.com/{META_API_VERSION}/me/messages` | Gửi typing/text/quick replies khi bật kênh Meta |
-| PostgreSQL, Redis, Qdrant | SQL, Redis protocol, Qdrant client | Lưu dữ liệu, token/phiên/khóa, vector knowledge; không phải API khách gọi trực tiếp |
+| PostgreSQL, Redis, Qdrant | SQL, Redis protocol, Qdrant client | Lưu dữ liệu, token/phiên và vector knowledge; không phải API khách gọi trực tiếp |
 
 Ví dụ payload quét catalog để đồng bộ dữ liệu phục vụ tìm ảnh:
 
@@ -452,8 +451,8 @@ Nguồn: `app/services/rentzy_catalog.py`, `app/services/rentzy_brands.py`, `app
 1. Tạo phiên, gọi chat/history với đúng token; xác nhận token sai phiên bị từ chối.
 2. Gửi ảnh, đọc riêng `products` và `recommendation_products`, thử hỏi tiếp giá/size theo đúng mẫu.
 3. Chỉ gửi form khi backend mời; thử chưa đủ điều kiện, số sai, đổi số và xác nhận.
-4. Kiểm tra 401/503 và luồng reset theo mã release. Widget hiện có thể tạo phiên mới khi tải lịch sử lỗi; các kiểm tra báo bận/giữ bản nháp/chỉ thay phiên khi khách chọn thuộc bộ sửa ở `main`, cần chạy lại khi chuyển bộ sửa sang release.
+4. Kiểm tra phản hồi 503/401; frontend giữ bản nháp và cho khách chọn bắt đầu mới khi phiên hết hạn.
 5. Đăng nhập Admin, nạp tài liệu test, tìm/sửa/bật tắt/xóa và theo dõi `cleanup_status`.
 6. Khởi chạy từng tác vụ sync/benchmark rồi kiểm tra status, không dừng ở `accepted=true`.
 7. Nếu dùng Drive/Meta, kiểm tra bằng tài khoản và dữ liệu test đã được cho phép; không suy từ unit test thành tích hợp live đã được nghiệm thu.
-8. Đối chiếu snapshot OpenAPI khi đổi route/schema. Khi đưa các bản sửa từ `main` sang `release`, cập nhật đồng thời các mô tả khác biệt và hướng dẫn deployment, rồi chạy trên đúng image sẽ bàn giao.
+8. Đối chiếu snapshot OpenAPI khi đổi route/schema và kiểm tra trên image sẽ bàn giao.

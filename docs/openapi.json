@@ -1,9 +1,9 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "Rentzy chatbot API release",
-    "version": "release-2026-12-03",
-    "description": "Snapshot exported from the release checkout. Authentication and known response semantics are annotated from runtime code. Meta endpoints are mounted only when META_CHANNEL_ENABLED=true. Main working-tree session error codes, renewable turn locks and periodic readiness probes are NOT implemented in this release. See API_REFERENCE.md for untyped response fields."
+    "title": "Rentzy chatbot API",
+    "version": "2026-12-03",
+    "description": "Rentzy chatbot API reference. Meta routes are optional and mounted only when META_CHANNEL_ENABLED=true. Manually annotated authentication and session-error responses describe runtime checks omitted by the generated schema. Generic success responses have no typed response model; see API_REFERENCE.md for their fields."
   },
   "paths": {
     "/api/v1/auth/admin-login": {
@@ -198,7 +198,8 @@
               }
             }
           }
-        }
+        },
+        "description": "Always creates a new session; does not restore by supplied session_id or phone and does not perform OTP verification."
       }
     },
     "/api/v1/chat/history/{session_id}": {
@@ -258,7 +259,46 @@
             }
           },
           "401": {
-            "description": "Missing, invalid or expired session capability; detail error without the new main session codes"
+            "description": "Invalid or expired chat capability; some existing business errors contain detail only",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Session/outbox temporarily unavailable; some existing business errors contain detail only",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ]
+                }
+              }
+            }
           }
         },
         "security": [
@@ -326,7 +366,46 @@
             }
           },
           "401": {
-            "description": "Missing, invalid or expired session capability; detail error without the new main session codes"
+            "description": "Invalid or expired chat capability; some existing business errors contain detail only",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Session/outbox temporarily unavailable; some existing business errors contain detail only",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ]
+                }
+              }
+            }
           }
         },
         "security": [
@@ -393,7 +472,64 @@
             }
           },
           "401": {
-            "description": "Missing, invalid or expired session capability; detail error without the new main session codes"
+            "description": "Invalid or expired chat capability; some existing business errors contain detail only",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Session/outbox temporarily unavailable; some existing business errors contain detail only",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Consultation prerequisites or contact details conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "detail"
+                  ],
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "security": [
@@ -461,7 +597,46 @@
             }
           },
           "401": {
-            "description": "Missing, invalid or expired session capability; detail error without the new main session codes"
+            "description": "Invalid or expired chat capability; some existing business errors contain detail only",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Session/outbox temporarily unavailable; some existing business errors contain detail only",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ]
+                }
+              }
+            }
           }
         },
         "security": [
@@ -499,21 +674,21 @@
         "operationId": "readiness_check",
         "responses": {
           "200": {
-            "description": "Startup flags only, not a periodic dependency check",
+            "description": "Cached readiness snapshot; Cache-Control: no-store",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ReleaseReadinessReport"
+                  "$ref": "#/components/schemas/ReadinessReport"
                 }
               }
             }
           },
           "503": {
-            "description": "Startup flags only, not a periodic dependency check",
+            "description": "Cached readiness snapshot; Cache-Control: no-store",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ReleaseReadinessReport"
+                  "$ref": "#/components/schemas/ReadinessReport"
                 }
               }
             }
@@ -577,7 +752,7 @@
             }
           },
           "429": {
-            "description": "Embedding quota exhausted; detail includes reason, quota_scope and resume_after"
+            "description": "Embedding quota exhausted; detail contains reason, quota_scope and resume_after"
           }
         },
         "security": [
@@ -1697,7 +1872,46 @@
             }
           },
           "401": {
-            "description": "Missing, invalid or expired session capability; detail error without the new main session codes"
+            "description": "Invalid or expired chat capability; some existing business errors contain detail only",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Session/outbox temporarily unavailable; some existing business errors contain detail only",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ]
+                }
+              }
+            }
           },
           "400": {
             "description": "Empty, oversized or unprocessable image"
@@ -2995,7 +3209,7 @@
               }
             ],
             "title": "Session Id",
-            "description": "Legacy compatibility input; current init always creates a new session."
+            "description": "Legacy compatibility input. Current init creates a new session; this value does not restore history."
           },
           "name": {
             "anyOf": [
@@ -3257,7 +3471,7 @@
           "intent": {
             "type": "string",
             "title": "Intent",
-            "description": "Backend intent label; primary groups are overview, product, booking, support and fallback, plus specialized response labels."
+            "description": "Backend intent label; primary groups are overview, product, booking, support and fallback, with additional specialized response labels."
           },
           "intent_title": {
             "type": "string",
@@ -5166,7 +5380,7 @@
               }
             ],
             "title": "Image Url",
-            "description": "Currently null for the in-memory upload endpoint."
+            "description": "Currently null for the in-memory image upload endpoint; the original upload is not returned from history."
           },
           "handled_by": {
             "type": "string",
@@ -5205,11 +5419,31 @@
         ],
         "title": "VisualSearchResponse"
       },
-      "ReleaseReadinessReport": {
+      "SessionErrorBody": {
+        "type": "object",
+        "required": [
+          "code",
+          "detail"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": [
+              "session_store_unavailable",
+              "session_invalid"
+            ]
+          },
+          "detail": {
+            "type": "string"
+          }
+        }
+      },
+      "ReadinessReport": {
         "type": "object",
         "required": [
           "status",
-          "components"
+          "components",
+          "checked_at"
         ],
         "properties": {
           "status": {
@@ -5237,6 +5471,17 @@
                 "type": "boolean"
               }
             }
+          },
+          "checked_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       }
@@ -5255,14 +5500,14 @@
         "type": "apiKey",
         "in": "header",
         "name": "X-Hub-Signature-256",
-        "description": "sha256=HMAC-SHA256(raw body, META_APP_SECRET)"
+        "description": "sha256=HMAC-SHA256 of the raw request body using META_APP_SECRET"
       }
     }
   },
   "servers": [
     {
       "url": "http://localhost:8000",
-      "description": "Development example; Docker release exposes port 10000"
+      "description": "Local development example"
     }
   ]
 }

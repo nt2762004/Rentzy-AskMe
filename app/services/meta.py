@@ -9,6 +9,7 @@ import httpx
 
 from app.core.config import settings
 from app.services.session import session_service
+from app.core.session_errors import SessionError
 from app.services.customer_identity import customer_identity_service
 from app.core.pii import redact_pii_for_llm
 from app.graph.dialogue_graph import dialogue_graph
@@ -119,6 +120,14 @@ class MetaService:
         return True
 
     def process_incoming_message(self, sender_id: str, message_text: str):
+        import asyncio
+
+        try:
+            return self._process_incoming_message(sender_id, message_text)
+        except SessionError as exc:
+            asyncio.run(self.send_text_message(sender_id, exc.detail))
+
+    def _process_incoming_message(self, sender_id: str, message_text: str):
         """
         Xử lý tin nhắn đến trong Background Task:
         - Đẩy tin nhắn vào Session Store (session_id = fb_{sender_id}).
@@ -208,6 +217,8 @@ class MetaService:
             else:
                 asyncio.run(self.send_text_message(sender_id, "Lỗi tạo câu trả lời (reply_generation_failed)."))
 
+        except SessionError:
+            raise
         except ReplyWriterError:
             logger.warning("[MetaService] reply_generation_failed")
             if identity_flow and identity_flow.handled and identity_flow.message_saved:

@@ -2,7 +2,7 @@
 
 Rentzy cấp tài khoản, đăng ký gói và quản lý các dịch vụ production. Source bàn giao gồm core chatbot, Docker/Compose và `.env.example`; secret, dữ liệu và backup được cấp riêng. Môi trường demo hiện dùng Free Tier.
 
-Tra cứu thêm [chức năng chatbot](CHATBOT_FEATURES.md), [chi tiết API](API_REFERENCE.md) và [schema OpenAPI](openapi.json). Các tài liệu này đi kèm source; Dockerfile hiện chỉ sao chép app/static nên không phục vụ chúng trong image. Bản sửa khóa phiên/readiness định kỳ ở working tree `main` chưa được áp dụng vào runtime release.
+Tra cứu thêm [chức năng chatbot](CHATBOT_FEATURES.md), [chi tiết API](API_REFERENCE.md) và [schema OpenAPI](openapi.json). Các tài liệu này đi kèm source; Dockerfile sao chép app/static vào image runtime.
 
 ## 1. Dịch vụ cần chuẩn bị
 
@@ -82,7 +82,7 @@ curl -fsS http://127.0.0.1:10000/api/v1/ready
 ```
 
 - Cấu hình HTTPS/proxy cho `/`, `/admin`, `/api/v1/`, `/static/`; giới hạn request ở gateway và bảo vệ `/metrics`, `/api/v1/metrics`.
-- `/ready` chỉ đọc cờ khởi tạo PostgreSQL/Redis/Qdrant. Kiểm tra thêm cache fingerprint và log `[CatalogRetrieval:Matrix] ... ready=True`, rồi smoke test chat/ảnh/hỏi tiếp/auth; thử xuất Drive bằng dữ liệu giả nếu sử dụng.
+- `/ready` kiểm tra PostgreSQL, Redis và Qdrant định kỳ; trả 200 khi sẵn sàng, 503 khi không sẵn sàng hoặc kết quả kiểm tra đã quá hạn. Response có `status`, `components`, `checked_at`. Kiểm tra thêm cache fingerprint và log `[CatalogRetrieval:Matrix] ... ready=True`, rồi smoke test chat/ảnh/hỏi tiếp/auth; thử xuất Drive bằng dữ liệu giả nếu sử dụng.
 - Khi thay `.env`, dùng `docker compose up -d --force-recreate rentzy-bot` để nhận cấu hình mới. Giữ image cũ và backup PostgreSQL/Qdrant trước cập nhật.
 
 ## 5. Lưu ý ảnh hưởng triển khai
