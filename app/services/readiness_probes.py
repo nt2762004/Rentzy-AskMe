@@ -15,15 +15,36 @@ def probe_database():
 
     if settings.is_production and engine.dialect.name != "postgresql":
         return False
-    args = {"connect_timeout": 2, "options": "-c statement_timeout=2000 -c lock_timeout=2000"} if engine.dialect.name == "postgresql" else {"timeout": 2}
+    is_postgres = engine.dialect.name == "postgresql"
+    # Neon/PgBouncer rejects these timeouts in startup options. SET LOCAL is
+    # transaction-scoped and cannot leak settings to the next pooled client.
+    args = {"connect_timeout": 5} if is_postgres else {"timeout": 2}
     probe_engine = create_engine(engine.url, poolclass=NullPool, connect_args=args)
     try:
-        with probe_engine.connect() as connection:
-            connection.execute(text("SELECT 1"))
-            # LIMIT 0 checks every required table and column without reading PII
-            # or calling initialization/migration functions.
-            for table in Base.metadata.sorted_tables:
-                connection.execute(select(table).limit(0))
+        with probe_engine.begin() as connection:
+            if is_postgres:
+                statements = [
+                    "SET TRANSACTION READ ONLY",
+                    "SET LOCAL statement_timeout = 2000",
+                    "SET LOCAL lock_timeout = 2000",
+                    "SELECT 1",
+                ]
+                # Compile only application-owned schema identifiers and LIMIT 0.
+                # Send one batch: one round trip per table can exhaust a short
+                # readiness budget even when a remote database is healthy.
+                statements.extend(
+                    str(select(table).limit(0).compile(
+                        dialect=probe_engine.dialect,
+                        compile_kwargs={"literal_binds": True},
+                    ))
+                    for table in Base.metadata.sorted_tables
+                )
+                connection.exec_driver_sql(";\n".join(statements))
+            else:
+                connection.execute(text("SELECT 1"))
+                # No data reads or initialization/migration functions.
+                for table in Base.metadata.sorted_tables:
+                    connection.execute(select(table).limit(0))
         return True
     finally:
         probe_engine.dispose()

@@ -1,4 +1,3 @@
-import pandas as pd
 from typing import List, Dict, Any
 from app.schemas.knowledge import DocumentCreate, DocumentMetadata
 
@@ -8,6 +7,8 @@ class ExcelDataExtractor:
 
     def extract_documents(self) -> List[DocumentCreate]:
         """Đọc và trích xuất dữ liệu từ các sheet của file Excel thành các đối tượng DocumentCreate sạch."""
+        import pandas as pd
+
         documents = []
         xl = pd.ExcelFile(self.excel_path)
         
