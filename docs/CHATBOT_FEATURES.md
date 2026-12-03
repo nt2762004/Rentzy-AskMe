@@ -1,6 +1,6 @@
 # Chức năng Rentzy chatbot
 
-Chatbot phục vụ khách tìm hiểu dịch vụ Rentzy, tìm trang phục và yêu cầu nhân viên tư vấn. Nội dung bên dưới mô tả mã runtime trên nhánh `release` ngày 03/12/2026. Các cải tiến phiên và readiness trong working tree `main` được tách riêng ở mục 8 vì chưa được áp dụng vào release.
+Chatbot phục vụ khách tìm hiểu dịch vụ Rentzy, tìm trang phục bằng ảnh và yêu cầu nhân viên tư vấn. Nội dung bên dưới mô tả mã runtime trên nhánh `release` ngày 03/12/2026. Các cải tiến phiên và readiness trong working tree `main` được tách riêng ở mục 8 vì chưa được áp dụng vào release.
 
 Các giá trị cấu hình được ghi là mặc định trong `app/core/config.py`. Giá trị trong môi trường triển khai có thể khác. [API_REFERENCE.md](API_REFERENCE.md) mô tả giao tiếp giữa website, Admin và backend.
 
@@ -8,9 +8,8 @@ Các giá trị cấu hình được ghi là mặc định trong `app/core/confi
 
 | Chức năng | Khách hoặc Admin thực hiện | Kết quả và giới hạn |
 | --- | --- | --- |
-| Chat tự nhiên | Hỏi thông tin, tìm đồ, hỏi giá/size, yêu cầu hỗ trợ | Backend phân loại và phối hợp các agent; trả một phản hồi cho lượt hỏi |
+| Chat tự nhiên | Hỏi thông tin, hỏi giá/size mẫu đã xác định, yêu cầu hỗ trợ | Backend phân loại và phối hợp các agent; trả một phản hồi cho lượt hỏi |
 | Giới thiệu và chính sách | Hỏi Rentzy, cọc, hoàn cọc, giao nhận, giá dịch vụ, hội viên | Câu hỏi chính sách dùng knowledge được nạp; dữ kiện sản phẩm cụ thể lấy từ catalog |
-| Tìm đồ bằng chữ | Nêu mẫu, thương hiệu hoặc tiêu chí trang phục | Tra catalog Rentzy và trả các sản phẩm có dữ liệu đối chiếu |
 | Tìm đồ bằng ảnh | Gửi ảnh kèm yêu cầu nếu có | Đối chiếu ảnh với catalog; phân biệt kết quả nhận diện và sản phẩm tham khảo |
 | Hỏi tiếp về sản phẩm | “Mẫu thứ hai giá bao nhiêu?”, “size mẫu đó?” | Dựa vào nhóm sản phẩm đã hiển thị và sự kiện hỏi trước; hỏi lại khi tham chiếu chưa rõ |
 | Hotline và showroom | Chọn nút nhanh hoặc hỏi trong chat | Trả thông tin chính thức và thao tác gọi/mở địa chỉ khi có |
@@ -50,13 +49,7 @@ Hotline, showroom và các thao tác UI có handler backend riêng. Cấu hình 
 
 Nguồn triển khai: `app/core/intents.py`, `app/services/search.py`, `app/services/ingestion.py`, `app/agents/overview/`, `app/agents/support/`.
 
-## 4. Tìm và hỏi về sản phẩm
-
-### Tìm bằng chữ
-
-Khách có thể nêu thương hiệu, tên/mã mẫu hoặc tiêu chí như màu, size và khoảng giá. Backend truy vấn catalog Rentzy và chuẩn hóa kết quả để hiển thị, gồm tên, ảnh, giá, size và liên kết chi tiết khi có.
-
-Khi hỏi giá/size của sản phẩm đã được xác định, backend có thể đọc lại API chi tiết để trả dữ kiện hiện tại. Danh sách size trong catalog không phải cam kết giữ hàng hoặc bảo đảm còn hàng theo một ngày thuê cụ thể.
+## 4. Tìm ảnh và hỏi tiếp về sản phẩm
 
 ### Tìm bằng ảnh
 
@@ -75,6 +68,8 @@ Các thành phần phục vụ tìm ảnh gồm fingerprint, embedding catalog, 
 
 ### Hỏi tiếp và mở lại hội thoại
 
+Khi hỏi giá/size của sản phẩm đã được xác định từ kết quả ảnh, backend có thể đọc lại API chi tiết để trả dữ kiện hiện tại. Danh sách size trong catalog không phải cam kết giữ hàng hoặc bảo đảm còn hàng theo một ngày thuê cụ thể.
+
 Session giữ các nhóm đã hiển thị, thứ tự mẫu, sự kiện tham chiếu và thông tin đã hỏi. Những câu như “mẫu trước”, “mẫu thứ hai” hoặc “hai mẫu vừa xem” được giải theo ngữ cảnh này. Khi có nhiều khả năng, chatbot cần yêu cầu khách chọn rõ thay vì tự lấy mẫu đầu tiên.
 
 API lịch sử hiện trả danh sách tin nhắn. Metadata nhóm sản phẩm vẫn phục vụ backend khi hỏi tiếp, nhưng response lịch sử không có trường thẻ sản phẩm riêng cho từng tin nhắn và không trả lại ảnh upload gốc. Không coi F5 là bảo đảm phục hồi đầy đủ các thẻ/ảnh đã hiển thị.
@@ -85,7 +80,7 @@ Nguồn triển khai: `app/services/rentzy_catalog.py`, `app/services/catalog_fi
 
 ### Điều kiện ghi nhận
 
-Chatbot không yêu cầu số điện thoại chỉ để hỏi chính sách hoặc tìm đồ. Backend quản lý lời mời tư vấn và hành động đang chờ; API gửi liên hệ chỉ chấp nhận khi phiên có yêu cầu tư vấn hoặc luồng quan tâm từ kết quả ảnh đủ điều kiện.
+Chatbot không yêu cầu số điện thoại chỉ để hỏi chính sách hoặc tìm đồ bằng ảnh. Backend quản lý lời mời tư vấn và hành động đang chờ; API gửi liên hệ chỉ chấp nhận khi phiên có yêu cầu tư vấn hoặc luồng quan tâm từ kết quả ảnh đủ điều kiện.
 
 Khách có thể gửi số qua form hoặc cung cấp trong hội thoại ở bước thu thập phù hợp. Backend chuẩn hóa số điện thoại Việt Nam về 10 chữ số bắt đầu bằng `0`; tên và email là thông tin bổ sung. Nội dung hồ sơ gửi tùy ý trong request chat thông thường không thay thế hồ sơ backend đang quản lý.
 

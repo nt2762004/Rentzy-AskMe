@@ -123,7 +123,7 @@ Phải có đúng một trong `message` và `client_action`; có cả hai hoặc
 curl -X POST "$BASE/api/v1/chat" \
   -H 'Content-Type: application/json' \
   -H "X-Rentzy-Session-Token: $SESSION_TOKEN" \
-  -d '{"session_id":"chat_example","message":"Mình muốn tìm đầm đỏ size M"}'
+  -d '{"session_id":"chat_example","message":"Mẫu thứ hai trong kết quả ảnh giá thuê bao nhiêu?"}'
 ```
 
 Response `ChatResponse` luôn cần `session_id`, `intent`, `intent_title`, `confidence`, `reply_message`. Các trường còn lại:
@@ -425,7 +425,7 @@ GET metrics và các HEAD/HTML/static route không nằm trong snapshot OpenAPI 
 
 | Dịch vụ | Method và endpoint | Cách dùng trong dự án |
 | --- | --- | --- |
-| Catalog Rentzy | `POST https://api.rentzy.vn/v1/consumer/product/list` | JSON `search`, `pagination.page`, `pagination.pageSize`; đọc `items`, hoặc một số cấu trúc `data.items`/`data.content` ở đường quét catalog |
+| Catalog Rentzy | `POST https://api.rentzy.vn/v1/consumer/product/list` | Quét catalog để đồng bộ dữ liệu và đối chiếu ảnh; JSON có `search` rỗng, `pagination.page`, `pagination.pageSize`; đọc `items` hoặc một số cấu trúc `data.items`/`data.content` |
 | Chi tiết Rentzy | `GET https://api.rentzy.vn/v1/product/product-detail/{id}` | Đọc object sản phẩm có `id`, thông tin brand, giá, ảnh, size rồi chuẩn hóa |
 | Danh sách brand | `GET https://api.rentzy.vn/v1/brand` | Cập nhật brand registry |
 | Chi tiết brand | `GET https://api.rentzy.vn/v1/brand/{id}` | Bổ sung thông tin brand khi cần |
@@ -437,10 +437,10 @@ GET metrics và các HEAD/HTML/static route không nằm trong snapshot OpenAPI 
 | Meta Send API | `POST https://graph.facebook.com/{META_API_VERSION}/me/messages` | Gửi typing/text/quick replies khi bật kênh Meta |
 | PostgreSQL, Redis, Qdrant | SQL, Redis protocol, Qdrant client | Lưu dữ liệu, token/phiên/khóa, vector knowledge; không phải API khách gọi trực tiếp |
 
-Ví dụ payload danh sách sản phẩm mà backend dùng:
+Ví dụ payload quét catalog để đồng bộ dữ liệu phục vụ tìm ảnh:
 
 ```json
-{"search":"đầm đỏ","pagination":{"page":1,"pageSize":20}}
+{"search":"","pagination":{"page":1,"pageSize":20}}
 ```
 
 Code gọi API catalog/brand hiện không gửi token khách hàng Rentzy theo một luồng đăng nhập riêng. Nếu Rentzy thay domain, yêu cầu auth mới hoặc thay cấu trúc response, cần cập nhật các service; chưa có một biến môi trường chung đổi tất cả endpoint catalog/brand/ảnh.
