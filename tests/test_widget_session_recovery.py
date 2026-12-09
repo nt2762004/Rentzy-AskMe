@@ -157,3 +157,143 @@ window.fetch = async (url, options = {}) => {
         "/static/css/rentzy-widget.css": ((root / "static/css/rentzy-widget.css").read_bytes(), "text/css"),
     }
     run_browser_page(tmp_path, routes)
+
+
+def test_widget_renders_independent_product_availability_badges(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    source = (root / "static/js/rentzy-widget.js").read_text(encoding="utf-8")
+    source = source.replace("import(litCdnUrl)", "import(litLocalUrl)")
+    source = source.replace("  async function initialize() {", r'''
+  window.widgetProbe = {
+    appendBotResponse,
+    get root() { return widgetRoot(); }
+  };
+  async function initialize() {''')
+    bootstrap = r'''
+window.RENTZY_API_URL = location.origin;
+window.fetch = async (url) => {
+  const path = new URL(url, location.href).pathname;
+  if (path.endsWith("/ready")) return new Response(JSON.stringify({status: "ready"}));
+  if (path.endsWith("/session")) return new Response(JSON.stringify({session_id: "s-avail", session_token: "t-avail"}));
+  return new Response(JSON.stringify({chat_history: []}));
+};
+'''
+    checks = r'''
+(async () => {
+  function check(condition, message) { if (!condition) throw new Error(message); }
+  while (!window.widgetProbe || !widgetProbe.root) await new Promise(resolve => setTimeout(resolve, 1));
+  await widgetProbe.root.updateComplete;
+  try {
+    widgetProbe.appendBotResponse({
+      visual_result_type: "similar_match",
+      reply_message: "Mình tìm thấy các mẫu gần giống ảnh bạn gửi.",
+      products: [
+        { product_id: "1", name: "Đầm Có Sẵn", rental_price: 300000, available_sizes: ["M"], similarity_score: 0.88, is_coming: false, availability_status: "available" },
+        { product_id: "2", name: "Đầm Sắp Về", rental_price: 450000, available_sizes: ["S"], similarity_score: 0.84, is_coming: true, availability_status: "coming_soon" }
+      ],
+      recommendation_products: [
+        { product_id: "3", name: "Gợi Ý Sắp Về", rental_price: 500000, available_sizes: ["L"], similarity_score: 0.70, is_coming: true, recommendation_reason: "Gợi ý tương đồng" },
+        { product_id: "4", name: "Gợi Ý Chưa Rõ", rental_price: 550000, available_sizes: [], similarity_score: 0.65, is_coming: null, availability_status: null, recommendation_reason: "Gợi ý tương đồng" }
+      ]
+    });
+    await widgetProbe.root.updateComplete;
+    const cards = Array.from(document.querySelectorAll(".rw-product-card"));
+    check(cards.length === 4, "Expected 4 rendered product cards, got " + cards.length);
+    const badgeText = (card) => card.querySelector(".rw-product-availability")?.textContent?.trim() || null;
+    check(badgeText(cards[0]) === "Có sẵn", "Card 0 missing Có sẵn badge");
+    check(cards[0].querySelector(".rw-availability-available") !== null, "Card 0 missing available class");
+    check(badgeText(cards[1]) === "Hàng sắp về", "Card 1 missing Hàng sắp về badge");
+    check(cards[1].querySelector(".rw-availability-coming_soon") !== null, "Card 1 missing coming_soon class");
+    check(badgeText(cards[2]) === "Hàng sắp về", "Rec card 2 missing Hàng sắp về badge");
+    check(badgeText(cards[3]) === null, "Rec card 3 with null status should not render availability badge");
+    document.getElementById("result").textContent = "PASS";
+  } catch (error) { document.getElementById("result").textContent = "FAIL: " + error.stack; }
+})();
+'''
+    routes = {
+        "/": ('<!doctype html><meta charset="utf-8"><pre id="result">PENDING</pre>'
+               '<script src="/bootstrap.js"></script><script src="/static/js/rentzy-widget.js"></script>'
+               '<script src="/checks.js"></script>', "text/html; charset=utf-8"),
+        "/bootstrap.js": (bootstrap, "text/javascript; charset=utf-8"),
+        "/checks.js": (checks, "text/javascript; charset=utf-8"),
+        "/static/js/rentzy-widget.js": (source, "text/javascript; charset=utf-8"),
+        "/static/vendor/lit-all.min.js": ((root / "static/vendor/lit-all.min.js").read_bytes(), "text/javascript"),
+        "/static/css/rentzy-widget.css": ((root / "static/css/rentzy-widget.css").read_bytes(), "text/css"),
+    }
+    run_browser_page(tmp_path, routes)
+
+
+def test_widget_hides_image_preview_while_sending_and_restores_on_error(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    source = (root / "static/js/rentzy-widget.js").read_text(encoding="utf-8")
+    source = source.replace("import(litCdnUrl)", "import(litLocalUrl)")
+    source = source.replace("  async function initialize() {", r'''
+  window.widgetProbe = {
+    get state() { return { selectedImageFile }; },
+    set image(file) { selectedImageFile = file; selectedImageDataUrl = "data:image/png;base64,aA=="; },
+    sendVisualSearch,
+    get root() { return widgetRoot(); }
+  };
+  async function initialize() {''')
+    bootstrap = r'''
+window.RENTZY_API_URL = location.origin;
+window.visualGate = null;
+window.visualMode = "error";
+window.fetch = async (url) => {
+  const path = new URL(url, location.href).pathname;
+  if (path.endsWith("/ready")) return new Response(JSON.stringify({status: "ready"}));
+  if (path.endsWith("/session")) return new Response(JSON.stringify({session_id: "s-prev", session_token: "t-prev"}));
+  if (path.endsWith("/history/s-prev")) return new Response(JSON.stringify({chat_history: []}));
+  if (path.endsWith("/products/visual-search")) {
+    if (window.visualGate) await window.visualGate.promise;
+    if (visualMode === "error") return new Response(JSON.stringify({detail: "error"}), {status: 500, headers: {"Content-Type": "application/json"}});
+    return new Response(JSON.stringify({visual_result_type: "exact_match", reply_message: "ok", products: []}), {status: 200, headers: {"Content-Type": "application/json"}});
+  }
+  return new Response(JSON.stringify({chat_history: []}));
+};
+'''
+    checks = r'''
+(async () => {
+  function check(condition, message) { if (!condition) throw new Error(message); }
+  while (!window.widgetProbe || !widgetProbe.root) await new Promise(resolve => setTimeout(resolve, 1));
+  const p = widgetProbe;
+  await p.root.updateComplete;
+  try {
+    p.root.chatOpen = true;
+    const image = new File(["image"], "dress.png", {type: "image/png"});
+    p.image = image;
+    p.root.attachmentPreview = { url: "data:image/png;base64,aA==", name: "dress.png" };
+    await p.root.updateComplete;
+    check(document.getElementById("rw-attachment-preview") !== null, "Preview should be visible before send");
+
+    let releaseFetch;
+    window.visualGate = { promise: new Promise((resolve) => { releaseFetch = resolve; }) };
+    const failPromise = p.sendVisualSearch(image, "", "data:image/png;base64,aA==");
+    await p.root.updateComplete;
+    check(p.root.attachmentPreview === null && document.getElementById("rw-attachment-preview") === null, "Preview should hide while sending");
+
+    releaseFetch();
+    window.visualGate = null;
+    await failPromise;
+    await p.root.updateComplete;
+    check(p.root.attachmentPreview?.name === "dress.png" && document.getElementById("rw-attachment-preview") !== null, "Preview should restore after error");
+
+    visualMode = "ok";
+    await p.sendVisualSearch(image, "", "data:image/png;base64,aA==");
+    await p.root.updateComplete;
+    check(p.root.attachmentPreview === null && p.state.selectedImageFile === null && document.getElementById("rw-attachment-preview") === null, "Preview should stay hidden after success");
+    document.getElementById("result").textContent = "PASS";
+  } catch (error) { document.getElementById("result").textContent = "FAIL: " + error.stack; }
+})();
+'''
+    routes = {
+        "/": ('<!doctype html><meta charset="utf-8"><pre id="result">PENDING</pre>'
+               '<script src="/bootstrap.js"></script><script src="/static/js/rentzy-widget.js"></script>'
+               '<script src="/checks.js"></script>', "text/html; charset=utf-8"),
+        "/bootstrap.js": (bootstrap, "text/javascript; charset=utf-8"),
+        "/checks.js": (checks, "text/javascript; charset=utf-8"),
+        "/static/js/rentzy-widget.js": (source, "text/javascript; charset=utf-8"),
+        "/static/vendor/lit-all.min.js": ((root / "static/vendor/lit-all.min.js").read_bytes(), "text/javascript"),
+        "/static/css/rentzy-widget.css": ((root / "static/css/rentzy-widget.css").read_bytes(), "text/css"),
+    }
+    run_browser_page(tmp_path, routes)

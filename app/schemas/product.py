@@ -32,6 +32,14 @@ class ProductCard(BaseModel):
         default=None,
         description="Mức khớp do backend xác định: exact, same_design_variant hoặc catalog_visual_match",
     )
+    is_coming: Optional[bool] = Field(
+        default=None,
+        description="True nếu là hàng sắp về (isComing=true), False nếu có sẵn, None nếu chưa xác minh",
+    )
+    availability_status: Optional[Literal["available", "coming_soon"]] = Field(
+        default=None,
+        description="Trạng thái hàng do backend xác định: available (có sẵn) hoặc coming_soon (hàng sắp về)",
+    )
 
 
 class RecommendationProductCard(ProductCard):

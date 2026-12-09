@@ -155,3 +155,48 @@ def test_visual_api_returns_and_remembers_degraded_recommendations(monkeypatch, 
     stored = store.get_session("chat-degraded").product_contexts
     assert len(stored) == 1
     assert stored[0]["products"][0]["display_kind"] == "recommendation"
+
+
+def test_visual_tool_timeout_contract_and_non_500_degradation(monkeypatch):
+    from app.tools.registry import TOOL_REGISTRY
+
+    definition = TOOL_REGISTRY.get("visual_catalog_search")
+    assert definition is not None
+    assert definition.timeout_seconds == 120.0
+
+    node_result = product_nodes.generate_product_response_node({
+        "session_id": "chat-timeout",
+        "message": "tìm mẫu này",
+        "operation_type": "visual_tool",
+        "tool_result": {
+            "status": "service_unavailable",
+            "response_code": "TOOL_TIMEOUT",
+            "data": {},
+            "ui_actions": [],
+        },
+        "collect_evidence": True,
+    })
+    assert node_result["visual_result_type"] is None
+    assert node_result["visual_search_issue"] == "processing_unavailable"
+
+    store = SessionService.__new__(SessionService)
+    store._redis_client = None
+    store._memory_store = {}
+    monkeypatch.setattr(products_api, "session_service", store)
+    monkeypatch.setattr(products_api, "require_session_access", lambda *_, **__: None)
+    monkeypatch.setattr(products_api, "validate_and_process_image", lambda _: (b"image", "image/png"))
+    monkeypatch.setattr(products_api, "run_catalog_agent", lambda _: node_result)
+    monkeypatch.setattr(
+        products_api,
+        "run_turn_tasks",
+        lambda *_, **__: {"reply_message": "Chưa xử lý được ảnh lúc này.", "reply_error": None},
+    )
+
+    response = products_api.visual_product_search(
+        x_rentzy_session_token=None,
+        image=UploadFile(filename="sample.png", file=BytesIO(b"image")),
+        session_id="chat-timeout", message="", limit=4,
+    )
+    assert response.visual_result_type is None
+    assert response.visual_search_issue == "processing_unavailable"
+    assert response.products == []

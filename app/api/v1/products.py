@@ -226,7 +226,15 @@ def visual_product_search(
         # The full cards stay in the response and Redis. The final writer only
         # needs the match identity here; details requested in the same message
         # arrive separately as verified facts from the corresponding agent.
-        reply_card_fields = ("product_id", "name", "brand_name", "match_type", "similarity_score")
+        reply_card_fields = (
+            "product_id",
+            "name",
+            "brand_name",
+            "match_type",
+            "similarity_score",
+            "is_coming",
+            "availability_status",
+        )
         def reply_cards(cards):
             return [
                 {key: card[key] for key in reply_card_fields if card.get(key) is not None}

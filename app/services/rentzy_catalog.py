@@ -38,6 +38,15 @@ def normalize_available_sizes(raw_sizes: Any) -> List[str]:
     return sizes
 
 
+def catalog_availability_fields(raw_item: Dict[str, Any]) -> Dict[str, Any]:
+    """Normalize Rentzy API `isComing` flag into backend availability fields."""
+    is_coming = bool(raw_item.get("isComing"))
+    return {
+        "is_coming": is_coming,
+        "availability_status": "coming_soon" if is_coming else "available",
+    }
+
+
 def collect_brand_override_evidence(
     analysis_data: Dict[str, Any],
     candidate: Dict[str, Any],
@@ -349,6 +358,7 @@ class RentzyCatalogService:
                 "sale_price": it.get("salePrice"),
                 "original_price": it.get("originalPrice"),
                 "available_sizes": normalize_available_sizes(available_sizes),
+                **catalog_availability_fields(it),
             }
         except Exception as exc:
             logger.warning("[RentzyCatalog:Error] Lỗi khi tra cứu product ID %s: %s", product_id, exc)
@@ -453,6 +463,7 @@ class RentzyCatalogService:
                         "rental_price": item.get("rentalPrice"),
                         "sale_price": item.get("salePrice"),
                         "source_updated_at": item.get("updatedAt") or item.get("modifiedAt"),
+                        **catalog_availability_fields(item),
                     })
 
                 total = data.get("total") if isinstance(data, dict) else None
@@ -624,6 +635,7 @@ class RentzyCatalogService:
                             "available_sizes": normalize_available_sizes(
                                 it.get("availableSizes") or it.get("sizes")
                             ),
+                            **catalog_availability_fields(it),
                             "status": "active",
                             "similarity_score": 0.0,
                         })

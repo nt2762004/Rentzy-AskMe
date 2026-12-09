@@ -159,7 +159,7 @@ def get_safe_user_context(user_profile: Optional[Dict[str, Any]]) -> Dict[str, A
     """
     if not user_profile:
         return {
-            "name": "Nàng",
+            "name": "bạn",
             "full_name": None,
             "masked_phone": None,
             "masked_email": None,
@@ -173,7 +173,7 @@ def get_safe_user_context(user_profile: Optional[Dict[str, Any]]) -> Dict[str, A
     has_contact = bool(raw_name and raw_phone)
 
     # Xử lý tên xưng hô ngắn gọn (ví dụ: 'Nguyễn Mai Linh' -> 'Mai Linh')
-    short_name = "Nàng"
+    short_name = "bạn"
     if raw_name:
         name_parts = raw_name.split()
         if len(name_parts) >= 2:

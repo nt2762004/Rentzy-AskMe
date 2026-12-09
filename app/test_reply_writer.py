@@ -5,7 +5,18 @@ from types import SimpleNamespace
 import pytest
 
 from app.services import reply_writer
-from app.services.agent_instructions import PRODUCT_SYSTEM_INSTRUCTION
+from app.services.agent_instructions import (
+    BOOKING_SYSTEM_INSTRUCTION,
+    GENERAL_SYSTEM_INSTRUCTION,
+    OVERVIEW_SYSTEM_INSTRUCTION,
+    PRODUCT_SYSTEM_INSTRUCTION,
+    SUPPORT_SYSTEM_INSTRUCTION,
+)
+from app.core.greetings import (
+    FAST_REPLY_CONTINUATION_GREETING_MESSAGE,
+    FAST_REPLY_GREETING_MESSAGE,
+)
+from app.core.pii import get_safe_user_context
 from app.core.actions import ActionRequest
 from app.services.action_workflow import action_workflow_service
 from app.services.reply_evidence import action_result_evidence
@@ -214,3 +225,42 @@ def test_zalo_tool_produces_authoritative_template_evidence(monkeypatch):
     assert evidence["response_mode"] == "template"
     assert evidence["template_reply"] == "Bạn có thể liên hệ Rentzy qua Zalo bằng nút bên dưới."
     assert reply_writer.write_reply("cho tôi xin Zalo", [evidence], agent="support") == evidence["template_reply"]
+
+
+@pytest.mark.parametrize(
+    ("agent", "expected_instruction"),
+    [
+        ("product", PRODUCT_SYSTEM_INSTRUCTION),
+        ("overview", OVERVIEW_SYSTEM_INSTRUCTION),
+        ("support", SUPPORT_SYSTEM_INSTRUCTION),
+        ("general", GENERAL_SYSTEM_INSTRUCTION),
+        ("booking", BOOKING_SYSTEM_INSTRUCTION),
+    ],
+)
+def test_all_system_instructions_enforce_rentzy_ban_pronouns(monkeypatch, agent, expected_instruction):
+    calls = []
+
+    def generate_content(**kwargs):
+        calls.append(kwargs)
+        return SimpleNamespace(text=json.dumps({"reply_message": "Dạ Rentzy hỗ trợ bạn ngay ạ."}, ensure_ascii=False))
+
+    monkeypatch.setattr(reply_writer.llm_service, "generate_content", generate_content)
+    assert "luôn tự xưng là 'Rentzy'" in expected_instruction
+    assert "không xưng 'tôi' hoặc 'mình'" in expected_instruction
+    assert "luôn gọi người dùng là 'bạn'" in expected_instruction
+
+    reply_writer.write_reply("tư vấn giúp mình", [{"kind": "overview", "text": "Rentzy cho thuê đầm dự tiệc"}], agent=agent)
+    assert len(calls) == 1
+    assert expected_instruction in calls[0]["config"].system_instruction
+
+
+def test_greetings_and_safe_user_context_use_rentzy_and_ban():
+    for greeting in (FAST_REPLY_GREETING_MESSAGE, FAST_REPLY_CONTINUATION_GREETING_MESSAGE):
+        assert "Rentzy" in greeting
+        assert "bạn" in greeting.lower()
+        assert "Nàng" not in greeting
+        assert "mình" not in greeting.lower()
+        assert "tôi" not in greeting.lower()
+
+    assert get_safe_user_context(None)["name"] == "bạn"
+    assert get_safe_user_context({})["name"] == "bạn"

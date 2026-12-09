@@ -96,6 +96,31 @@ def test_reference_cards_receive_their_own_sizes(monkeypatch):
     assert [item["available_sizes"] for item in recommendations] == [["M"], ["L"]]
 
 
+def test_legacy_visual_cards_hydrate_independent_availability(monkeypatch):
+    monkeypatch.setattr(
+        nodes.rentzy_catalog_service, "get_product_by_id",
+        lambda product_id: {
+            5313: {**_detail(5313, ["M"]), "is_coming": False, "availability_status": "available"},
+            10879: {**_detail(10879, ["S"]), "is_coming": True, "availability_status": "coming_soon"},
+        }.get(product_id),
+    )
+    monkeypatch.setattr(nodes.product_vision_analyzer, "analyze_image", lambda **_: {
+        "reply_message": "",
+        "visual_result_type": "similar_match",
+        "rentzy_products": [
+            {"product_id": "5313", "name": "AZURE1"},
+            {"product_id": "10879", "name": "LAVIE20"},
+            {"product_id": "99999", "name": "UNKNOWN"},
+        ],
+    })
+    result = nodes.generate_product_response_node({"image_bytes": b"image", "message": "", "collect_evidence": True})
+    assert [(c["product_id"], c["is_coming"], c["availability_status"]) for c in result["products"]] == [
+        ("5313", False, "available"),
+        ("10879", True, "coming_soon"),
+        ("99999", None, None),
+    ]
+
+
 def test_size_and_price_followup_use_authoritative_detail(monkeypatch):
     monkeypatch.setattr(nodes.rentzy_catalog_service, "get_product_by_id", lambda _: _detail())
     replies = iter((

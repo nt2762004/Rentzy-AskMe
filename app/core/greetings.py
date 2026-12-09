@@ -32,13 +32,13 @@ GREETING_PREFIX_PATTERNS = [
 ]
 
 FAST_REPLY_GREETING_MESSAGE = (
-    "Dạ Rentzy xin chào Nàng! Nàng đã chọn được mẫu đầm ưng ý chưa ạ? "
-    "Nàng chỉ cần gửi ảnh mẫu đầm Nàng thích để Rentzy tìm đồ và báo giá ngay nhé! "
-    "Hoặc Nàng cũng có thể yêu cầu Chat với Sale bất cứ lúc nào ạ."
+    "Dạ Rentzy xin chào bạn! Bạn đã chọn được mẫu đầm ưng ý chưa ạ? "
+    "Bạn chỉ cần gửi ảnh mẫu đầm bạn thích để Rentzy tìm đồ và báo giá ngay nhé! "
+    "Hoặc bạn cũng có thể yêu cầu Chat với Sale bất cứ lúc nào ạ."
 )
 
 FAST_REPLY_CONTINUATION_GREETING_MESSAGE = (
-    "Dạ Rentzy đây ạ! Nàng đang cần mình hỗ trợ thông tin gì tiếp theo ạ?"
+    "Dạ Rentzy đây ạ! Bạn đang cần Rentzy hỗ trợ thông tin gì tiếp theo ạ?"
 )
 
 FAST_REPLY_SUGGESTED_OPTIONS: List[str] = [

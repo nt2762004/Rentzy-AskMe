@@ -96,7 +96,7 @@
      CSS INJECTION (LINK + INLINE CRITICAL FALLBACK)
      ============================================================ */
 
-  const cssHref = `${assetBaseUrl}/static/css/rentzy-widget.css?v=7.41`;
+  const cssHref = `${assetBaseUrl}/static/css/rentzy-widget.css?v=7.42`;
 
   if (!document.querySelector(`link[data-rentzy-widget-css="true"]`) && !document.querySelector(`link[href*="rentzy-widget.css"]`)) {
     const link = document.createElement("link");
@@ -962,6 +962,29 @@
         border-right-color: transparent !important;
         border-radius: 50% !important;
         animation: rw-spin 0.75s linear infinite !important;
+      }
+      .rw-product-availability-row {
+        display: flex !important;
+        margin: 0 0 6px !important;
+      }
+      .rw-product-availability {
+        display: inline-flex !important;
+        align-items: center !important;
+        padding: 2px 7px !important;
+        border-radius: 999px !important;
+        font-size: 9.5px !important;
+        font-weight: 700 !important;
+        line-height: 1.3 !important;
+      }
+      .rw-availability-available {
+        color: #237a4b !important;
+        background: #edf9f2 !important;
+        border: 1px solid #bfe6cf !important;
+      }
+      .rw-availability-coming_soon {
+        color: #ffffff !important;
+        background: #8996bd !important;
+        border: 1px solid #7885ad !important;
       }
       @media (max-width: 360px) { .rw-contact-optional { grid-template-columns: 1fr; } }
     `;
@@ -2278,6 +2301,75 @@
     appendRenderedMessage(`<div class="rw-msg rw-msg-error" role="alert">${esc(message)}</div>`);
   }
 
+  function resolveAvailabilityStatus(product) {
+    if (product?.availability_status === "coming_soon" || product?.is_coming === true) {
+      return "coming_soon";
+    }
+    if (product?.availability_status === "available" || product?.is_coming === false) {
+      return "available";
+    }
+    return null;
+  }
+
+  function renderAvailabilityBadge(product) {
+    const status = resolveAvailabilityStatus(product);
+    if (!status) return "";
+    const label = status === "coming_soon" ? "Hàng sắp về" : "Có sẵn";
+    return `<div class="rw-product-availability-row"><span class="rw-product-availability rw-availability-${status}">${label}</span></div>`;
+  }
+
+  function renderProductCard(p, { isRecommendation = false } = {}) {
+    const rentalPrice = Number(p.rental_price);
+    const hasRentalPrice = p.rental_price != null && Number.isFinite(rentalPrice) && rentalPrice >= 0;
+    const priceFormatted = hasRentalPrice ? `${rentalPrice.toLocaleString("vi-VN")}đ` : "Xem giá";
+    const sizes = Array.isArray(p.available_sizes) && p.available_sizes.length > 0
+      ? p.available_sizes.join(", ")
+      : null;
+    const detailUrl = safeHttpUrl(p.product_detail_url, "https://rentzy.vn");
+    const imgUrl = safeHttpUrl(p.primary_image_url);
+    const availabilityStatus = resolveAvailabilityStatus(p);
+    const availabilityHtml = renderAvailabilityBadge(p);
+    const cardClasses = [
+      "rw-product-card",
+      isRecommendation ? "rw-recommendation-card" : "",
+      availabilityStatus === "coming_soon" ? "rw-product-card--coming" : "",
+    ].filter(Boolean).join(" ");
+
+    let badgeText = "Gợi ý tham khảo";
+    let badgeClass = "rw-product-match-badge rw-recommendation-badge";
+    if (!isRecommendation) {
+      const scorePercent = p.similarity_score ? Math.round(p.similarity_score * 100) : null;
+      badgeText = p.match_type === "exact"
+        ? (scorePercent !== null ? `${scorePercent}% khớp mẫu` : "Đúng mẫu")
+        : (scorePercent !== null ? `${scorePercent}% tương đồng` : "Mẫu tương tự");
+      badgeClass = "rw-product-match-badge";
+    }
+    const reasonHtml = isRecommendation
+      ? `<div class="rw-product-reason">${esc(p.recommendation_reason || "Thiết kế khác tại Rentzy")}</div>`
+      : "";
+
+    return `
+      <div class="${cardClasses}">
+        <div class="rw-product-img-wrap">
+          <img src="${esc(imgUrl)}" alt="${esc(p.name)}" class="rw-product-img" loading="lazy" />
+          <span class="${badgeClass}">${esc(badgeText)}</span>
+        </div>
+        <div class="rw-product-details">
+          <h4 class="rw-product-title" title="${esc(p.name)}">${esc(p.name)}</h4>
+          ${availabilityHtml}
+          <div class="rw-product-meta">
+            <span class="rw-product-price">${priceFormatted}</span>
+            ${sizes ? `<span class="rw-product-size">Size: ${esc(sizes)}</span>` : ""}
+          </div>
+          ${reasonHtml}
+          <a href="${esc(detailUrl)}" target="_blank" rel="noopener noreferrer" class="rw-product-link-btn">
+            Xem chi tiết ↗
+          </a>
+        </div>
+      </div>
+    `;
+  }
+
   function appendBotResponse(data) {
     hideVisualProgress();
     hideTyping();
@@ -2325,41 +2417,7 @@
     ) {
       productsHtml = `
         <div class="rw-product-cards-carousel">
-          ${data.products
-          .map((p) => {
-            const rentalPrice = Number(p.rental_price);
-            const priceFormatted = p.rental_price != null && Number.isFinite(rentalPrice) && rentalPrice >= 0
-              ? rentalPrice.toLocaleString("vi-VN") + "đ"
-              : "Xem giá";
-            const sizes = Array.isArray(p.available_sizes) && p.available_sizes.length > 0
-              ? p.available_sizes.join(", ")
-              : null;
-            const scorePercent = p.similarity_score ? Math.round(p.similarity_score * 100) : null;
-            const matchScore = p.match_type === "exact"
-              ? (scorePercent !== null ? `${scorePercent}% khớp mẫu` : "Đúng mẫu")
-              : (scorePercent !== null ? `${scorePercent}% tương đồng` : "Mẫu tương tự");
-            const detailUrl = safeHttpUrl(p.product_detail_url, "https://rentzy.vn");
-            const imgUrl = safeHttpUrl(p.primary_image_url);
-            return `
-                <div class="rw-product-card">
-                  <div class="rw-product-img-wrap">
-                    <img src="${esc(imgUrl)}" alt="${esc(p.name)}" class="rw-product-img" loading="lazy" />
-                    <span class="rw-product-match-badge">${esc(matchScore)}</span>
-                  </div>
-                  <div class="rw-product-details">
-                    <h4 class="rw-product-title" title="${esc(p.name)}">${esc(p.name)}</h4>
-                    <div class="rw-product-meta">
-                      <span class="rw-product-price">${priceFormatted}</span>
-                      ${sizes ? `<span class="rw-product-size">Size: ${esc(sizes)}</span>` : ""}
-                    </div>
-                    <a href="${esc(detailUrl)}" target="_blank" rel="noopener noreferrer" class="rw-product-link-btn">
-                      Xem chi tiết ↗
-                    </a>
-                  </div>
-                </div>
-              `;
-          })
-          .join("")}
+          ${data.products.map((p) => renderProductCard(p)).join("")}
         </div>
       `;
     }
@@ -2372,37 +2430,7 @@
     ) {
       recommendationProductsHtml = `
         <div class="rw-product-cards-carousel rw-recommendation-cards" aria-label="Sản phẩm tham khảo tại Rentzy">
-          ${data.recommendation_products
-          .map((p) => {
-            const rentalPrice = Number(p.rental_price);
-            const hasRentalPrice = p.rental_price != null && Number.isFinite(rentalPrice) && rentalPrice >= 0;
-            const priceFormatted = hasRentalPrice ? `${rentalPrice.toLocaleString("vi-VN")}đ` : "Xem giá";
-            const sizes = Array.isArray(p.available_sizes) && p.available_sizes.length > 0
-              ? p.available_sizes.join(", ")
-              : null;
-            const detailUrl = safeHttpUrl(p.product_detail_url, "https://rentzy.vn");
-            const imgUrl = safeHttpUrl(p.primary_image_url);
-            return `
-                <div class="rw-product-card rw-recommendation-card">
-                  <div class="rw-product-img-wrap">
-                    <img src="${esc(imgUrl)}" alt="${esc(p.name)}" class="rw-product-img" loading="lazy" />
-                    <span class="rw-product-match-badge rw-recommendation-badge">Gợi ý tham khảo</span>
-                  </div>
-                  <div class="rw-product-details">
-                    <h4 class="rw-product-title" title="${esc(p.name)}">${esc(p.name)}</h4>
-                    <div class="rw-product-meta">
-                      <span class="rw-product-price">${priceFormatted}</span>
-                      ${sizes ? `<span class="rw-product-size">Size: ${esc(sizes)}</span>` : ""}
-                    </div>
-                    <div class="rw-product-reason">${esc(p.recommendation_reason || "Thiết kế khác tại Rentzy")}</div>
-                    <a href="${esc(detailUrl)}" target="_blank" rel="noopener noreferrer" class="rw-product-link-btn">
-                      Xem chi tiết ↗
-                    </a>
-                  </div>
-                </div>
-              `;
-          })
-          .join("")}
+          ${data.recommendation_products.map((p) => renderProductCard(p, { isRecommendation: true })).join("")}
         </div>
       `;
     }
@@ -2655,10 +2683,17 @@
     if (!file || isSending || widgetRoot()?.contactSubmitting) return;
 
     const root = widgetRoot();
+    const savedPreview = root?.attachmentPreview || (
+      (dataUrl || selectedImageDataUrl)
+        ? { url: dataUrl || selectedImageDataUrl, name: file.name }
+        : null
+    );
+    if (root) root.attachmentPreview = null;
     setSending(true);
     let baselineMessageCount = null;
     let timeoutId = null;
     let previewObjectUrl = null;
+    let keepPreviewObjectUrl = false;
     let optimisticIndex = null;
     let requestSent = false;
 
@@ -2710,6 +2745,14 @@
         appendBotResponse(recoveredResponse);
         clearSubmittedDraft(text, file);
       } else {
+        if (root && selectedImageFile === file) {
+          let restoreUrl = savedPreview?.url || dataUrl || selectedImageDataUrl;
+          if (!restoreUrl) {
+            restoreUrl = previewObjectUrl || (previewObjectUrl = URL.createObjectURL(file));
+            keepPreviewObjectUrl = true;
+          }
+          root.attachmentPreview = { url: restoreUrl, name: savedPreview?.name || file.name };
+        }
         const isTimeout = err && (
           err.name === "AbortError" ||
           String(err).toLowerCase().includes("timeout") ||
@@ -2722,7 +2765,7 @@
       }
     } finally {
       clearTimeout(timeoutId);
-      if (previewObjectUrl) URL.revokeObjectURL(previewObjectUrl);
+      if (previewObjectUrl && !keepPreviewObjectUrl) URL.revokeObjectURL(previewObjectUrl);
       hideVisualProgress();
       setSending(false);
     }

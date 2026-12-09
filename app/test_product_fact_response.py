@@ -77,3 +77,13 @@ def test_multiple_products_keep_individual_facts(monkeypatch):
         **_state("gi? hai m?u", "product_price", products), "collect_evidence": True,
     })
     assert [item["name"] for item in result["reply_evidence"]["facts"]] == ["M?u A", "M?u B"]
+
+
+def test_product_facts_keep_live_and_displayed_availability():
+    facts = build_product_facts(
+        [{"product_id": "102", "name": "Mau A", "is_coming": True, "availability_status": "coming_soon"}],
+        {"102": {"product_id": "102", "is_coming": False, "availability_status": "available"}},
+        ["size"],
+    )
+    assert facts[0]["availability_current"] == "available"
+    assert facts[0]["availability_displayed"] == "coming_soon"
