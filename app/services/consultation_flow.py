@@ -20,6 +20,38 @@ _DECLINE = re.compile(
     r"^(?:khong|khong can|chua can|thoi|de sau|khong can tu van|chua can tu van|"
     r"khong cam on|thoi cam on|de luc khac)(?: dau| nhe| nha| a)?$"
 )
+_OTHER_MEMBERSHIP_RE = re.compile(
+    r"\b(?:"
+    r"(?:con|co|khong\s+con|khong\s+co|het|them)\s+(?:goi|chuong\s+trinh|lua\s+chon)(?:\s+uu\s+dai|\s+hoi\s+vien|\s+thanh\s+vien)?\s+(?:nao\s+)?(?:khac(?!\s+nhau)|nua|moi)\b|"
+    r"ngoai\s+(?:cac|nhung|may|nhieu)?\s*(?:goi|muc|lua\s+chon)\b[^\n]{0,30}\b(?:con|co|nao\s+khac|nua)\b|"
+    r"chi\s+co\s+(?:vay|nhieu\s+do|may\s+goi\s+nay|tung\s+ay|cac\s+goi\s+nay|the)\s+(?:thoi|a|ha|nhi)?|"
+    r"(?:goi|muc)\s+(?:nao\s+)?khac(?!\s+nhau)\s+(?:khong|nua\s+khong|nua\s+a|khong\s+a)"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def is_asking_other_membership_options(message: str) -> bool:
+    """Return True when the customer asks whether other packages exist beyond the listed ones."""
+    normalized = normalize_text(message or "")
+    if not normalized or len(normalized) > 160:
+        return False
+    return bool(_OTHER_MEMBERSHIP_RE.search(normalized))
+
+
+def has_recent_membership_reply(chat_history: Sequence[Any] | None) -> bool:
+    """Return True if a recent assistant turn already listed Rentzy membership packages."""
+    for msg in reversed(list(chat_history or [])[-6:]):
+        role = msg.get("role") if isinstance(msg, Mapping) else getattr(msg, "role", None)
+        if str(role or "").lower() != "assistant":
+            continue
+        raw_content = msg.get("content") if isinstance(msg, Mapping) else getattr(msg, "content", None)
+        content = normalize_text(str(raw_content or ""))
+        if not content:
+            continue
+        if "goi" in content and any(marker in content for marker in ("000", "special", "uu dai", "membership")):
+            return True
+    return False
 
 
 def consultation_decision(message: str) -> str | None:

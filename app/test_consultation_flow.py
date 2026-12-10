@@ -364,3 +364,106 @@ def test_booking_request_offers_consultation_and_consent_opens_form(monkeypatch,
     )
     assert second["require_contact_info"] is True
     assert sessions.get_session("chat-rental-booking").pending_action.name == "request_consultation"
+
+
+def test_other_membership_packages_query_opens_contact_form_and_accepts_contact(monkeypatch, sessions):
+    from app.agents.overview.nodes import generate_overview_response_node
+    from app.services.consultation_flow import is_asking_other_membership_options
+
+    assert is_asking_other_membership_options("còn gói nào khác không") is True
+    assert is_asking_other_membership_options("không còn gói nào khác à") is True
+    assert is_asking_other_membership_options("chỉ có vậy thôi à") is True
+    assert is_asking_other_membership_options("so sánh các gói khác nhau thế nào") is False
+
+    seen_prompts = []
+
+    def fake_write(**kwargs):
+        seen_prompts.append(json.loads(kwargs["contents"]))
+        return SimpleNamespace(text=json.dumps({
+            "reply_message": "Dạ, hiện tại Rentzy chỉ có các gói ưu đãi đã nêu trên, chưa có gói nào khác ạ. Bạn có thể để lại thông tin để Rentzy tư vấn thêm nhé.",
+        }, ensure_ascii=False))
+
+    monkeypatch.setattr(reply_writer.llm_service, "generate_content", fake_write)
+    monkeypatch.setattr(chat_api, "require_session_access", lambda *_, **__: None)
+    monkeypatch.setattr(chat_api, "validate_session_token", lambda *_, **__: True)
+    monkeypatch.setattr(chat_api, "enqueue_contact", lambda *_, **__: None)
+    monkeypatch.setattr(chat_api, "enqueue_update", lambda *_, **__: None)
+
+    sid = "chat-other-membership"
+    sessions.save_session(sessions.get_session(sid))
+    sessions.add_message(sid, role="user", content="Rentzy có gói nào?", intent="overview")
+    sessions.add_message(
+        sid,
+        role="assistant",
+        content="Dạ, Rentzy hiện có Gói 3.900.000đ, Gói 4.900.000đ, Gói 9.990.000đ và Gói SPECIAL.",
+        intent="overview",
+    )
+
+    # 1. Normal membership question keeps contact form closed.
+    normal = turn_orchestrator.run_turn_tasks(
+        sid,
+        "Rentzy có những gói ưu đãi nào?",
+        lambda state: {
+            "intent": "overview",
+            "sub_intent": "membership_info",
+            **generate_overview_response_node({
+                **state,
+                "sub_intent": "membership_info",
+                "retrieved_chunks": ["Gói 3.900.000đ, 4.900.000đ, 9.990.000đ, SPECIAL"],
+                "collect_evidence": True,
+            }),
+        },
+        record_asked=lambda *_, **__: None,
+    )
+    assert normal["require_contact_info"] is False
+    assert sessions.get_session(sid).pending_action is None
+
+    # 2. Follow-up asking for other packages confirms no extra packages and opens contact form.
+    follow_up = turn_orchestrator.run_turn_tasks(
+        sid,
+        "không còn gói nào khác à",
+        lambda state: {
+            "intent": "overview",
+            "sub_intent": "membership_info",
+            **generate_overview_response_node({
+                **state,
+                "sub_intent": "membership_info",
+                "retrieved_chunks": ["Gói 3.900.000đ, 4.900.000đ, 9.990.000đ, SPECIAL"],
+                "collect_evidence": True,
+            }),
+        },
+        record_asked=lambda *_, **__: None,
+    )
+    assert follow_up["require_contact_info"] is True
+    assert sessions.get_session(sid).pending_action.name == "request_consultation"
+    assert sessions.get_session(sid).pending_action.status == "waiting_for_information"
+    overview_ev = next(item for item in seen_prompts[-1]["evidence"] if item["kind"] == "overview")
+    assert overview_ev["asking_other_options"] is True
+    assert overview_ev["other_packages_available"] is False
+    assert overview_ev["already_answered_recently"] is True
+
+    # 3. Submitting contact form succeeds cleanly (200 flow, not 409).
+    contact_res = chat_api.submit_visual_contact(
+        ChatContactRequest(session_id=sid, phone="0901234567", name="Linh"),
+        x_rentzy_session_token="token-ok",
+    )
+    assert contact_res.accepted is True
+    assert contact_res.masked_phone == "0901***567"
+
+    # 4. Once contact info exists, asking again does not reopen the form.
+    after_contact = turn_orchestrator.run_turn_tasks(
+        sid,
+        "còn gói nào khác không",
+        lambda state: {
+            "intent": "overview",
+            "sub_intent": "membership_info",
+            **generate_overview_response_node({
+                **state,
+                "sub_intent": "membership_info",
+                "retrieved_chunks": ["Gói 3.900.000đ, 4.900.000đ, 9.990.000đ, SPECIAL"],
+                "collect_evidence": True,
+            }),
+        },
+        record_asked=lambda *_, **__: None,
+    )
+    assert after_contact["require_contact_info"] is False

@@ -143,6 +143,20 @@ def plan_turn_tasks(
     return tasks[:MAX_TURN_TASKS], overflow
 
 
+def _execute_consultation_capture(session_id: str) -> tuple[dict[str, Any], Any]:
+    """Open or execute the consultation capture workflow from backend turn orchestration."""
+    from app.core.actions import ActionRequest
+    from app.services.action_workflow import action_workflow_service
+    from app.services.reply_evidence import action_result_evidence
+
+    action = action_workflow_service.execute(
+        session_id,
+        ActionRequest(name="request_consultation", source="heuristic", confidence=1.0),
+        user_confirmed=True,
+    )
+    return action_result_evidence("request_consultation", action), action
+
+
 def run_turn_tasks(
     session_id: str,
     message: str,
@@ -192,20 +206,13 @@ def run_turn_tasks(
     sources: list[dict[str, Any]] = []
     suggested_options: list[str] = []
     if decision == "accepted":
-        from app.core.actions import ActionRequest
-        from app.services.action_workflow import action_workflow_service
-        from app.services.reply_evidence import action_result_evidence
-
-        action = action_workflow_service.execute(
-            session_id, ActionRequest(name="request_consultation", source="heuristic", confidence=1.0),
-            user_confirmed=True,
-        )
+        action_evidence, action = _execute_consultation_capture(session_id)
         outputs.append({
             "intent": "support", "handled_by": "tool_execution",
-            "reply_evidence": action_result_evidence("request_consultation", action),
+            "reply_evidence": action_evidence,
             "actions": action.actions, "require_contact_info": action.status == "requires_information",
         })
-        evidence.append(outputs[-1]["reply_evidence"])
+        evidence.append(action_evidence)
         actions.extend(action.actions)
     elif decision == "declined":
         outputs.append({"intent": "support", "handled_by": "consultation_flow",
@@ -284,6 +291,19 @@ def run_turn_tasks(
         and item.get("action_name") in {"request_consultation", "offer_visual_contact"}
         for item in evidence
     )
+    asking_other_membership = any(
+        item.get("kind") == "overview"
+        and item.get("sub_intent") == "membership_info"
+        and item.get("asking_other_options") is True
+        for item in evidence
+    )
+    auto_require_contact_info = False
+    if asking_other_membership and not has_consultation_action and not session.has_contact_info:
+        action_evidence, action = _execute_consultation_capture(session_id)
+        evidence.append(action_evidence)
+        actions.extend(action.actions)
+        auto_require_contact_info = action.status == "requires_information"
+        has_consultation_action = True
     missing = unavailable_reasons(evidence) if not has_consultation_action else []
     if missing:
         evidence.append({"kind": "consultation_offer", "status": "available", "reasons": missing})
@@ -342,7 +362,7 @@ def run_turn_tasks(
         "suggested_options": suggested_options or None,
         "suggest_sales": any(bool(item.get("suggest_sales")) for item in outputs),
         "need_clarification": any(bool(item.get("need_clarification")) for item in outputs),
-        "require_contact_info": any(bool(item.get("require_contact_info")) for item in outputs),
+        "require_contact_info": auto_require_contact_info or any(bool(item.get("require_contact_info")) for item in outputs),
         "offer_contact": any(bool(item.get("offer_contact")) for item in outputs),
         "handled_by": "turn_orchestrator" if len(outputs) > 1 or visual_search_completed else result.get("handled_by"),
     })
