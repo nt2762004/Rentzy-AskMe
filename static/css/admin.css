@@ -1440,6 +1440,164 @@ button:disabled { opacity: .62; cursor: wait !important; transform: none !import
   line-height: 1.45;
   color: var(--text);
 }
+.editor-mode-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.chunk-view-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-muted);
+}
+.chunk-view-label {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--muted);
+}
+.chunk-view-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface);
+}
+.chunk-view-btn {
+  border: 0;
+  border-radius: 6px;
+  padding: 5px 10px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background .15s, color .15s;
+}
+.chunk-view-btn:hover {
+  color: var(--text);
+  background: var(--surface-muted);
+}
+.chunk-view-btn.is-active {
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+.chunk-markdown-body {
+  max-height: 320px;
+  overflow: auto;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.55;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.chunk-markdown-body.chunk-preview-item-body {
+  padding: 10px 12px;
+}
+.edit-content-preview {
+  min-height: 260px;
+  max-height: 380px;
+}
+.chunk-markdown-body > :first-child { margin-top: 0; }
+.chunk-markdown-body > :last-child { margin-bottom: 0; }
+.chunk-markdown-body h1,
+.chunk-markdown-body h2,
+.chunk-markdown-body h3,
+.chunk-markdown-body h4 {
+  margin: 10px 0 6px;
+  line-height: 1.3;
+  color: #1f2430;
+}
+.chunk-markdown-body h1 { font-size: 15px; }
+.chunk-markdown-body h2 { font-size: 14px; }
+.chunk-markdown-body h3 { font-size: 13px; }
+.chunk-markdown-body h4 { font-size: 12.5px; }
+.chunk-markdown-body p { margin: 6px 0; }
+.chunk-markdown-body ul,
+.chunk-markdown-body ol {
+  margin: 6px 0;
+  padding-left: 20px;
+}
+.chunk-markdown-body li { margin: 3px 0; }
+.chunk-markdown-body blockquote {
+  margin: 8px 0;
+  padding: 6px 10px;
+  border-left: 3px solid var(--primary);
+  background: var(--surface-muted);
+  color: #444c60;
+}
+.chunk-markdown-body code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #f2f4f9;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 11.5px;
+}
+.chunk-markdown-body .md-code-block {
+  margin: 8px 0;
+  padding: 10px;
+  border-radius: 6px;
+  background: #f7f8fc;
+  border: 1px solid var(--border);
+  overflow-x: auto;
+}
+.chunk-markdown-body .md-code-block code {
+  padding: 0;
+  background: transparent;
+}
+.chunk-markdown-body hr {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: 10px 0;
+}
+.chunk-markdown-body .md-table-wrap {
+  margin: 8px 0;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.chunk-markdown-body .md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.chunk-markdown-body .md-table th,
+.chunk-markdown-body .md-table td {
+  padding: 6px 9px;
+  border-bottom: 1px solid var(--border);
+  border-right: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+.chunk-markdown-body .md-table th:last-child,
+.chunk-markdown-body .md-table td:last-child {
+  border-right: 0;
+}
+.chunk-markdown-body .md-table tr:last-child td {
+  border-bottom: 0;
+}
+.chunk-markdown-body .md-table thead th {
+  background: var(--surface-muted);
+  font-weight: 700;
+  color: #252b3b;
+}
+.chunk-markdown-body a {
+  color: var(--primary);
+  text-decoration: underline;
+}
 @media (max-width: 860px) {
   .image-preview-grid { grid-template-columns: 1fr; }
   .upload-meta-grid-3 { grid-template-columns: 1fr; }

@@ -18,6 +18,9 @@ let catalogVisualSyncPollTimer = null;
 let visualBenchmarkPollTimer = null;
 let adminAuthenticated = false;
 let activeAdminView = "overview";
+let chunkDisplayMode = "markdown";
+let currentInspectDoc = null;
+let currentPreviewChunks = [];
 
 const ADMIN_VIEWS = {
   overview: ["TỔNG QUAN", "Tổng quan kho tri thức", "Theo dõi tài liệu và trạng thái dữ liệu AI.", "overview"],
@@ -1660,6 +1663,13 @@ async function inspectDocument(docId) {
   const modalBody = document.getElementById("inspectModalBody");
   const titleEl = document.getElementById("inspectDocTitle");
   const metaEl = document.getElementById("inspectDocMeta");
+  const editBtn = document.getElementById("btnInspectEditDoc");
+
+  currentInspectDoc = null;
+  if (editBtn) {
+    editBtn.hidden = true;
+    editBtn.onclick = null;
+  }
 
   modalBody.innerHTML = `
     <div style="text-align: center; padding: 40px; color: var(--text-muted);">
@@ -1673,9 +1683,18 @@ async function inspectDocument(docId) {
     const res = await authFetch(`${API_BASE}/documents/${docId}`);
     if (!res.ok) throw new Error("Không thể tải chi tiết tài liệu");
     const doc = await res.json();
+    currentInspectDoc = doc;
 
     titleEl.textContent = doc.title;
     metaEl.textContent = `Chủ đề: ${doc.topic} • Trạng thái: ${doc.status} • Tổng số: ${doc.total_chunks} chunks • Cập nhật: ${doc.updated_at}`;
+
+    if (editBtn) {
+      editBtn.hidden = false;
+      editBtn.onclick = () => {
+        closeModal("inspectModal");
+        openEditDocument(doc.id);
+      };
+    }
 
     const assets = Array.isArray(doc.assets) ? doc.assets : [];
     const assetsGalleryHtml = assets.length > 0 ? `
@@ -1707,46 +1726,20 @@ async function inspectDocument(docId) {
     } else {
       modalBody.innerHTML = `
         ${assetsGalleryHtml}
-        <div class="chunks-list-container">
-          ${doc.chunks.map(chk => {
-            const cType = chk.content_type || "unknown";
-            const typeClass = ["summary", "policy_rule", "faq", "table", "contact", "unknown"].includes(cType)
-              ? cType : "unknown";
-            const typeLabel = cType === "unknown" ? "Chưa xác định" : cType;
-            const qdrantNote = chk.qdrant_status === "missing"
-              ? "Point không có trong Qdrant; cần đồng bộ lại vector."
-              : chk.qdrant_status === "unavailable"
-                ? "Không đọc được Qdrant; metadata đang lấy từ dữ liệu đã lưu."
-                : "";
-            const keyTerms = chk.key_terms || [];
-
-            return `
-              <div class="chunk-card">
-                <div class="chunk-top-meta">
-                  <div style="display: flex; align-items: center; gap: 8px;">
-                    <span class="chunk-index-badge">Chunk #${chk.chunk_index + 1} / ${chk.total_chunks || doc.total_chunks}</span>
-                    <span class="chunk-type-badge ${typeClass}">${escapeHtml(typeLabel)}</span>
-                  </div>
-                  <span style="font-size: 11px; color: var(--text-muted); font-family: monospace;">${escapeHtml(chk.chunk_id || "")}</span>
-                </div>
-
-                ${chk.breadcrumb ? `<div class="chunk-breadcrumb-text">📍 ${escapeHtml(chk.breadcrumb)}</div>` : ""}
-
-                <pre class="chunk-body-pre">${escapeHtml(chk.content)}</pre>
-
-                ${keyTerms.length > 0 ? `
-                  <div class="hit-tags" style="margin-top: 10px;">
-                    ${keyTerms.map(t => `<span class="tag-badge">🏷️ ${escapeHtml(t)}</span>`).join("")}
-                  </div>
-                ` : ""}
-
-                <div class="chunk-point-id">Point ID: ${escapeHtml(chk.qdrant_point_id || "")}</div>
-                ${qdrantNote ? `<div class="chunk-qdrant-note" role="status">${qdrantNote}</div>` : ""}
-              </div>
-            `;
-          }).join("")}
+        <div class="chunk-view-toolbar" id="inspectChunkViewToolbar">
+          <span class="chunk-view-label">Hiển thị nội dung chunk (${doc.chunks.length})</span>
+          <div class="chunk-view-toggle" role="group" aria-label="Chế độ hiển thị phân đoạn">
+            <button type="button" class="chunk-view-btn ${chunkDisplayMode === "markdown" ? "is-active" : ""}" data-chunk-mode="markdown">Markdown</button>
+            <button type="button" class="chunk-view-btn ${chunkDisplayMode === "text" ? "is-active" : ""}" data-chunk-mode="text">Text thuần</button>
+          </div>
         </div>
+        <div class="chunks-list-container" id="inspectChunksList"></div>
       `;
+      renderInspectChunks(doc);
+      _bindChunkViewToggle(modalBody, (nextMode) => {
+        chunkDisplayMode = nextMode;
+        if (currentInspectDoc) renderInspectChunks(currentInspectDoc);
+      });
     }
 
     if (assets.length > 0) {
@@ -1774,6 +1767,48 @@ async function inspectDocument(docId) {
   }
 }
 
+function renderInspectChunks(doc) {
+  const container = document.getElementById("inspectChunksList");
+  if (!container || !doc || !Array.isArray(doc.chunks)) return;
+  container.innerHTML = doc.chunks.map(chk => {
+    const cType = chk.content_type || "unknown";
+    const typeClass = ["summary", "policy_rule", "faq", "table", "contact", "unknown"].includes(cType)
+      ? cType : "unknown";
+    const typeLabel = cType === "unknown" ? "Chưa xác định" : cType;
+    const qdrantNote = chk.qdrant_status === "missing"
+      ? "Point không có trong Qdrant; cần đồng bộ lại vector."
+      : chk.qdrant_status === "unavailable"
+        ? "Không đọc được Qdrant; metadata đang lấy từ dữ liệu đã lưu."
+        : "";
+    const keyTerms = chk.key_terms || [];
+
+    return `
+      <div class="chunk-card">
+        <div class="chunk-top-meta">
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <span class="chunk-index-badge">Chunk #${chk.chunk_index + 1} / ${chk.total_chunks || doc.total_chunks}</span>
+            <span class="chunk-type-badge ${typeClass}">${escapeHtml(typeLabel)}</span>
+          </div>
+          <span style="font-size: 11px; color: var(--text-muted); font-family: monospace;">${escapeHtml(chk.chunk_id || "")}</span>
+        </div>
+
+        ${chk.breadcrumb ? `<div class="chunk-breadcrumb-text">📍 ${escapeHtml(chk.breadcrumb)}</div>` : ""}
+
+        ${_renderChunkBodyHtml(chk.content || "", chunkDisplayMode, "chunk-body-pre", "chunk-markdown-body")}
+
+        ${keyTerms.length > 0 ? `
+          <div class="hit-tags" style="margin-top: 10px;">
+            ${keyTerms.map(t => `<span class="tag-badge">🏷️ ${escapeHtml(t)}</span>`).join("")}
+          </div>
+        ` : ""}
+
+        <div class="chunk-point-id">Point ID: ${escapeHtml(chk.qdrant_point_id || "")}</div>
+        ${qdrantNote ? `<div class="chunk-qdrant-note" role="status">${qdrantNote}</div>` : ""}
+      </div>
+    `;
+  }).join("");
+}
+
 /* ============================================================
    EDIT DOCUMENT & AUTO RE-EMBED
    ============================================================ */
@@ -1792,6 +1827,7 @@ async function openEditDocument(docId) {
     syncCustomSelect(document.getElementById("editStatus"));
     document.getElementById("editApprover").value = doc.approver || "Rentzy Business Team";
     document.getElementById("editContent").value = doc.content || "";
+    setEditContentMode("write");
 
     openModal("editModal");
   } catch (err) {
@@ -2009,13 +2045,14 @@ function _extractErrorFromResponse(res, errData, fallbackPrefix) {
   return new Error(message);
 }
 
-function _renderPreviewChunksList(chunksListEl, previewChunks) {
+function _renderPreviewChunksList(chunksListEl, previewChunks, mode = chunkDisplayMode) {
   if (!chunksListEl) return;
-  if (!Array.isArray(previewChunks) || previewChunks.length === 0) {
+  currentPreviewChunks = Array.isArray(previewChunks) ? previewChunks : [];
+  if (currentPreviewChunks.length === 0) {
     chunksListEl.innerHTML = `<div class="chunk-preview-item"><div class="chunk-preview-item-body">Chưa có chunk nào được tạo.</div></div>`;
     return;
   }
-  chunksListEl.innerHTML = previewChunks.map((chunk) => {
+  chunksListEl.innerHTML = currentPreviewChunks.map((chunk) => {
     const terms = Array.isArray(chunk.key_terms) && chunk.key_terms.length > 0
       ? ` • Từ khóa: ${escapeHtml(chunk.key_terms.join(", "))}`
       : "";
@@ -2025,7 +2062,7 @@ function _renderPreviewChunksList(chunksListEl, previewChunks) {
           <span>#${Number(chunk.chunk_index) + 1} • ${escapeHtml(chunk.content_type || "policy_rule")} • ${escapeHtml(chunk.breadcrumb || chunk.section_title || "Mục chính")}${terms}</span>
           <span>${Number(chunk.char_count || 0)} ký tự</span>
         </div>
-        <pre class="chunk-preview-item-body">${escapeHtml(chunk.clean_content || "")}</pre>
+        ${_renderChunkBodyHtml(chunk.clean_content || "", mode, "chunk-preview-item-body", "chunk-preview-item-body chunk-markdown-body")}
       </div>
     `;
   }).join("");
@@ -2103,7 +2140,12 @@ function openImagePreviewDialog({ file, previewData, fileIndex, totalFiles }) {
     }
     if (keepTextCheck) keepTextCheck.checked = true;
     if (keepImageCheck) keepImageCheck.checked = true;
-    _renderPreviewChunksList(chunksListEl, previewData.preview_chunks || []);
+    _renderPreviewChunksList(chunksListEl, previewData.preview_chunks || [], chunkDisplayMode);
+    const previewChunkToolbar = document.getElementById("imgPreviewChunkViewToolbar");
+    _bindChunkViewToggle(previewChunkToolbar, (nextMode) => {
+      chunkDisplayMode = nextMode;
+      _renderPreviewChunksList(chunksListEl, currentPreviewChunks, chunkDisplayMode);
+    });
 
     let activeTab = "markdown";
     const syncPreviewMode = () => {
@@ -2638,6 +2680,10 @@ function initFilters() {
 function initModals() {
   document.getElementById("btnSaveEditDoc").addEventListener("click", saveEditDoc);
 
+  document.querySelectorAll("#editContentModeTabs [data-edit-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => setEditContentMode(btn.getAttribute("data-edit-tab") || "write"));
+  });
+
   // Close modals when clicking backdrop
   document.querySelectorAll(".modal-backdrop").forEach(backdrop => {
     backdrop.addEventListener("click", (e) => {
@@ -2646,6 +2692,26 @@ function initModals() {
       }
     });
   });
+}
+
+function setEditContentMode(mode) {
+  const resolved = mode === "preview" ? "preview" : "write";
+  const textarea = document.getElementById("editContent");
+  const preview = document.getElementById("editContentPreview");
+  document.querySelectorAll("#editContentModeTabs [data-edit-tab]").forEach((btn) => {
+    const active = btn.getAttribute("data-edit-tab") === resolved;
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-selected", active ? "true" : "false");
+  });
+  if (textarea) textarea.hidden = resolved !== "write";
+  if (preview) {
+    if (resolved === "preview") {
+      preview.innerHTML = renderChunkMarkdown(textarea ? textarea.value : "");
+      preview.hidden = false;
+    } else {
+      preview.hidden = true;
+    }
+  }
 }
 
 function openModal(id) {
@@ -2688,6 +2754,175 @@ function escapeHtml(text) {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#039;");
+}
+
+function _formatInlineChunkMarkdown(rawText) {
+  const placeholders = [];
+  const stash = (html) => {
+    const token = `\x00MD${placeholders.length}\x00`;
+    placeholders.push(html);
+    return token;
+  };
+  let text = String(rawText || "");
+  text = text.replace(/`([^`\n]+)`/g, (_, code) => stash(`<code>${escapeHtml(code)}</code>`));
+  text = text.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s<>")]+)\)/gi, (_, label, url) => (
+    stash(`<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)}</a>`)
+  ));
+  let safe = escapeHtml(text);
+  safe = safe.replace(/\*\*([^\n*]+(?:\*[^\n*]+)*?)\*\*/g, "<strong>$1</strong>");
+  safe = safe.replace(/(^|[^\*])\*([^*\n]+)\*(?!\*)/g, "$1<em>$2</em>");
+  return safe.replace(/\x00MD(\d+)\x00/g, (_, idx) => placeholders[Number(idx)] || "");
+}
+
+function _splitMarkdownTableRow(line) {
+  const trimmed = String(line || "").trim().replace(/^\|/, "").replace(/\|$/, "");
+  return trimmed.split("|").map((cell) => cell.trim());
+}
+
+function _isMarkdownTableSeparator(line) {
+  const trimmed = String(line || "").trim();
+  if (!trimmed.includes("-") || !trimmed.includes("|")) return false;
+  return /^\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?$/.test(trimmed);
+}
+
+function renderChunkMarkdown(rawText) {
+  const lines = String(rawText || "").replace(/\r\n?/g, "\n").split("\n");
+  const out = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const rawLine = lines[i];
+    const trimmed = rawLine.trim();
+
+    if (!trimmed) {
+      i++;
+      continue;
+    }
+
+    if (trimmed.startsWith("```")) {
+      const codeLines = [];
+      i++;
+      while (i < lines.length && !lines[i].trim().startsWith("```")) {
+        codeLines.push(lines[i]);
+        i++;
+      }
+      if (i < lines.length) i++;
+      out.push(`<pre class="md-code-block"><code>${escapeHtml(codeLines.join("\n"))}</code></pre>`);
+      continue;
+    }
+
+    const headingMatch = rawLine.match(/^\s*(#{1,4})\s+(.+)$/);
+    if (headingMatch) {
+      const level = headingMatch[1].length;
+      out.push(`<h${level}>${_formatInlineChunkMarkdown(headingMatch[2].trim())}</h${level}>`);
+      i++;
+      continue;
+    }
+
+    if (/^\s*(?:[-*_]\s*){3,}$/.test(trimmed)) {
+      out.push("<hr />");
+      i++;
+      continue;
+    }
+
+    if (trimmed.includes("|") && i + 1 < lines.length && _isMarkdownTableSeparator(lines[i + 1])) {
+      const headers = _splitMarkdownTableRow(rawLine);
+      i += 2;
+      const bodyRows = [];
+      while (i < lines.length) {
+        const rowTrim = lines[i].trim();
+        if (!rowTrim || !rowTrim.includes("|")) break;
+        bodyRows.push(_splitMarkdownTableRow(lines[i]));
+        i++;
+      }
+      const headHtml = `<tr>${headers.map((h) => `<th>${_formatInlineChunkMarkdown(h)}</th>`).join("")}</tr>`;
+      const bodyHtml = bodyRows.map((cells) => {
+        const normalized = headers.map((_, idx) => cells[idx] ?? "");
+        return `<tr>${normalized.map((c) => `<td>${_formatInlineChunkMarkdown(c)}</td>`).join("")}</tr>`;
+      }).join("");
+      out.push(`<div class="md-table-wrap"><table class="md-table"><thead>${headHtml}</thead><tbody>${bodyHtml}</tbody></table></div>`);
+      continue;
+    }
+
+    if (/^\s*>\s?/.test(rawLine)) {
+      const quoteLines = [];
+      while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
+        quoteLines.push(lines[i].replace(/^\s*>\s?/, ""));
+        i++;
+      }
+      out.push(`<blockquote>${quoteLines.map((q) => _formatInlineChunkMarkdown(q)).join("<br />")}</blockquote>`);
+      continue;
+    }
+
+    if (/^\s*[-*•]\s+/.test(rawLine)) {
+      const items = [];
+      while (i < lines.length && /^\s*[-*•]\s+/.test(lines[i])) {
+        items.push(`<li>${_formatInlineChunkMarkdown(lines[i].replace(/^\s*[-*•]\s+/, ""))}</li>`);
+        i++;
+      }
+      out.push(`<ul>${items.join("")}</ul>`);
+      continue;
+    }
+
+    if (/^\s*\d+[.)]\s+/.test(rawLine)) {
+      const items = [];
+      while (i < lines.length && /^\s*\d+[.)]\s+/.test(lines[i])) {
+        items.push(`<li>${_formatInlineChunkMarkdown(lines[i].replace(/^\s*\d+[.)]\s+/, ""))}</li>`);
+        i++;
+      }
+      out.push(`<ol>${items.join("")}</ol>`);
+      continue;
+    }
+
+    const paraLines = [];
+    while (
+      i < lines.length &&
+      lines[i].trim() &&
+      !lines[i].trim().startsWith("```") &&
+      !/^\s*(#{1,4})\s+/.test(lines[i]) &&
+      !/^\s*(?:[-*_]\s*){3,}$/.test(lines[i].trim()) &&
+      !/^\s*>\s?/.test(lines[i]) &&
+      !/^\s*[-*•]\s+/.test(lines[i]) &&
+      !/^\s*\d+[.)]\s+/.test(lines[i]) &&
+      !(lines[i].trim().includes("|") && i + 1 < lines.length && _isMarkdownTableSeparator(lines[i + 1]))
+    ) {
+      paraLines.push(_formatInlineChunkMarkdown(lines[i].trim()));
+      i++;
+    }
+    if (paraLines.length > 0) {
+      out.push(`<p>${paraLines.join("<br />")}</p>`);
+    }
+  }
+
+  return out.join("");
+}
+
+function _renderChunkBodyHtml(content, mode, preClass, mdClass) {
+  if (mode === "text") {
+    return `<pre class="${preClass}">${escapeHtml(content)}</pre>`;
+  }
+  return `<div class="${mdClass}">${renderChunkMarkdown(content)}</div>`;
+}
+
+function _bindChunkViewToggle(container, onChange) {
+  if (!container) return;
+  const buttons = Array.from(container.querySelectorAll(".chunk-view-btn[data-chunk-mode]"));
+  const syncButtons = () => {
+    buttons.forEach((btn) => {
+      const isActive = btn.getAttribute("data-chunk-mode") === chunkDisplayMode;
+      btn.classList.toggle("is-active", isActive);
+    });
+  };
+  syncButtons();
+  buttons.forEach((btn) => {
+    btn.onclick = () => {
+      const next = btn.getAttribute("data-chunk-mode") === "text" ? "text" : "markdown";
+      if (next === chunkDisplayMode) return;
+      chunkDisplayMode = next;
+      syncButtons();
+      if (typeof onChange === "function") onChange(next);
+    };
+  });
 }
 
 /* ============================================================

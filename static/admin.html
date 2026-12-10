@@ -12,7 +12,7 @@
   <link
     href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
     rel="stylesheet" />
-  <link rel="stylesheet" href="/static/css/admin.css?v=3.11" />
+  <link rel="stylesheet" href="/static/css/admin.css?v=3.12" />
 </head>
 
 <body>
@@ -589,8 +589,10 @@
         <button class="modal-close-btn" type="button" onclick="closeModal('inspectModal')" aria-label="Đóng">×</button>
       </header>
       <div class="modal-body" id="inspectModalBody"></div>
-      <footer class="modal-footer"><button class="btn-secondary" type="button"
-          onclick="closeModal('inspectModal')">Đóng</button></footer>
+      <footer class="modal-footer">
+        <button class="btn-secondary" type="button" id="btnInspectEditDoc" hidden>✏️ Chỉnh sửa tài liệu</button>
+        <button class="btn-secondary" type="button" onclick="closeModal('inspectModal')">Đóng</button>
+      </footer>
     </section>
   </div>
 
@@ -626,10 +628,19 @@
           <div class="form-group"><label for="editApprover">Người phê duyệt</label><input type="text" id="editApprover"
               class="form-input" /></div>
         </div>
-        <div class="form-group content-editor-group"><label for="editContent">Nội dung (Markdown / Headings) <span
-              class="required">*</span></label><textarea id="editContent" class="form-input content-editor" rows="14"
-            required spellcheck="false" placeholder="# Tiêu đề&#10;Nội dung tài liệu…"></textarea><small
-            class="field-help">Giữ cấu trúc tiêu đề và danh sách để hỗ trợ chia đoạn có ngữ cảnh.</small></div>
+        <div class="form-group content-editor-group">
+          <div class="editor-mode-header">
+            <label for="editContent">Nội dung (Markdown / Headings) <span class="required">*</span></label>
+            <div class="chunk-view-toggle" id="editContentModeTabs" role="tablist" aria-label="Chế độ xem nội dung">
+              <button type="button" class="chunk-view-btn is-active" data-edit-tab="write" role="tab" aria-selected="true">Soạn thảo</button>
+              <button type="button" class="chunk-view-btn" data-edit-tab="preview" role="tab" aria-selected="false">Xem trước Markdown</button>
+            </div>
+          </div>
+          <textarea id="editContent" class="form-input content-editor" rows="14"
+            required spellcheck="false" placeholder="# Tiêu đề&#10;Nội dung tài liệu…"></textarea>
+          <div id="editContentPreview" class="chunk-markdown-body edit-content-preview" hidden></div>
+          <small class="field-help">Giữ cấu trúc tiêu đề và danh sách để hỗ trợ chia đoạn có ngữ cảnh.</small>
+        </div>
       </form>
       <footer class="modal-footer"><button type="button" class="btn-secondary"
           onclick="closeModal('editModal')">Hủy</button><button type="button" class="btn-primary"
@@ -710,6 +721,13 @@
             <small class="field-help">Chế độ bỏ text sẽ tạo đúng 1 chunk chỉ mục từ mô tả trên (gắn <code>content_type = image_asset</code>) để RAG tìm thấy ảnh mà không đưa chữ trích từ ảnh vào câu trả lời.</small>
           </div>
           <div class="preview-tab-panel" id="imgPreviewChunksPanel" hidden>
+            <div class="chunk-view-toolbar" id="imgPreviewChunkViewToolbar">
+              <span class="chunk-view-label">Hiển thị nội dung chunk</span>
+              <div class="chunk-view-toggle" role="group" aria-label="Chế độ hiển thị chunks">
+                <button type="button" class="chunk-view-btn is-active" data-chunk-mode="markdown">Markdown</button>
+                <button type="button" class="chunk-view-btn" data-chunk-mode="text">Text thuần</button>
+              </div>
+            </div>
             <div class="chunk-preview-list" id="imgPreviewChunksList"></div>
           </div>
         </div>
@@ -721,7 +739,7 @@
     </section>
   </div>
   <div class="toast-container" id="toastContainer" aria-live="polite" aria-atomic="true"></div>
-  <script src="/static/js/admin.js?v=4.4"></script>
+  <script src="/static/js/admin.js?v=4.5"></script>
 </body>
 
 </html>
