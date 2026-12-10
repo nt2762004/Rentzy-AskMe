@@ -630,12 +630,9 @@ def retrieve_knowledge_node(state: AgentState) -> Dict[str, Any]:
             "sources": [], "fallback_count": 0, "suggest_sales": True,
             "suggested_options": None, "handled_by": "supervisor_no_data",
         }
-    facts = [item.content for item in result.results]
-    sources = [{
-        "chunk_id": item.chunk_id, "document_id": item.metadata.document_id,
-        "record_id": item.metadata.record_id, "score": item.score,
-        "source_url": item.metadata.source_url,
-    } for item in result.results]
+    from app.services.ingestion import build_rag_facts_and_sources
+
+    facts, sources = build_rag_facts_and_sources(result.results, include_doc_prefix=False)
     return {
         "reply_message": "",
         "reply_evidence": {"kind": "knowledge", "status": "found", "facts": facts, "sources": sources},

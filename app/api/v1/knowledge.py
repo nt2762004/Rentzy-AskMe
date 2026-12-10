@@ -1,20 +1,31 @@
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status, Query, UploadFile, File, Form
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response, status, Query, UploadFile, File, Form
+from pydantic import ValidationError
 from sqlalchemy.orm import Session, selectinload
 from typing import List, Optional, Dict, Any
 from datetime import datetime, timedelta, timezone
 import json
 import logging
+import os
 from app.core.config import settings
 from app.db.postgres import get_db
-from app.models.document import Document, DocumentChunk
+from app.models.document import Document, DocumentAsset, DocumentChunk
 from app.schemas.knowledge import (
     DocumentCreate, DocumentUpdate, DocumentResponse, DocumentMetadata,
-    SearchRequest, SearchResponse, BatchDeleteRequest, BatchDeleteResponse
+    SearchRequest, SearchResponse, BatchDeleteRequest, BatchDeleteResponse,
+    ImageChunkPreview, ImageExtractPreviewResponse,
 )
 from app.services.extractor import excel_extractor
 from app.services.docx_extractor import docx_extractor
+from app.services.image_extractor import (
+    ALLOWED_IMAGE_EXTENSIONS,
+    ImageExtractResult,
+    ImageExtractionError,
+    StoredImagePayload,
+    image_extractor,
+    optimize_image_for_storage,
+)
 from app.services.ingestion import ingestion_service
-from app.services.chunker import infer_stored_chunk_metadata
+from app.services.chunker import infer_stored_chunk_metadata, text_chunker
 from app.services.embedding_errors import EmbeddingQuotaExhausted
 from app.services.search import search_service
 from app.core.auth import verify_admin_access
@@ -23,6 +34,10 @@ router = APIRouter(
     prefix="/knowledge",
     tags=["Knowledge Base"],
     dependencies=[Depends(verify_admin_access)],
+)
+public_router = APIRouter(
+    prefix="/knowledge",
+    tags=["Knowledge Base Assets"],
 )
 logger = logging.getLogger(__name__)
 
@@ -215,6 +230,260 @@ def upload_docx_batch(
     }
 
 
+def _validate_and_read_image_upload(file: UploadFile) -> tuple[str, bytes]:
+    filename = file.filename or "policy_image.png"
+    ext = os.path.splitext(filename)[1].lower()
+    content_type = (file.content_type or "").lower()
+    allowed_mimes = {"image/png", "image/jpeg", "image/jpg", "image/webp"}
+    if ext not in ALLOWED_IMAGE_EXTENSIONS and content_type not in allowed_mimes:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Định dạng ảnh không hợp lệ. Hệ thống hỗ trợ PNG, JPG, JPEG hoặc WebP.",
+        )
+
+    raw_bytes = file.file.read()
+    if not raw_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Tệp ảnh rỗng (0 bytes). Vui lòng chọn ảnh hợp lệ.",
+        )
+    if len(raw_bytes) > 10 * 1024 * 1024:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Dung lượng ảnh vượt quá giới hạn 10MB.",
+        )
+    return filename, raw_bytes
+
+
+def _extract_image_from_upload(
+    file: UploadFile,
+    *,
+    topic: Optional[str],
+    approver: Optional[str],
+    hints: Optional[str],
+) -> tuple[ImageExtractResult, bytes, str]:
+    filename, raw_bytes = _validate_and_read_image_upload(file)
+    try:
+        extracted = image_extractor.extract_from_bytes(
+            raw_bytes,
+            filename=filename,
+            topic_override=topic,
+            approver_override=approver,
+            hints=hints,
+        )
+        return extracted, raw_bytes, filename
+    except ImageExtractionError as exc:
+        if exc.code == "invalid_image":
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        if exc.code == "invalid_model_output":
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+
+
+@router.post(
+    "/extract-image",
+    summary="Trích xuất ảnh chính sách sang Markdown phân cấp để xem trước và chỉnh sửa trước khi nạp",
+    response_model=ImageExtractPreviewResponse,
+)
+def extract_image_preview(
+    file: UploadFile = File(..., description="Ảnh chính sách/bảng ưu đãi (PNG, JPG, JPEG, WebP <= 10MB)"),
+    topic: Optional[str] = Form(None, description="Chủ đề chính (tùy chọn ghi đè)"),
+    approver: Optional[str] = Form(None, description="Người phê duyệt"),
+    hints: Optional[str] = Form(None, description="Ghi chú hướng dẫn đọc ảnh (nếu có)"),
+):
+    """Đọc ảnh tài liệu bằng Gemini Vision và dựng danh sách chunk dự kiến mà chưa ghi database."""
+    extracted, _, filename = _extract_image_from_upload(file, topic=topic, approver=approver, hints=hints)
+    preview_raw = text_chunker.chunk_document(doc_id="preview-image", doc=extracted.document)
+    preview_chunks = [
+        ImageChunkPreview(
+            chunk_index=chunk["chunk_index"],
+            section_title=chunk["metadata"].section_title,
+            breadcrumb=chunk["metadata"].breadcrumb,
+            content_type=chunk["metadata"].content_type or "policy_rule",
+            key_terms=chunk["metadata"].key_terms or [],
+            clean_content=chunk.get("clean_content") or chunk["content"],
+            char_count=len(chunk.get("clean_content") or chunk["content"]),
+        )
+        for chunk in preview_raw
+    ]
+    return ImageExtractPreviewResponse(
+        filename=filename,
+        layout_type=extracted.layout_type,
+        warnings=extracted.warnings,
+        document=extracted.document,
+        preview_chunks=preview_chunks,
+        total_chunks=len(preview_chunks),
+    )
+
+
+@router.post("/upload-image", summary="Trích xuất ảnh và nạp trực tiếp vào Knowledge Base")
+def upload_image_document(
+    file: UploadFile = File(..., description="Ảnh chính sách/bảng ưu đãi (PNG, JPG, JPEG, WebP <= 10MB)"),
+    topic: Optional[str] = Form(None, description="Chủ đề chính (tùy chọn ghi đè)"),
+    approver: Optional[str] = Form(None, description="Người phê duyệt"),
+    hints: Optional[str] = Form(None, description="Ghi chú hướng dẫn đọc ảnh (nếu có)"),
+    db: Session = Depends(get_db),
+):
+    """Đọc ảnh bằng Gemini Vision, lưu ảnh đã tối ưu vào DB, cắt chunk và đồng bộ Qdrant."""
+    try:
+        extracted, raw_bytes, filename = _extract_image_from_upload(
+            file, topic=topic, approver=approver, hints=hints
+        )
+        stored_asset = optimize_image_for_storage(raw_bytes, filename=filename)
+        db_doc = ingestion_service.ingest_document(db, extracted.document, assets=[stored_asset])
+        asset_map = ingestion_service.list_asset_metadata_by_document_ids(db, [db_doc.id])
+        return {
+            "message": "Nạp tài liệu từ ảnh thành công!",
+            "document_id": db_doc.id,
+            "title": db_doc.title,
+            "topic": db_doc.topic,
+            "sub_topic": db_doc.sub_topic,
+            "record_id": db_doc.record_id,
+            "version": db_doc.version,
+            "updated_at": db_doc.updated_at,
+            "status": db_doc.status,
+            "layout_type": extracted.layout_type,
+            "warnings": extracted.warnings,
+            "total_chunks": len(db_doc.chunks) if hasattr(db_doc, "chunks") and db_doc.chunks else 0,
+            "assets": asset_map.get(db_doc.id, []),
+        }
+    except EmbeddingQuotaExhausted as exc:
+        db.rollback()
+        resume_after = (
+            datetime.now(timezone.utc) + timedelta(seconds=exc.retry_after_seconds)
+            if exc.retry_after_seconds is not None
+            else None
+        )
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail={
+                "reason": "embedding_quota_exhausted",
+                "quota_scope": exc.quota_scope,
+                "resume_after": resume_after.isoformat() if resume_after else None,
+            },
+        ) from exc
+    except HTTPException:
+        db.rollback()
+        raise
+    except ImageExtractionError as exc:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except Exception as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Lỗi khi xử lý nạp ảnh tài liệu: {str(exc)}",
+        )
+
+
+@router.post("/ingest-with-assets", summary="Nạp tài liệu đã chỉnh sửa kèm ảnh nguồn vào PostgreSQL và Qdrant")
+def ingest_document_with_assets(
+    document_json: str = Form(..., description="JSON của DocumentCreate đã duyệt/chỉnh sửa"),
+    files: List[UploadFile] = File(default=[], description="Danh sách ảnh nguồn đi kèm (PNG, JPG, JPEG, WebP)"),
+    db: Session = Depends(get_db),
+):
+    """Lưu tài liệu kèm ảnh tối ưu trong cùng transaction với chunk và vector."""
+    try:
+        doc_create = DocumentCreate.model_validate_json(document_json)
+    except ValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Dữ liệu tài liệu không hợp lệ: {exc.errors()}",
+        ) from exc
+
+    is_image_only = doc_create.metadata.content_type == "image_asset"
+    if is_image_only and not files:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Chế độ chỉ giữ ảnh (bỏ text) yêu cầu phải đính kèm ít nhất 1 ảnh.",
+        )
+    if not is_image_only and not (doc_create.content or "").strip():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Nội dung tài liệu không được để trống khi giữ text.",
+        )
+
+    stored_assets: List[StoredImagePayload] = []
+    try:
+        for upload in files or []:
+            filename, raw_bytes = _validate_and_read_image_upload(upload)
+            stored_assets.append(optimize_image_for_storage(raw_bytes, filename=filename))
+
+        db_doc = ingestion_service.ingest_document(db, doc_create, assets=stored_assets)
+        asset_map = ingestion_service.list_asset_metadata_by_document_ids(db, [db_doc.id])
+        return {
+            "id": db_doc.id,
+            "document_id": db_doc.id,
+            "title": db_doc.title,
+            "total_chunks": len(db_doc.chunks) if hasattr(db_doc, "chunks") and db_doc.chunks else 0,
+            "assets": asset_map.get(db_doc.id, []),
+        }
+    except EmbeddingQuotaExhausted as exc:
+        db.rollback()
+        resume_after = (
+            datetime.now(timezone.utc) + timedelta(seconds=exc.retry_after_seconds)
+            if exc.retry_after_seconds is not None
+            else None
+        )
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail={
+                "reason": "embedding_quota_exhausted",
+                "quota_scope": exc.quota_scope,
+                "resume_after": resume_after.isoformat() if resume_after else None,
+            },
+        ) from exc
+    except HTTPException:
+        db.rollback()
+        raise
+    except ImageExtractionError as exc:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except Exception as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Lỗi khi lưu tài liệu kèm ảnh: {str(exc)}",
+        )
+
+
+@public_router.get("/assets/{asset_id}", summary="Tải ảnh tài liệu đang active")
+def get_public_knowledge_asset(asset_id: str, db: Session = Depends(get_db)):
+    """Phục vụ ảnh minh họa cho chatbot widget; chặn nếu tài liệu đã xóa hoặc inactive."""
+    asset = (
+        db.query(DocumentAsset)
+        .join(Document, Document.id == DocumentAsset.document_id)
+        .filter(DocumentAsset.id == asset_id, Document.status == "active")
+        .first()
+    )
+    if not asset:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy ảnh tài liệu")
+    return Response(
+        content=bytes(asset.data),
+        media_type=asset.mime_type or "image/webp",
+        headers={
+            "Cache-Control": "public, max-age=3600",
+            "ETag": f'"{asset.sha256}"',
+        },
+    )
+
+
+@router.get("/documents/{doc_id}/assets/{asset_id}", summary="Xem ảnh đính kèm trong Admin (bao gồm inactive)")
+def get_admin_document_asset(doc_id: str, asset_id: str, db: Session = Depends(get_db)):
+    asset = (
+        db.query(DocumentAsset)
+        .filter(DocumentAsset.id == asset_id, DocumentAsset.document_id == doc_id)
+        .first()
+    )
+    if not asset:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy ảnh tài liệu")
+    return Response(
+        content=bytes(asset.data),
+        media_type=asset.mime_type or "image/webp",
+        headers={"Cache-Control": "private, max-age=300"},
+    )
+
+
 @router.post("/seed-excel", summary="Nạp toàn bộ dữ liệu từ file Excel Rentzy vào Postgres & Qdrant Cloud")
 def seed_excel_data(db: Session = Depends(get_db)):
     """Đọc dữ liệu từ docs/Rentzy_AskMe_AI_Training_Data.xlsx và nạp tự động vào hệ thống."""
@@ -308,6 +577,7 @@ def list_documents(
         query = query.filter(Document.status == status_filter)
     
     docs = query.order_by(Document.created_at.desc()).all()
+    asset_map = ingestion_service.list_asset_metadata_by_document_ids(db, [d.id for d in docs])
     return [
         {
             "id": d.id,
@@ -324,6 +594,7 @@ def list_documents(
             "updated_at": d.updated_at,
             "created_at": d.created_at.isoformat() if d.created_at else None,
             "total_chunks": len(d.chunks) if d.chunks else 0,
+            "total_assets": len(asset_map.get(d.id, [])),
         }
         for d in docs
     ]
@@ -405,6 +676,10 @@ def get_document_details(doc_id: str, db: Session = Depends(get_db)):
             ),
         })
 
+    doc_assets = ingestion_service.list_asset_metadata_by_document_ids(db, [doc.id]).get(doc.id, [])
+    for item in doc_assets:
+        item["admin_url"] = f"/api/v1/knowledge/documents/{doc.id}/assets/{item['id']}"
+
     return {
         "id": doc.id,
         "title": doc.title,
@@ -423,6 +698,7 @@ def get_document_details(doc_id: str, db: Session = Depends(get_db)):
         "updated_at_dt": doc.updated_at_dt.isoformat() if doc.updated_at_dt else None,
         "total_chunks": len(chunk_items),
         "chunks": chunk_items,
+        "assets": doc_assets,
     }
 
 

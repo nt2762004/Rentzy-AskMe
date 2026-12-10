@@ -2266,3 +2266,57 @@
   .rw-launcher-btn .rw-mascot-dress { opacity: 0 !important; transform: none !important; }
   .rw-launcher-btn::before { opacity: 0.32 !important; transform: none !important; }
 }
+
+.rw-knowledge-assets {
+  margin-top: 10px;
+  display: grid;
+  gap: 8px;
+}
+.rw-knowledge-assets-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: #6b7280;
+}
+.rw-knowledge-assets-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
+  gap: 8px;
+}
+.rw-knowledge-asset-card {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #ffffff;
+  cursor: zoom-in;
+  text-align: left;
+}
+.rw-knowledge-asset-thumb {
+  width: 100%;
+  height: 110px;
+  object-fit: cover;
+  display: block;
+  background: #f3f4f6;
+}
+.rw-knowledge-asset-caption {
+  padding: 6px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #374151;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+.rw-knowledge-asset-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rw-knowledge-asset-zoom {
+  flex-shrink: 0;
+  color: #d94f62;
+  font-size: 10.5px;
+}

@@ -297,3 +297,69 @@ window.fetch = async (url) => {
         "/static/css/rentzy-widget.css": ((root / "static/css/rentzy-widget.css").read_bytes(), "text/css"),
     }
     run_browser_page(tmp_path, routes)
+
+
+def test_widget_renders_knowledge_source_assets_and_lightbox(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    source = (root / "static/js/rentzy-widget.js").read_text(encoding="utf-8")
+    source = source.replace("import(litCdnUrl)", "import(litLocalUrl)")
+    source = source.replace("  async function initialize() {", r'''
+  window.widgetProbe = {
+    appendBotResponse,
+    get root() { return widgetRoot(); }
+  };
+  async function initialize() {''')
+    tiny_svg = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20" fill="#d94f62"/></svg>'
+    bootstrap = r'''
+window.RENTZY_API_URL = location.origin;
+window.fetch = async (url) => {
+  const path = new URL(url, location.href).pathname;
+  if (path.endsWith("/ready")) return new Response(JSON.stringify({status: "ready"}));
+  if (path.endsWith("/session")) return new Response(JSON.stringify({session_id: "s-asset", session_token: "t-asset"}));
+  if (path.endsWith("/history/s-asset")) return new Response(JSON.stringify({chat_history: []}));
+  return new Response(JSON.stringify({chat_history: []}));
+};
+'''
+    checks = r'''
+(async () => {
+  function check(condition, message) { if (!condition) throw new Error(message); }
+  while (!window.widgetProbe || !widgetProbe.root) await new Promise(resolve => setTimeout(resolve, 1));
+  const p = widgetProbe;
+  await p.root.updateComplete;
+  try {
+    p.root.chatOpen = true;
+    p.appendBotResponse({
+      reply_message: "Dạ Rentzy gửi bạn thông tin gói ưu đãi ạ.",
+      sources: [
+        { document_title: "Gói ưu đãi <script>x</script>", asset_urls: ["/api/v1/knowledge/assets/a1", "/api/v1/knowledge/assets/a1"] },
+        { document_title: "Phí ship", asset_urls: ["/api/v1/knowledge/assets/a2", "/api/v1/knowledge/assets/a3"] },
+        { document_title: "Bad", asset_urls: ["javascript:alert(1)"] }
+      ]
+    });
+    await p.root.updateComplete;
+    const cards = [...document.querySelectorAll(".rw-knowledge-asset-card")];
+    check(cards.length === 2, "Expected deduplicated cap of 2 knowledge asset cards");
+    check(!document.querySelector(".rw-knowledge-assets script"), "HTML title must stay escaped");
+    cards[0].click();
+    const lightbox = document.getElementById("rw-knowledge-lightbox");
+    check(lightbox !== null && lightbox.querySelector("img")?.src.endsWith("/api/v1/knowledge/assets/a1"), "Lightbox should open selected image");
+    lightbox.querySelector(".rw-lightbox-close").click();
+    check(document.getElementById("rw-knowledge-lightbox") === null, "Lightbox should close");
+    document.getElementById("result").textContent = "PASS";
+  } catch (error) { document.getElementById("result").textContent = "FAIL: " + error.stack; }
+})();
+'''
+    routes = {
+        "/": ('<!doctype html><meta charset="utf-8"><pre id="result">PENDING</pre>'
+               '<script src="/bootstrap.js"></script><script src="/static/js/rentzy-widget.js"></script>'
+               '<script src="/checks.js"></script>', "text/html; charset=utf-8"),
+        "/bootstrap.js": (bootstrap, "text/javascript; charset=utf-8"),
+        "/checks.js": (checks, "text/javascript; charset=utf-8"),
+        "/api/v1/knowledge/assets/a1": (tiny_svg, "image/svg+xml"),
+        "/api/v1/knowledge/assets/a2": (tiny_svg, "image/svg+xml"),
+        "/api/v1/knowledge/assets/a3": (tiny_svg, "image/svg+xml"),
+        "/static/js/rentzy-widget.js": (source, "text/javascript; charset=utf-8"),
+        "/static/vendor/lit-all.min.js": ((root / "static/vendor/lit-all.min.js").read_bytes(), "text/javascript"),
+        "/static/css/rentzy-widget.css": ((root / "static/css/rentzy-widget.css").read_bytes(), "text/css"),
+    }
+    run_browser_page(tmp_path, routes)

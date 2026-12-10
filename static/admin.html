@@ -12,7 +12,7 @@
   <link
     href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
     rel="stylesheet" />
-  <link rel="stylesheet" href="/static/css/admin.css?v=3.8" />
+  <link rel="stylesheet" href="/static/css/admin.css?v=3.11" />
 </head>
 
 <body>
@@ -389,18 +389,18 @@
           <div class="section-icon icon-coral">↑</div>
           <div>
             <h2>Nạp tài liệu</h2>
-            <p>Thêm tài liệu Word vào Knowledge Base</p>
+            <p>Thêm tài liệu Word (.docx) hoặc Ảnh chính sách (.png, .jpg, .webp) vào Knowledge Base</p>
           </div>
         </div>
         <form id="uploadDocxForm">
           <div class="dropzone-box" id="dropzoneBox" tabindex="0" role="button"
-            aria-label="Chọn một hoặc nhiều file Word để tải lên">
-            <span class="dropzone-illustration" aria-hidden="true">DOCX</span>
-            <span class="dropzone-text">Kéo thả một hoặc nhiều file vào đây</span>
+            aria-label="Chọn một hoặc nhiều file Word hoặc ảnh chính sách để tải lên">
+            <span class="dropzone-illustration" aria-hidden="true">DOCX / IMG</span>
+            <span class="dropzone-text">Kéo thả file Word hoặc ảnh chính sách vào đây</span>
             <span class="dropzone-sub">hoặc <span class="inline-link">chọn từ máy tính</span></span>
-            <span class="file-limit">Hỗ trợ chọn nhiều file Microsoft Word (.docx) cùng lúc</span>
+            <span class="file-limit">Hỗ trợ nhiều file .docx và ảnh (.png, .jpg, .jpeg, .webp ≤ 10MB) cùng lúc</span>
             <input type="file" id="fileInput"
-              accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" multiple hidden />
+              accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp" multiple hidden />
           </div>
 
           <!-- Multi-file list container -->
@@ -446,6 +446,17 @@
               <input type="text" id="approverInput" class="form-input" value="Rentzy Business Team"
                 placeholder="Tên nhóm/người phê duyệt" />
             </div>
+          </div>
+          <div class="upload-image-options" id="uploadImageOptions">
+            <div class="form-group">
+              <label for="imageHintsInput">Ghi chú hướng dẫn đọc ảnh (nếu có ảnh tải lên)</label>
+              <input type="text" id="imageHintsInput" class="form-input"
+                placeholder="VD: Bảng gói ưu đãi nhiều cột, giữ đủ điều kiện chung ở cuối ảnh..." autocomplete="off" />
+            </div>
+            <label class="checkbox-inline" for="imagePreviewToggle">
+              <input type="checkbox" id="imagePreviewToggle" checked />
+              <span>Xem trước &amp; chỉnh sửa Markdown trích từ ảnh trước khi lưu vào Knowledge Base (Khuyên dùng)</span>
+            </label>
           </div>
           <div class="upload-note"><span aria-hidden="true">ⓘ</span> Nội dung sẽ được phân đoạn và đồng bộ vector sau
             khi tải lên.</div>
@@ -621,8 +632,92 @@
           id="btnSaveEditDoc"><span aria-hidden="true">✓</span> Lưu và đồng bộ</button></footer>
     </section>
   </div>
+
+  <div class="modal-backdrop" id="imagePreviewModal" role="dialog" aria-modal="true" aria-labelledby="imagePreviewModalTitle">
+    <section class="modal-container modal-wide modal-image-preview">
+      <header class="modal-header">
+        <div>
+          <span class="eyebrow" id="imgPreviewQueueBadge">IMAGE KNOWLEDGE PREVIEW</span>
+          <h3 class="modal-title" id="imagePreviewModalTitle">Kiểm tra nội dung trích xuất từ ảnh</h3>
+          <p class="modal-subtitle">Đối chiếu ảnh gốc, chỉnh sửa nếu cần và xem trước các chunk trước khi đồng bộ Qdrant.</p>
+        </div>
+        <button class="modal-close-btn" type="button" id="btnCloseImagePreviewModal" aria-label="Đóng">×</button>
+      </header>
+      <div class="modal-body image-preview-grid">
+        <div class="image-preview-left">
+          <div class="image-preview-meta-badges">
+            <span class="panel-chip" id="imgPreviewLayoutBadge">layout</span>
+            <span class="panel-chip" id="imgPreviewChunkCountBadge">0 chunks</span>
+          </div>
+          <div class="image-preview-thumb-wrap">
+            <img id="imgPreviewThumb" alt="Ảnh tài liệu đang trích xuất" />
+          </div>
+          <div class="image-preview-filename" id="imgPreviewFilename"></div>
+          <div class="image-warnings-box" id="imgPreviewWarnings" hidden></div>
+        </div>
+        <div class="image-preview-right">
+          <div class="upload-meta-grid">
+            <div class="form-group">
+              <label for="imgPreviewTitle">Tiêu đề tài liệu <span class="required">*</span></label>
+              <input type="text" id="imgPreviewTitle" class="form-input" required />
+            </div>
+            <div class="form-group">
+              <label for="imgPreviewTopic">Chủ đề <span class="required">*</span></label>
+              <input type="text" id="imgPreviewTopic" class="form-input" required />
+            </div>
+          </div>
+          <div class="upload-meta-grid upload-meta-grid-3">
+            <div class="form-group">
+              <label for="imgPreviewSubTopic">Chủ đề con</label>
+              <input type="text" id="imgPreviewSubTopic" class="form-input" />
+            </div>
+            <div class="form-group">
+              <label for="imgPreviewVersion">Phiên bản</label>
+              <input type="text" id="imgPreviewVersion" class="form-input" />
+            </div>
+            <div class="form-group">
+              <label for="imgPreviewUpdatedAt">Ngày cập nhật</label>
+              <input type="text" id="imgPreviewUpdatedAt" class="form-input" placeholder="YYYY-MM-DD" />
+            </div>
+          </div>
+          <div class="image-preview-mode-box">
+            <label class="checkbox-inline" for="imgPreviewKeepText">
+              <input type="checkbox" id="imgPreviewKeepText" checked />
+              <span>Giữ nội dung chữ (Markdown &amp; Chunks)</span>
+            </label>
+            <label class="checkbox-inline" for="imgPreviewKeepImage">
+              <input type="checkbox" id="imgPreviewKeepImage" checked />
+              <span>Giữ ảnh gốc để gửi cho khách</span>
+            </label>
+            <div class="image-preview-mode-note" id="imgPreviewModeNote"></div>
+          </div>
+          <div class="preview-tabs-bar" id="imgPreviewTabsBar">
+            <button type="button" class="preview-tab-btn is-active" data-preview-tab="markdown">Markdown phân cấp</button>
+            <button type="button" class="preview-tab-btn" data-preview-tab="chunks">Chunks dự kiến (<span id="imgPreviewTabChunkNum">0</span>)</button>
+            <span class="preview-record-id" id="imgPreviewRecordId"></span>
+          </div>
+          <div class="preview-tab-panel" id="imgPreviewMarkdownPanel">
+            <textarea id="imgPreviewMarkdown" class="form-input content-editor" rows="12" spellcheck="false"></textarea>
+          </div>
+          <div class="preview-tab-panel" id="imgPreviewKeywordsPanel" hidden>
+            <label for="imgPreviewRetrievalKeywords" class="keywords-label">Từ khóa / mô tả ngắn để chatbot tìm ra ảnh này khi khách hỏi <span class="required">*</span></label>
+            <textarea id="imgPreviewRetrievalKeywords" class="form-input" rows="5"
+              placeholder="VD: Bản đồ đường đi tới showroom Rentzy, hướng dẫn gửi xe, không gian thử đồ..."></textarea>
+            <small class="field-help">Chế độ bỏ text sẽ tạo đúng 1 chunk chỉ mục từ mô tả trên (gắn <code>content_type = image_asset</code>) để RAG tìm thấy ảnh mà không đưa chữ trích từ ảnh vào câu trả lời.</small>
+          </div>
+          <div class="preview-tab-panel" id="imgPreviewChunksPanel" hidden>
+            <div class="chunk-preview-list" id="imgPreviewChunksList"></div>
+          </div>
+        </div>
+      </div>
+      <footer class="modal-footer">
+        <button type="button" class="btn-secondary" id="btnSkipImagePreview">Bỏ qua ảnh này</button>
+        <button type="button" class="btn-primary" id="btnConfirmImagePreview"><span aria-hidden="true">✓</span> Lưu &amp; Đồng bộ Qdrant</button>
+      </footer>
+    </section>
+  </div>
   <div class="toast-container" id="toastContainer" aria-live="polite" aria-atomic="true"></div>
-  <script src="/static/js/admin.js?v=4.1"></script>
+  <script src="/static/js/admin.js?v=4.4"></script>
 </body>
 
 </html>

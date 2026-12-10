@@ -1,4 +1,4 @@
-from sqlalchemy import Column, String, Text, Integer, DateTime, ForeignKey, Index
+from sqlalchemy import Column, String, Text, Integer, DateTime, ForeignKey, Index, LargeBinary
 from sqlalchemy.orm import relationship, declarative_base
 from datetime import datetime, timezone
 import uuid
@@ -29,6 +29,13 @@ class Document(Base):
     updated_at_dt = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
 
     chunks = relationship("DocumentChunk", back_populates="document", cascade="all, delete-orphan")
+    assets = relationship(
+        "DocumentAsset",
+        back_populates="document",
+        cascade="all, delete-orphan",
+        order_by="DocumentAsset.display_order",
+    )
+
 
 class DocumentChunk(Base):
     __tablename__ = "document_chunks"
@@ -41,6 +48,25 @@ class DocumentChunk(Base):
     metadata_json = Column(Text, nullable=True)
 
     document = relationship("Document", back_populates="chunks")
+
+
+class DocumentAsset(Base):
+    __tablename__ = "document_assets"
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    document_id = Column(String, ForeignKey("documents.id", ondelete="CASCADE"), nullable=False, index=True)
+    filename = Column(String(255), nullable=False)
+    mime_type = Column(String(50), nullable=False, default="image/webp")
+    sha256 = Column(String(64), nullable=False, index=True)
+    width = Column(Integer, nullable=False, default=0)
+    height = Column(Integer, nullable=False, default=0)
+    size_bytes = Column(Integer, nullable=False, default=0)
+    data = Column(LargeBinary, nullable=False)
+    display_order = Column(Integer, nullable=False, default=0)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+    document = relationship("Document", back_populates="assets")
+
 
 __table_args__ = (
     Index("idx_doc_status_topic", Document.status, Document.topic),

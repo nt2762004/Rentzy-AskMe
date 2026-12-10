@@ -825,6 +825,197 @@
         ]
       }
     },
+    "/api/v1/knowledge/extract-image": {
+      "post": {
+        "tags": [
+          "Knowledge Base"
+        ],
+        "summary": "Trích xuất ảnh chính sách sang Markdown phân cấp để xem trước và chỉnh sửa trước khi nạp",
+        "description": "Đọc ảnh tài liệu bằng Gemini Vision và dựng danh sách chunk dự kiến mà chưa ghi database.",
+        "operationId": "extract_image_preview_api_v1_knowledge_extract_image_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_extract_image_preview_api_v1_knowledge_extract_image_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImageExtractPreviewResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AdminBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/knowledge/upload-image": {
+      "post": {
+        "tags": [
+          "Knowledge Base"
+        ],
+        "summary": "Trích xuất ảnh và nạp trực tiếp vào Knowledge Base",
+        "description": "Đọc ảnh bằng Gemini Vision, lưu ảnh đã tối ưu vào DB, cắt chunk và đồng bộ Qdrant.",
+        "operationId": "upload_image_document_api_v1_knowledge_upload_image_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_upload_image_document_api_v1_knowledge_upload_image_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AdminBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/knowledge/ingest-with-assets": {
+      "post": {
+        "tags": [
+          "Knowledge Base"
+        ],
+        "summary": "Nạp tài liệu đã chỉnh sửa kèm ảnh nguồn vào PostgreSQL và Qdrant",
+        "description": "Lưu tài liệu kèm ảnh tối ưu trong cùng transaction với chunk và vector.",
+        "operationId": "ingest_document_with_assets_api_v1_knowledge_ingest_with_assets_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_ingest_document_with_assets_api_v1_knowledge_ingest_with_assets_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AdminBearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/knowledge/seed-excel": {
       "post": {
         "tags": [
@@ -1408,6 +1599,117 @@
             "AdminBearer": []
           }
         ]
+      }
+    },
+    "/api/v1/knowledge/documents/{doc_id}/assets/{asset_id}": {
+      "get": {
+        "tags": [
+          "Knowledge Base"
+        ],
+        "summary": "Xem ảnh đính kèm trong Admin (bao gồm inactive)",
+        "operationId": "get_admin_document_asset_api_v1_knowledge_documents__doc_id__assets__asset_id__get",
+        "parameters": [
+          {
+            "name": "doc_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Doc Id"
+            }
+          },
+          {
+            "name": "asset_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Asset Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AdminBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/knowledge/assets/{asset_id}": {
+      "get": {
+        "tags": [
+          "Knowledge Base Assets"
+        ],
+        "summary": "Tải ảnh tài liệu đang active",
+        "description": "Phục vụ ảnh minh họa cho chatbot widget; chặn nếu tài liệu đã xóa hoặc inactive.",
+        "operationId": "get_public_knowledge_asset_api_v1_knowledge_assets__asset_id__get",
+        "parameters": [
+          {
+            "name": "asset_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Asset Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/knowledge/documents/batch-delete": {
@@ -5540,6 +5842,237 @@
             ]
           }
         }
+      },
+      "Body_extract_image_preview_api_v1_knowledge_extract_image_post": {
+        "properties": {
+          "file": {
+            "type": "string",
+            "contentMediaType": "application/octet-stream",
+            "title": "File",
+            "description": "Ảnh chính sách/bảng ưu đãi (PNG, JPG, JPEG, WebP <= 10MB)"
+          },
+          "topic": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Topic",
+            "description": "Chủ đề chính (tùy chọn ghi đè)"
+          },
+          "approver": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approver",
+            "description": "Người phê duyệt"
+          },
+          "hints": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hints",
+            "description": "Ghi chú hướng dẫn đọc ảnh (nếu có)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "file"
+        ],
+        "title": "Body_extract_image_preview_api_v1_knowledge_extract_image_post"
+      },
+      "Body_ingest_document_with_assets_api_v1_knowledge_ingest_with_assets_post": {
+        "properties": {
+          "document_json": {
+            "type": "string",
+            "title": "Document Json",
+            "description": "JSON của DocumentCreate đã duyệt/chỉnh sửa"
+          },
+          "files": {
+            "items": {
+              "type": "string",
+              "contentMediaType": "application/octet-stream"
+            },
+            "type": "array",
+            "title": "Files",
+            "description": "Danh sách ảnh nguồn đi kèm (PNG, JPG, JPEG, WebP)",
+            "default": []
+          }
+        },
+        "type": "object",
+        "required": [
+          "document_json"
+        ],
+        "title": "Body_ingest_document_with_assets_api_v1_knowledge_ingest_with_assets_post"
+      },
+      "Body_upload_image_document_api_v1_knowledge_upload_image_post": {
+        "properties": {
+          "file": {
+            "type": "string",
+            "contentMediaType": "application/octet-stream",
+            "title": "File",
+            "description": "Ảnh chính sách/bảng ưu đãi (PNG, JPG, JPEG, WebP <= 10MB)"
+          },
+          "topic": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Topic",
+            "description": "Chủ đề chính (tùy chọn ghi đè)"
+          },
+          "approver": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approver",
+            "description": "Người phê duyệt"
+          },
+          "hints": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hints",
+            "description": "Ghi chú hướng dẫn đọc ảnh (nếu có)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "file"
+        ],
+        "title": "Body_upload_image_document_api_v1_knowledge_upload_image_post"
+      },
+      "ImageChunkPreview": {
+        "properties": {
+          "chunk_index": {
+            "type": "integer",
+            "title": "Chunk Index"
+          },
+          "section_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Section Title"
+          },
+          "breadcrumb": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Breadcrumb"
+          },
+          "content_type": {
+            "type": "string",
+            "title": "Content Type",
+            "default": "policy_rule"
+          },
+          "key_terms": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Key Terms"
+          },
+          "clean_content": {
+            "type": "string",
+            "title": "Clean Content"
+          },
+          "char_count": {
+            "type": "integer",
+            "title": "Char Count"
+          }
+        },
+        "type": "object",
+        "required": [
+          "chunk_index",
+          "clean_content",
+          "char_count"
+        ],
+        "title": "ImageChunkPreview"
+      },
+      "ImageExtractPreviewResponse": {
+        "properties": {
+          "filename": {
+            "type": "string",
+            "title": "Filename"
+          },
+          "layout_type": {
+            "type": "string",
+            "enum": [
+              "policy_poster",
+              "comparison_grid",
+              "step_flow",
+              "faq_list",
+              "general"
+            ],
+            "title": "Layout Type",
+            "default": "general"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Warnings"
+          },
+          "document": {
+            "$ref": "#/components/schemas/DocumentCreate"
+          },
+          "preview_chunks": {
+            "items": {
+              "$ref": "#/components/schemas/ImageChunkPreview"
+            },
+            "type": "array",
+            "title": "Preview Chunks"
+          },
+          "total_chunks": {
+            "type": "integer",
+            "title": "Total Chunks",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "required": [
+          "filename",
+          "document"
+        ],
+        "title": "ImageExtractPreviewResponse"
       }
     },
     "securitySchemes": {

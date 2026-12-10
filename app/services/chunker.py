@@ -35,9 +35,9 @@ class HierarchicalChunker:
     def _extract_key_terms(text: str) -> List[str]:
         """Trích xuất tự động các từ khóa số liệu, mốc thời gian, điều kiện quan trọng."""
         terms = set()
-        # Tìm số liệu kèm đơn vị (VD: 30 phút, 10%/ngày, 500.000đ, 3 ngày)
+        # Tìm số liệu kèm đơn vị (VD: 30 phút, 10%/ngày, 500.000đ, 3 ngày, 2 năm)
         num_matches = re.findall(
-            r"\b\d+(?:[\.,]\d+)?\s*(?:phút|ngày|giờ|%|đ|vnđ|triệu|k)\b",
+            r"\b\d+(?:[\.,]\d+)?\s*(?:phút|ngày|giờ|%|đ|vnđ|triệu|k|năm|lần)(?=\s|$|[.,;:+)/])",
             text,
             re.IGNORECASE,
         )
@@ -48,7 +48,10 @@ class HierarchicalChunker:
         keywords = [
             "bồi thường", "quay video", "chụp hình", "chụp ảnh", "hư hỏng",
             "thiếu đồ", "hàng nhập mới", "quá hạn", "khiếu nại", "shipper",
-            "nhận hàng", "hoàn cọc", "đặt cọc", "đổi trả", "giặt hấp"
+            "nhận hàng", "hoàn cọc", "đặt cọc", "đổi trả", "giặt hấp",
+            "phí ship", "nhà xe", "hỏa tốc", "hoả tốc", "giao nhận tận nơi",
+            "gói ưu đãi", "voucher", "sinh nhật", "cccd", "chính chủ",
+            "trừ cọc", "thời hạn",
         ]
         text_lower = text.lower()
         for kw in keywords:
@@ -71,37 +74,76 @@ class HierarchicalChunker:
             return "contact"
         return "policy_rule"
 
+    @staticmethod
+    def _split_table_and_prose_blocks(lines: List[str]) -> List[Tuple[bool, List[str]]]:
+        """Separate consecutive Markdown table rows from prose lines so tables stay intact."""
+        blocks: List[Tuple[bool, List[str]]] = []
+        idx = 0
+        while idx < len(lines):
+            if (
+                idx + 2 < len(lines)
+                and lines[idx].startswith("|")
+                and ("| :---" in lines[idx + 1] or "|:---" in lines[idx + 1])
+            ):
+                table_lines = [lines[idx], lines[idx + 1]]
+                idx += 2
+                while idx < len(lines) and lines[idx].startswith("|"):
+                    table_lines.append(lines[idx])
+                    idx += 1
+                blocks.append((True, table_lines))
+                continue
+
+            if not blocks or blocks[-1][0]:
+                blocks.append((False, [lines[idx]]))
+            else:
+                blocks[-1][1].append(lines[idx])
+            idx += 1
+        return blocks
+
+    def _split_markdown_table(self, table_lines: List[str], max_size: int) -> List[str]:
+        table_text = "\n".join(table_lines)
+        if len(table_text) <= 1100:
+            return [table_text]
+
+        header_lines = [table_lines[0], table_lines[1]]
+        sub_chunks: List[str] = []
+        cur_rows: List[str] = []
+        cur_len = sum(len(l) for l in header_lines)
+
+        for row in table_lines[2:]:
+            if cur_len + len(row) + 1 <= max_size and cur_rows:
+                cur_rows.append(row)
+                cur_len += len(row) + 1
+            else:
+                if cur_rows:
+                    sub_chunks.append("\n".join(header_lines + cur_rows))
+                cur_rows = [row]
+                cur_len = sum(len(l) for l in header_lines) + len(row)
+        if cur_rows:
+            sub_chunks.append("\n".join(header_lines + cur_rows))
+        return sub_chunks or [table_text]
+
     def _split_long_text(self, text: str, max_size: int) -> List[str]:
         """Chia nhỏ một đoạn văn dài hoặc bảng biểu mà không làm rách câu / vỡ bảng."""
         lines = [l.strip() for l in text.split("\n") if l.strip()]
+        blocks = self._split_table_and_prose_blocks(lines)
 
-        # Kiểm tra nếu đoạn văn bản là một Markdown Table
-        is_table = len(lines) >= 3 and lines[0].startswith("|") and ("| :---" in lines[1] or "|:---" in lines[1])
-        if is_table:
-            # Nếu toàn bộ bảng dưới 1100 ký tự -> giữ nguyên 1 chunk trọn vẹn, không cắt rời
-            if len(text) <= 1100:
-                return [text]
-
-            # Nếu bảng quá lớn, chia theo cụm dòng nhưng LUÔN lặp lại dòng Header
-            header_lines = [lines[0], lines[1]]
+        if any(is_table for is_table, _ in blocks):
             sub_chunks: List[str] = []
-            cur_rows: List[str] = []
-            cur_len = sum(len(l) for l in header_lines)
-
-            for row in lines[2:]:
-                if cur_len + len(row) + 1 <= max_size and cur_rows:
-                    cur_rows.append(row)
-                    cur_len += len(row) + 1
+            for is_table, block_lines in blocks:
+                if is_table:
+                    sub_chunks.extend(self._split_markdown_table(block_lines, max_size))
                 else:
-                    if cur_rows:
-                        sub_chunks.append("\n".join(header_lines + cur_rows))
-                    cur_rows = [row]
-                    cur_len = sum(len(l) for l in header_lines) + len(row)
-            if cur_rows:
-                sub_chunks.append("\n".join(header_lines + cur_rows))
+                    block_text = "\n".join(block_lines)
+                    if len(block_text) <= max_size:
+                        sub_chunks.append(block_text)
+                    else:
+                        sub_chunks.extend(self._split_prose_lines(block_lines, max_size))
             return sub_chunks or [text]
 
-        paragraphs = lines
+        return self._split_prose_lines(lines, max_size) or [text]
+
+    def _split_prose_lines(self, paragraphs: List[str], max_size: int) -> List[str]:
         sub_chunks: List[str] = []
         current = ""
 
@@ -130,13 +172,16 @@ class HierarchicalChunker:
         if current:
             sub_chunks.append(current.strip())
 
-        return sub_chunks or [text]
+        return sub_chunks
 
     def chunk_document(self, doc_id: str, doc: DocumentCreate) -> List[Dict[str, Any]]:
         """
         Chia một Document thành danh sách các Chunks kèm theo ChunkMetadata.
         Tự động áp dụng Hierarchical Chunking nếu có tiêu đề, hoặc Paragraph Chunking nếu không có.
         """
+        if doc.metadata.content_type == "image_asset":
+            return self._chunk_image_asset(doc_id, doc)
+
         text = doc.content.strip()
         lines = text.split("\n")
 
@@ -146,6 +191,50 @@ class HierarchicalChunker:
             return self._chunk_flat(doc_id, doc)
 
         return self._chunk_hierarchical(doc_id, doc, lines)
+
+    def _chunk_image_asset(self, doc_id: str, doc: DocumentCreate) -> List[Dict[str, Any]]:
+        """Build one index chunk for an image-only document so RAG retrieves the image without detailed prose."""
+        doc_title = (doc.title or "Hình ảnh Rentzy").strip()
+        raw_lines = [line.strip() for line in (doc.content or "").splitlines() if line.strip() and not line.strip().startswith("#")]
+        clean_retrieval = "\n".join(raw_lines).strip() or doc_title
+        injected = f"[Bối cảnh: {doc_title}]\n{clean_retrieval}"
+        clean_doc_uuid = doc_id.replace("-", "")[:8]
+        chunk_id = f"chk_{clean_doc_uuid}_000"
+        chunk_meta = ChunkMetadata(
+            document_id=doc_id,
+            document_title=doc_title,
+            chunk_id=chunk_id,
+            chunk_index=0,
+            total_chunks=1,
+            prev_chunk_id=None,
+            next_chunk_id=None,
+            section_title=doc_title,
+            parent_section=None,
+            heading_level=1,
+            breadcrumb=doc_title,
+            content_type="image_asset",
+            key_terms=self._extract_key_terms(f"{doc_title} {clean_retrieval}"),
+            topic=doc.metadata.topic,
+            sub_topic=doc.metadata.sub_topic,
+            target_audience=doc.metadata.target_audience,
+            status=doc.metadata.status,
+            version=doc.metadata.version,
+            effective_date=doc.metadata.effective_date,
+            updated_at=doc.metadata.updated_at,
+            approver=doc.metadata.approver,
+            source_url=doc.metadata.source_url,
+            record_id=doc.metadata.record_id,
+            question=doc.metadata.question,
+            answer=doc.metadata.answer,
+        )
+        return [{
+            "point_id": str(uuid.uuid4()),
+            "chunk_id": chunk_id,
+            "chunk_index": 0,
+            "content": injected,
+            "clean_content": clean_retrieval,
+            "metadata": chunk_meta,
+        }]
 
     def _chunk_hierarchical(self, doc_id: str, doc: DocumentCreate, lines: List[str]) -> List[Dict[str, Any]]:
         """Phân đoạn phân cấp theo Header Stack."""

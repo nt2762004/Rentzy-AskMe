@@ -71,6 +71,25 @@ class ChunkMetadata(DocumentMetadata):
     prev_chunk_id: Optional[str] = Field(default=None, description="ID của chunk liền trước")
     next_chunk_id: Optional[str] = Field(default=None, description="ID của chunk liền sau")
 
+
+class ImageChunkPreview(BaseModel):
+    chunk_index: int
+    section_title: Optional[str] = None
+    breadcrumb: Optional[str] = None
+    content_type: str = "policy_rule"
+    key_terms: List[str] = Field(default_factory=list)
+    clean_content: str
+    char_count: int
+
+
+class ImageExtractPreviewResponse(BaseModel):
+    filename: str
+    layout_type: Literal["policy_poster", "comparison_grid", "step_flow", "faq_list", "general"] = "general"
+    warnings: List[str] = Field(default_factory=list)
+    document: DocumentCreate
+    preview_chunks: List[ImageChunkPreview] = Field(default_factory=list)
+    total_chunks: int = 0
+
 class SearchFilter(BaseModel):
     status: Optional[Literal["active", "inactive"]] = Field(default="active", description="Mặc định chỉ tìm bài active")
     record_id: Optional[str] = Field(default=None, description="Lọc chính xác theo Mã nghiệp vụ")

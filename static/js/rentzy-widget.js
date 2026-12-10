@@ -96,7 +96,7 @@
      CSS INJECTION (LINK + INLINE CRITICAL FALLBACK)
      ============================================================ */
 
-  const cssHref = `${assetBaseUrl}/static/css/rentzy-widget.css?v=7.42`;
+  const cssHref = `${assetBaseUrl}/static/css/rentzy-widget.css?v=7.43`;
 
   if (!document.querySelector(`link[data-rentzy-widget-css="true"]`) && !document.querySelector(`link[href*="rentzy-widget.css"]`)) {
     const link = document.createElement("link");
@@ -986,6 +986,109 @@
         background: #8996bd !important;
         border: 1px solid #7885ad !important;
       }
+      .rw-knowledge-assets {
+        margin-top: 10px !important;
+        display: grid !important;
+        gap: 8px !important;
+      }
+      .rw-knowledge-assets-label {
+        font-size: 11px !important;
+        font-weight: 700 !important;
+        color: #6b7280 !important;
+      }
+      .rw-knowledge-assets-grid {
+        display: grid !important;
+        grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)) !important;
+        gap: 8px !important;
+      }
+      .rw-knowledge-asset-card {
+        display: flex !important;
+        flex-direction: column !important;
+        padding: 0 !important;
+        border: 1px solid #e5e7eb !important;
+        border-radius: 10px !important;
+        overflow: hidden !important;
+        background: #ffffff !important;
+        cursor: zoom-in !important;
+        text-align: left !important;
+      }
+      .rw-knowledge-asset-thumb {
+        width: 100% !important;
+        height: 110px !important;
+        object-fit: cover !important;
+        display: block !important;
+        background: #f3f4f6 !important;
+      }
+      .rw-knowledge-asset-caption {
+        padding: 6px 8px !important;
+        font-size: 11px !important;
+        font-weight: 600 !important;
+        color: #374151 !important;
+        display: flex !important;
+        justify-content: space-between !important;
+        align-items: center !important;
+        gap: 6px !important;
+      }
+      .rw-knowledge-asset-title {
+        overflow: hidden !important;
+        text-overflow: ellipsis !important;
+        white-space: nowrap !important;
+      }
+      .rw-knowledge-asset-zoom {
+        flex-shrink: 0 !important;
+        color: #d94f62 !important;
+        font-size: 10.5px !important;
+      }
+      .rw-lightbox-backdrop {
+        position: fixed !important;
+        inset: 0 !important;
+        z-index: 2147483647 !important;
+        background: rgba(17, 24, 39, 0.78) !important;
+        display: flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        padding: 18px !important;
+      }
+      .rw-lightbox-dialog {
+        position: relative !important;
+        max-width: min(92vw, 760px) !important;
+        max-height: 90vh !important;
+        background: #ffffff !important;
+        border-radius: 14px !important;
+        padding: 12px !important;
+        display: flex !important;
+        flex-direction: column !important;
+        gap: 8px !important;
+        box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35) !important;
+      }
+      .rw-lightbox-head {
+        display: flex !important;
+        align-items: center !important;
+        justify-content: space-between !important;
+        gap: 12px !important;
+      }
+      .rw-lightbox-title {
+        font-size: 13px !important;
+        font-weight: 700 !important;
+        color: #111827 !important;
+      }
+      .rw-lightbox-close {
+        border: 0 !important;
+        background: #f3f4f6 !important;
+        color: #111827 !important;
+        width: 28px !important;
+        height: 28px !important;
+        border-radius: 999px !important;
+        font-size: 18px !important;
+        line-height: 1 !important;
+        cursor: pointer !important;
+      }
+      .rw-lightbox-img {
+        max-width: 100% !important;
+        max-height: calc(90vh - 76px) !important;
+        object-fit: contain !important;
+        border-radius: 8px !important;
+      }
       @media (max-width: 360px) { .rw-contact-optional { grid-template-columns: 1fr; } }
     `;
     document.head.appendChild(styleEl);
@@ -1109,6 +1212,63 @@
     } catch (_) {
       return fallback;
     }
+  }
+
+  function resolveKnowledgeAssetUrl(rawUrl) {
+    const clean = String(rawUrl || "").trim();
+    if (!clean) return "";
+    if (/^\/api\/v1\/knowledge\/assets\/[A-Za-z0-9_-]+$/.test(clean)) {
+      const base = String(apiBaseUrl || "").replace(/\/+$/, "");
+      return `${base}${clean}`;
+    }
+    return safeHttpUrl(clean, "");
+  }
+
+  function collectKnowledgeAssets(sources) {
+    if (!Array.isArray(sources)) return [];
+    const seen = new Set();
+    const collected = [];
+    for (const src of sources) {
+      if (!src || !Array.isArray(src.asset_urls)) continue;
+      const docTitle = String(src.document_title || "Tài liệu Rentzy").trim() || "Tài liệu Rentzy";
+      for (const rawUrl of src.asset_urls) {
+        const resolved = resolveKnowledgeAssetUrl(rawUrl);
+        if (!resolved || seen.has(resolved)) continue;
+        seen.add(resolved);
+        collected.push({ url: resolved, title: docTitle });
+        if (collected.length >= 2) return collected;
+      }
+    }
+    return collected;
+  }
+
+  function openKnowledgeLightbox(url, title) {
+    closeKnowledgeLightbox();
+    const backdrop = document.createElement("div");
+    backdrop.id = "rw-knowledge-lightbox";
+    backdrop.className = "rw-lightbox-backdrop";
+    backdrop.setAttribute("role", "dialog");
+    backdrop.setAttribute("aria-modal", "true");
+    backdrop.innerHTML = `
+      <div class="rw-lightbox-dialog">
+        <div class="rw-lightbox-head">
+          <span class="rw-lightbox-title">${esc(title || "Ảnh tài liệu Rentzy")}</span>
+          <button type="button" class="rw-lightbox-close" aria-label="Đóng ảnh">×</button>
+        </div>
+        <img src="${esc(url)}" alt="${esc(title || "Ảnh tài liệu Rentzy")}" class="rw-lightbox-img" />
+      </div>
+    `;
+    const closeBtn = backdrop.querySelector(".rw-lightbox-close");
+    if (closeBtn) closeBtn.addEventListener("click", closeKnowledgeLightbox);
+    backdrop.addEventListener("click", (e) => {
+      if (e.target === backdrop) closeKnowledgeLightbox();
+    });
+    document.body.appendChild(backdrop);
+  }
+
+  function closeKnowledgeLightbox() {
+    const existing = document.getElementById("rw-knowledge-lightbox");
+    if (existing) existing.remove();
   }
 
   function now() {
@@ -1980,6 +2140,10 @@
     }
 
     document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && document.getElementById("rw-knowledge-lightbox")) {
+        closeKnowledgeLightbox();
+        return;
+      }
       if (event.key === "Escape" && isOpen) {
         if (root?.quickActionsOpen) {
           closeQuickActions(true);
@@ -1992,6 +2156,14 @@
 
 
   function handleMessagesClick(event) {
+    const assetCard = event.target.closest(".rw-knowledge-asset-card");
+    if (assetCard) {
+      const url = assetCard.getAttribute("data-knowledge-src");
+      const title = assetCard.getAttribute("data-knowledge-title") || "Tài liệu Rentzy";
+      if (url) openKnowledgeLightbox(url, title);
+      return;
+    }
+
     const uploadHero = event.target.closest("#rw-welcome-upload-hero");
     if (uploadHero) {
       const fileInput = document.getElementById("rw-file-input");
@@ -2435,12 +2607,40 @@
       `;
     }
 
+    const knowledgeAssets = collectKnowledgeAssets(data.sources);
+    let knowledgeAssetsHtml = "";
+    if (knowledgeAssets.length > 0) {
+      knowledgeAssetsHtml = `
+        <div class="rw-knowledge-assets" aria-label="Ảnh tài liệu tham khảo">
+          <div class="rw-knowledge-assets-label">Tài liệu minh họa tham khảo</div>
+          <div class="rw-knowledge-assets-grid">
+            ${knowledgeAssets.map((item) => `
+              <button
+                type="button"
+                class="rw-knowledge-asset-card"
+                data-knowledge-src="${esc(item.url)}"
+                data-knowledge-title="${esc(item.title)}"
+                title="Bấm để phóng to: ${esc(item.title)}"
+              >
+                <img src="${esc(item.url)}" alt="${esc(item.title)}" class="rw-knowledge-asset-thumb" loading="lazy" />
+                <span class="rw-knowledge-asset-caption">
+                  <span class="rw-knowledge-asset-title">${esc(item.title)}</span>
+                  <span class="rw-knowledge-asset-zoom">Phóng to ↗</span>
+                </span>
+              </button>
+            `).join("")}
+          </div>
+        </div>
+      `;
+    }
+
     let inner = `
       <div class="rw-bot-icon" aria-hidden="true">${buildMascotIconHTML(true)}</div>
       <div class="rw-msg-content">
         <div class="rw-msg-bubble">
           ${visualResultHtml}
           <div class="rw-message-text">${text}</div>
+          ${knowledgeAssetsHtml}
           ${productsHtml}
           ${recommendationProductsHtml}
     `;
@@ -2540,7 +2740,7 @@
     `;
 
     const hasVisibleResponse = Boolean(
-      replyMessage || visualResultType || productsHtml || recommendationProductsHtml ||
+      replyMessage || visualResultType || knowledgeAssetsHtml || productsHtml || recommendationProductsHtml ||
         (Array.isArray(data.actions) && data.actions.length) ||
         (Array.isArray(data.suggested_options) && data.suggested_options.length)
     );

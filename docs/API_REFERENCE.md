@@ -133,7 +133,7 @@ Response `ChatResponse` luôn cần `session_id`, `intent`, `intent_title`, `con
 | `need_clarification`, `suggested_options` | Hiển thị câu hỏi/gợi ý làm rõ |
 | `products`, `recommendation_products` | Dữ liệu sản phẩm; nhóm tham khảo không phải kết quả nhận diện |
 | `visual_result_type` | Trạng thái kết quả ảnh khi phù hợp; có thể null |
-| `sources` | Nguồn/bằng chứng có thể kèm phản hồi |
+| `sources` | Nguồn/bằng chứng có thể kèm phản hồi; mỗi mục có thể chứa `title`, `document_title`, `url` và `asset_urls[]` (URL ảnh công khai từ tài liệu active) |
 | `actions` | Thao tác UI đã được backend cho phép |
 | `handled_by` | Thành phần xử lý, phục vụ chẩn đoán; không dùng làm bằng chứng đã tạo booking |
 | `require_contact_info`, `offer_contact` | Mời thu thập liên hệ theo trạng thái backend |
@@ -254,7 +254,7 @@ Start có thể trả 409 khi đã liên kết tài khoản, 503 khi cấu hình
 
 ## 5. Quản trị knowledge
 
-Tất cả endpoint `/api/v1/knowledge/...` cần Admin bearer. Nguồn: `app/api/v1/knowledge.py`, `app/schemas/knowledge.py`.
+Tất cả endpoint `/api/v1/knowledge/...` cần Admin bearer, **ngoại trừ** `GET /api/v1/knowledge/assets/{asset_id}` là endpoint công khai phục vụ ảnh đính kèm của tài liệu đang `active`. Nguồn: `app/api/v1/knowledge.py`, `app/schemas/knowledge.py`.
 
 ### Upload và nạp mới
 
@@ -262,10 +262,13 @@ Tất cả endpoint `/api/v1/knowledge/...` cần Admin bearer. Nguồn: `app/ap
 | --- | --- | --- |
 | `POST /api/v1/knowledge/upload-docx` | Multipart `file` bắt buộc; `topic?`, `approver?` | `document_id`, `title`, `record_id`, `topic`, `sub_topic`, `version`, `updated_at`, `status`, `total_chunks`, `message` |
 | `POST /api/v1/knowledge/upload-docx-batch` | Multipart nhiều field `files`; `topic?`, `approver?` áp dụng chung | `total_files`, `successful_count`, `failed_count`, `pending_count`, `results`, `errors`, `pending`, `stopped_reason`, `resume_after`, `total_chunks_ingested`, `message` |
+| `POST /api/v1/knowledge/extract-image` | Multipart `file` bắt buộc (PNG/JPEG/WebP, ≤ 5 MiB); `topic?`, `approver?`, `hints?` | `ImageExtractPreviewResponse`: `title`, `topic`, `sub_topic`, `layout_type`, `extraction_confidence`, `warnings[]`, `full_markdown`, `chunks[]` (chưa ghi DB/Qdrant) |
+| `POST /api/v1/knowledge/upload-image` | Multipart `file` bắt buộc (PNG/JPEG/WebP, ≤ 5 MiB); `topic?`, `approver?`, `hints?` | `document_id`, `title`, `record_id`, `topic`, `sub_topic`, `version`, `updated_at`, `status`, `layout_type`, `warnings[]`, `total_chunks`, `assets[]`, `message` |
 | `POST /api/v1/knowledge/ingest` | JSON `DocumentCreate` | `DocumentResponse`: `id`, `title`, `metadata`, `created_at`, `updated_at_dt` |
+| `POST /api/v1/knowledge/ingest-with-assets` | Multipart: `document_json` (JSON `DocumentCreate` bắt buộc), `files?` (danh sách ảnh đính kèm; bắt buộc nếu `content_type=image_asset`) | `id`, `document_id`, `title`, `status`, `total_chunks`, `assets[]`, `message` |
 | `POST /api/v1/knowledge/seed-excel` | Không body | `total_ingested`, `documents`, `message`; cần file training Excel được cấp riêng |
 
-Upload Word chỉ chấp nhận tên file `.docx` không rỗng. Endpoint hiện chưa khai báo trần byte riêng như upload ảnh; cần giới hạn upload ở gateway. Không dùng giới hạn 5 MiB của ảnh để suy ra giới hạn Word.
+Upload Word chỉ chấp nhận tên file `.docx` không rỗng. Upload ảnh knowledge (`extract-image`, `upload-image`, `ingest-with-assets`) chỉ chấp nhận PNG, JPEG, WebP tối đa 5 MiB mỗi ảnh và chuẩn hóa sang WebP tối đa 1600px trước khi lưu `document_assets` trong PostgreSQL/SQLite. Khi người dùng chọn chế độ bỏ text (`content_type=image_asset`) ở màn xem trước Admin, vẫn bắt buộc đính kèm ít nhất 1 file ảnh trong `files`. Endpoint Word chưa khai báo trần byte riêng như ảnh; cần giới hạn upload ở gateway. Không dùng giới hạn 5 MiB của ảnh để suy ra giới hạn Word.
 
 Hết quota embedding ở upload đơn trả 429:
 
@@ -307,8 +310,10 @@ Metadata tùy chọn gồm `record_id`, `document_title`, `sub_topic`, `target_a
 | --- | --- | --- |
 | `POST /api/v1/knowledge/search` | JSON `query` bắt buộc, `top_k=5` trong 1–50, `filter?` | `query`, `total_results`, `results[]` |
 | `GET /api/v1/knowledge/stats` | Không | `total_documents`, `active_documents`, `inactive_documents`, `total_chunks`, `qdrant_points_count`, `collection_name` |
-| `GET /api/v1/knowledge/documents` | Query `topic?`, `status?` | Danh sách tài liệu và số chunk; hiện chưa có offset/limit |
-| `GET /api/v1/knowledge/documents/{doc_id}` | Path ID | Nội dung, metadata tài liệu, `total_chunks`, `chunks[]`; 404 nếu không có |
+| `GET /api/v1/knowledge/documents` | Query `topic?`, `status?` | Danh sách tài liệu, `total_chunks`, `total_assets`; hiện chưa có offset/limit |
+| `GET /api/v1/knowledge/documents/{doc_id}` | Path ID | Nội dung, metadata tài liệu, `total_chunks`, `chunks[]`, `assets[]` (`asset_id`, `filename`, `mime_type`, `width`, `height`, `size_bytes`, `url`, `admin_url`); 404 nếu không có |
+| `GET /api/v1/knowledge/documents/{doc_id}/assets/{asset_id}` | Path `doc_id`, `asset_id` (Admin bearer) | File ảnh nhị phân của tài liệu (kể cả `inactive`); 404 nếu không tìm thấy |
+| `GET /api/v1/knowledge/assets/{asset_id}` | Path `asset_id` (Công khai, không cần bearer) | File ảnh nhị phân cho widget; chỉ trả 200 khi tài liệu đang `active`, trả 404 nếu `inactive` hoặc đã xóa |
 
 `SearchFilter` hỗ trợ `status` (mặc định active), `record_id`, `document_id`, `topic`, `sub_topic`, `content_type`, `approver`, `version`, `source_url`. Mỗi search result có `chunk_id`, `question?`, `answer?`, `content`, `score`, `metadata` theo `ChunkMetadata`.
 
