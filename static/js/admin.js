@@ -1148,6 +1148,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   initModals();
   initCustomSelects();
   initBulkActions();
+  initReconcileQdrantListener();
 
   // Kiểm tra xác thực trước khi tải dữ liệu
   const isAuthed = await checkAdminAuth();
@@ -1378,6 +1379,34 @@ function renderDocumentsTable(docs) {
 /* ============================================================
    STATUS TOGGLE & DELETE
    ============================================================ */
+
+async function reconcileQdrantWithDb() {
+  const btn = document.getElementById("btnReconcileQdrant");
+  const originalText = btn ? btn.textContent : "↻ Đồng bộ Qdrant";
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Đang đồng bộ...";
+  }
+  try {
+    const res = await authFetch(`${API_BASE}/reconcile-qdrant`, { method: "POST" });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || "Không thể đồng bộ Qdrant");
+    showToast(data.message || "Đã đồng bộ Qdrant với cơ sở dữ liệu.", "success");
+    loadStats();
+    await loadDocuments({ silent: true, force: true });
+  } catch (err) {
+    showToast("Lỗi đồng bộ Qdrant: " + (err.message || err), "error");
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = originalText;
+    }
+  }
+}
+
+function initReconcileQdrantListener() {
+  document.getElementById("btnReconcileQdrant")?.addEventListener("click", reconcileQdrantWithDb);
+}
 
 async function toggleDocumentStatus(docId, newStatus, btnEl) {
   const originalHtml = btnEl ? btnEl.innerHTML : "";

@@ -77,7 +77,7 @@ OVERVIEW_SUB_INTENT_FOCUS: Dict[str, str] = {
         "Khách hàng hỏi về các gói Membership / Hội viên Rentzy. "
         "Dựa vào [Thông tin chính thức Rentzy], hãy phân loại và trình bày đầy đủ các gói thành viên cùng toàn bộ quyền lợi nổi bật.\n"
         "[Quy tắc phân nhóm phân cấp tự nhiên]:\n"
-        "- Tổ chức câu trả lời theo đúng các Nhóm gói chính có trong tài liệu. Mỗi nhóm chính đánh số thứ tự và in đậm trên một dòng riêng (ví dụ: '1. **Gói Bạn Thân**', '2. **Gói Hợp Tác**', '3. **Gói Thiết Kế Riêng**').\n"
+        "- Tổ chức câu trả lời theo đúng các Nhóm gói chính có trong tài liệu. Mỗi nhóm chính đánh số thứ tự và in đậm trên một dòng riêng (ví dụ: '1. **Tên nhóm gói 1**', '2. **Tên nhóm gói 2**').\n"
         "- Bên dưới mỗi nhóm chính, liệt kê chi tiết từng gói con bằng dấu gạch đầu dòng con thụt lề (`  - Gói...: ...`).\n"
         "- [Quy tắc loại bỏ mục dẫn dắt trùng lặp]: Nếu trong tài liệu xuất hiện mục chỉ mang tính ghi chú dẫn dắt, không có mức giá độc lập (ví dụ mục ghi 'Gói Special' chuyển tiếp sang các gói thiết kế theo nhu cầu), hãy LOẠI BỎ mục đó để tránh trùng lặp với nhóm Gói Thiết Kế Riêng đã liệt kê riêng biệt.\n"
         "- [Quy tắc trích xuất số liệu kiệt cùng]: Đối với từng gói con, BẮT BUỘC phải trích xuất đầy đủ tất cả các thông số có trong bảng quyền lợi tài liệu: tỷ lệ % giảm giá trên giá thuê gốc, giá trị voucher tặng kèm, chính sách miễn cọc, quyền lợi mượn phụ kiện, số ngày hỗ trợ du lịch (nếu có) và thời hạn sử dụng gói. TUYỆT ĐỐI KHÔNG tóm tắt sơ sài hoặc bỏ sót các số liệu này khi tài liệu có bảng chi tiết.\n"

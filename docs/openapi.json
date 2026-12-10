@@ -1252,6 +1252,71 @@
         ]
       }
     },
+    "/api/v1/knowledge/reconcile-qdrant": {
+      "post": {
+        "tags": [
+          "Knowledge Base"
+        ],
+        "summary": "Đồng bộ trạng thái và dọn vector thừa giữa PostgreSQL và Qdrant Cloud",
+        "description": "Đối chiếu toàn bộ vector trên Qdrant Cloud với bảng documents trong PostgreSQL.",
+        "operationId": "reconcile_qdrant_with_db_api_v1_knowledge_reconcile_qdrant_post",
+        "parameters": [
+          {
+            "name": "dry_run",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Chỉ kiểm tra chênh lệch, không ghi đè hoặc xóa trên Qdrant",
+              "default": false,
+              "title": "Dry Run"
+            },
+            "description": "Chỉ kiểm tra chênh lệch, không ghi đè hoặc xóa trên Qdrant"
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "AdminBearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/knowledge/documents/{doc_id}/status": {
       "put": {
         "tags": [

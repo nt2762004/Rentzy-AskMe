@@ -68,6 +68,46 @@ class IngestionService:
         return False
 
     @staticmethod
+    def _doc_ids_filter(doc_ids: Sequence[str]) -> Optional[models.Filter]:
+        clean_ids = list(dict.fromkeys(str(doc_id) for doc_id in doc_ids if doc_id))
+        if not clean_ids:
+            return None
+        match = (
+            models.MatchValue(value=clean_ids[0])
+            if len(clean_ids) == 1
+            else models.MatchAny(any=clean_ids)
+        )
+        return models.Filter(must=[models.FieldCondition(key="document_id", match=match)])
+
+    def _find_qdrant_point_ids_by_doc_ids(self, doc_ids: Sequence[str]) -> List[str]:
+        """Collect all Qdrant point IDs carrying matching document_id payloads."""
+        doc_filter = self._doc_ids_filter(doc_ids)
+        if doc_filter is None or not hasattr(self.client, "scroll"):
+            return []
+        found: List[str] = []
+        offset = None
+        try:
+            while True:
+                page, offset = self.client.scroll(
+                    collection_name=settings.QDRANT_COLLECTION_NAME,
+                    scroll_filter=doc_filter,
+                    offset=offset,
+                    limit=200,
+                    with_payload=False,
+                    with_vectors=False,
+                )
+                for point in page:
+                    pid = getattr(point, "id", None)
+                    if pid:
+                        found.append(str(pid))
+                if offset is None:
+                    break
+        except Exception as exc:
+            if not self._is_qdrant_not_found(exc):
+                logger.warning("[KnowledgeQdrant:ScrollByDocSkipped] error=%s", exc)
+        return list(dict.fromkeys(found))
+
+    @staticmethod
     def _is_qdrant_not_found(exc: Exception) -> bool:
         """Return True when Qdrant rejects a call because points or collection are missing (404)."""
         if isinstance(exc, UnexpectedResponse) and getattr(exc, "status_code", None) == 404:
@@ -181,6 +221,9 @@ class IngestionService:
                     )
                     if point_id
                 ]
+                old_point_ids = list(dict.fromkeys(
+                    old_point_ids + self._find_qdrant_point_ids_by_doc_ids([existing_doc.id])
+                ))
 
         db_doc = Document(
             id=doc_id,
@@ -325,6 +368,9 @@ class IngestionService:
             for chunk in db.query(DocumentChunk).filter(DocumentChunk.document_id == doc_id).all()
             if chunk.qdrant_point_id
         ]
+        point_ids = list(dict.fromkeys(
+            point_ids + self._find_qdrant_point_ids_by_doc_ids([doc_id])
+        ))
         updated_ids = self._set_payload_existing(point_ids, {"status": new_status})
         try:
             db_doc.status = new_status
@@ -353,7 +399,10 @@ class IngestionService:
         previous_status = db_doc.status
 
         chunks = db.query(DocumentChunk).filter(DocumentChunk.document_id == doc_id).all()
-        point_ids = list(dict.fromkeys(c.qdrant_point_id for c in chunks if c.qdrant_point_id))
+        point_ids = list(dict.fromkeys(
+            [c.qdrant_point_id for c in chunks if c.qdrant_point_id]
+            + self._find_qdrant_point_ids_by_doc_ids([doc_id])
+        ))
 
         cleanup_job = None
         active_point_ids = self._set_payload_existing(point_ids, {"status": "inactive"})
@@ -408,7 +457,10 @@ class IngestionService:
         documents = db.query(Document).filter(Document.id.in_(doc_ids)).all()
         document_status = {document.id: document.status for document in documents}
         chunks = db.query(DocumentChunk).filter(DocumentChunk.document_id.in_(doc_ids)).all()
-        point_ids = list(dict.fromkeys(c.qdrant_point_id for c in chunks if c.qdrant_point_id))
+        point_ids = list(dict.fromkeys(
+            [c.qdrant_point_id for c in chunks if c.qdrant_point_id]
+            + self._find_qdrant_point_ids_by_doc_ids(doc_ids)
+        ))
         restore_groups: Dict[str, List[str]] = {}
         for chunk in chunks:
             if chunk.qdrant_point_id:
@@ -610,7 +662,10 @@ class IngestionService:
         else:
             # Nếu chỉ đổi metadata (status, topic...), cập nhật payload các điểm hiện có
             chunks = db.query(DocumentChunk).filter(DocumentChunk.document_id == doc_id).all()
-            point_ids = [c.qdrant_point_id for c in chunks]
+            point_ids = list(dict.fromkeys(
+                [c.qdrant_point_id for c in chunks if c.qdrant_point_id]
+                + self._find_qdrant_point_ids_by_doc_ids([doc_id])
+            ))
             if point_ids:
                 payload_patch = {}
                 if doc_update.status is not None:
@@ -652,6 +707,85 @@ class IngestionService:
             "total_chunks": total_chunks,
             "qdrant_points_count": qdrant_points,
             "collection_name": settings.QDRANT_COLLECTION_NAME,
+        }
+
+    def reconcile_qdrant_with_db(self, db: Session, *, dry_run: bool = False) -> Dict[str, Any]:
+        """Synchronize Qdrant point statuses and prune orphan points against PostgreSQL."""
+        docs = db.query(Document.id, Document.status).all()
+        db_status_by_id = {row.id: row.status for row in docs}
+        active_docs = sum(1 for st in db_status_by_id.values() if st == "active")
+        inactive_docs = len(db_status_by_id) - active_docs
+
+        total_points = 0
+        orphan_ids: List[str] = []
+        updates_by_status: Dict[str, List[str]] = {"active": [], "inactive": []}
+        offset = None
+
+        try:
+            while True:
+                page, offset = self.client.scroll(
+                    collection_name=settings.QDRANT_COLLECTION_NAME,
+                    offset=offset,
+                    limit=200,
+                    with_payload=True,
+                    with_vectors=False,
+                )
+                for point in page:
+                    total_points += 1
+                    pid = getattr(point, "id", None)
+                    if not pid:
+                        continue
+                    payload = getattr(point, "payload", None) or {}
+                    doc_id = str(payload.get("document_id") or "")
+                    if not doc_id or doc_id not in db_status_by_id:
+                        orphan_ids.append(str(pid))
+                        continue
+                    target_status = db_status_by_id[doc_id]
+                    current_status = payload.get("status")
+                    if current_status != target_status and target_status in updates_by_status:
+                        updates_by_status[target_status].append(str(pid))
+                if offset is None:
+                    break
+        except Exception as exc:
+            if self._is_qdrant_not_found(exc):
+                return {
+                    "collection_name": settings.QDRANT_COLLECTION_NAME,
+                    "collection_missing": True,
+                    "total_qdrant_points": 0,
+                    "active_documents": active_docs,
+                    "inactive_documents": inactive_docs,
+                    "synced_to_active": 0,
+                    "synced_to_inactive": 0,
+                    "orphan_points_deleted": 0,
+                    "dry_run": dry_run,
+                    "message": "Qdrant collection chưa tồn tại, chưa cần đồng bộ.",
+                }
+            raise
+
+        if not dry_run:
+            for target_status, point_ids in updates_by_status.items():
+                for start in range(0, len(point_ids), 200):
+                    self._set_payload_existing(point_ids[start:start + 200], {"status": target_status})
+            for start in range(0, len(orphan_ids), 200):
+                self._delete_qdrant_points(orphan_ids[start:start + 200], raise_on_error=True)
+
+        synced_active = len(updates_by_status["active"])
+        synced_inactive = len(updates_by_status["inactive"])
+        deleted_orphans = len(orphan_ids)
+        return {
+            "collection_name": settings.QDRANT_COLLECTION_NAME,
+            "collection_missing": False,
+            "total_qdrant_points": total_points,
+            "active_documents": active_docs,
+            "inactive_documents": inactive_docs,
+            "synced_to_active": synced_active,
+            "synced_to_inactive": synced_inactive,
+            "orphan_points_deleted": deleted_orphans,
+            "dry_run": dry_run,
+            "message": (
+                f"Đã đồng bộ Qdrant: {synced_inactive} point -> inactive, "
+                f"{synced_active} point -> active, xóa {deleted_orphans} vector thừa."
+            ),
         }
 
     @staticmethod
@@ -709,6 +843,37 @@ class IngestionService:
         }
 
 
+def load_document_status_map(db: Session, document_ids: Sequence[str]) -> tuple[Dict[str, str], bool]:
+    """Return authoritative PostgreSQL statuses for document_ids and whether any docs exist."""
+    clean_ids = list(dict.fromkeys(str(doc_id) for doc_id in document_ids if doc_id))
+    has_any_docs = db.query(Document.id).limit(1).first() is not None
+    if not clean_ids:
+        return {}, has_any_docs
+    rows = (
+        db.query(Document.id, Document.status)
+        .filter(Document.id.in_(clean_ids))
+        .all()
+    )
+    return {row.id: row.status for row in rows}, has_any_docs
+
+
+def is_document_allowed_by_db(
+    document_id: str,
+    status_by_id: Dict[str, str],
+    has_any_docs: bool,
+    *,
+    expected_status: str = "active",
+) -> bool:
+    """Reject chunks whose document is non-active in DB or orphaned in a populated DB."""
+    if not document_id:
+        return not has_any_docs
+    if document_id in status_by_id:
+        return status_by_id[document_id] == expected_status
+    if has_any_docs:
+        return False
+    return expected_status == "active"
+
+
 def enrich_sources_with_active_assets(sources: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Attach active PostgreSQL/SQLite image URLs onto RAG source items without breaking replies on DB errors."""
     doc_ids = list(dict.fromkeys(str(s.get("document_id") or "") for s in sources if s.get("document_id")))
@@ -738,15 +903,49 @@ def build_rag_facts_and_sources(
     *,
     include_doc_prefix: bool = False,
 ) -> tuple[List[str], List[Dict[str, Any]]]:
-    """Build RAG facts and sources, replacing image-only chunk text with safe visual guidance."""
-    sources: List[Dict[str, Any]] = []
+    """Build RAG facts and sources, filtering non-active DB documents and attaching active assets."""
+    doc_ids = list(dict.fromkeys(
+        str(getattr(item.metadata, "document_id", "") or "")
+        for item in results
+        if getattr(item.metadata, "document_id", None)
+    ))
+    status_by_id: Dict[str, str] = {}
+    has_any_docs = False
+    asset_urls_by_doc: Dict[str, List[str]] = {}
+    if doc_ids:
+        try:
+            from app.db.postgres import SessionLocal
+
+            asset_db = SessionLocal()
+            try:
+                status_by_id, has_any_docs = load_document_status_map(asset_db, doc_ids)
+                active_ids = [
+                    doc_id
+                    for doc_id in doc_ids
+                    if is_document_allowed_by_db(doc_id, status_by_id, has_any_docs, expected_status="active")
+                ]
+                asset_urls_by_doc = IngestionService.list_active_asset_urls_by_document_ids(
+                    asset_db, active_ids
+                )
+            finally:
+                asset_db.close()
+        except Exception as exc:
+            logger.warning("[KnowledgeRag:DbFilterSkipped] error=%s", type(exc).__name__)
+
+    facts: List[str] = []
+    filtered_sources: List[Dict[str, Any]] = []
     for item in results:
+        doc_id = str(getattr(item.metadata, "document_id", "") or "")
+        if has_any_docs or doc_id in status_by_id:
+            if not is_document_allowed_by_db(doc_id, status_by_id, has_any_docs, expected_status="active"):
+                continue
+
         document_title = (
             getattr(item.metadata, "document_title", None)
             or getattr(item.metadata, "document_id", None)
             or "Tài liệu Rentzy"
         ).replace("\n", " ").strip()[:160]
-        sources.append({
+        src = {
             "chunk_id": item.chunk_id,
             "document_id": item.metadata.document_id,
             "document_title": document_title,
@@ -754,14 +953,8 @@ def build_rag_facts_and_sources(
             "score": item.score,
             "source_url": item.metadata.source_url,
             "content_type": getattr(item.metadata, "content_type", None),
-        })
-
-    enrich_sources_with_active_assets(sources)
-
-    facts: List[str] = []
-    filtered_sources: List[Dict[str, Any]] = []
-    for item, src in zip(results, sources):
-        document_title = src["document_title"]
+            "asset_urls": asset_urls_by_doc.get(doc_id, []),
+        }
         if getattr(item.metadata, "content_type", None) == "image_asset":
             if not src.get("asset_urls"):
                 continue

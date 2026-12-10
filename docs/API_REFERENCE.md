@@ -327,6 +327,7 @@ Chi tiết chunk có breadcrumb, section/parent/heading, key terms, liên kết 
 | `PUT /api/v1/knowledge/documents/{doc_id}` | JSON `DocumentUpdate`, chỉ gửi trường cần đổi | `document_id`, `title`, `topic`, `sub_topic`, `status`, `version`, `updated_at`, `total_chunks`, `message` |
 | `DELETE /api/v1/knowledge/documents/{doc_id}` | Path ID | `document_id`, `cleanup_status`, `message` |
 | `POST /api/v1/knowledge/documents/batch-delete` | JSON `{"document_ids":["<id>"]}`; ít nhất một ID | `deleted_count`, `deleted_ids`, `cleanup_status`, `message` |
+| `POST /api/v1/knowledge/reconcile-qdrant` | Query `dry_run=false` | `collection_name`, `total_qdrant_points`, `active_documents`, `inactive_documents`, `synced_to_active`, `synced_to_inactive`, `orphan_points_deleted`, `dry_run`, `message` |
 
 `DocumentUpdate` có các trường tùy chọn: `title`, `content`, `status`, `topic`, `sub_topic`, `record_id`, `question`, `answer`, `source_url`, `updated_at`, `approver`, `version`, `breadcrumb`, `content_type`. Đổi nội dung/tiêu đề sẽ phân đoạn và tạo embedding lại; đổi metadata cập nhật payload tương ứng.
 

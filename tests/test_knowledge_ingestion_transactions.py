@@ -360,3 +360,147 @@ def test_status_update_still_fails_on_non_404_qdrant_error(monkeypatch, db_sessi
         service.update_document_status(db_session, doc.id, "inactive")
 
     assert db_session.query(Document).filter_by(id=doc.id).one().status == "active"
+
+
+def test_status_sync_by_doc_id_and_reconcile_qdrant(monkeypatch, db_session):
+    from qdrant_client.http import models
+
+    class ScrollableFakeQdrant(FakeQdrant):
+        def scroll(self, *, collection_name, scroll_filter=None, offset=None, limit=200, **_kwargs):
+            assert collection_name
+            target_ids = None
+            if scroll_filter and getattr(scroll_filter, "must", None):
+                for cond in scroll_filter.must:
+                    if cond.key == "document_id":
+                        if hasattr(cond.match, "value") and cond.match.value is not None:
+                            target_ids = {str(cond.match.value)}
+                        elif hasattr(cond.match, "any") and cond.match.any is not None:
+                            target_ids = {str(v) for v in cond.match.any}
+            matched = [
+                pt for pt in self.points.values()
+                if target_ids is None or str((pt.payload or {}).get("document_id") or "") in target_ids
+            ]
+            return matched[:limit], None
+
+    qdrant = ScrollableFakeQdrant()
+    service = IngestionService(qdrant)
+    monkeypatch.setattr(
+        "app.services.ingestion.embedding_service.generate_embeddings_batch",
+        _fake_vectors,
+    )
+
+    doc_keep = service.ingest_document(db_session, _doc(record_id="DOC-REC-1", title="Active Doc"))
+    doc_off = service.ingest_document(db_session, _doc(record_id="DOC-REC-2", title="Inactive Doc"))
+
+    # Add a stray point for doc_off (not tracked in DocumentChunk) plus an orphan point for a deleted doc.
+    qdrant.points["stray-point-1"] = models.PointStruct(
+        id="stray-point-1",
+        vector=[1.0, 0.0, 0.0],
+        payload={"document_id": doc_off.id, "status": "active", "content": "stray inactive chunk"},
+    )
+    qdrant.points["orphan-point-1"] = models.PointStruct(
+        id="orphan-point-1",
+        vector=[1.0, 0.0, 0.0],
+        payload={"document_id": "deleted-doc-id", "status": "active", "content": "orphan chunk"},
+    )
+
+    # Toggle doc_off -> inactive must also flip stray-point-1 via document_id scroll lookup.
+    service.update_document_status(db_session, doc_off.id, "inactive")
+    assert qdrant.points["stray-point-1"].payload["status"] == "inactive"
+
+    # Simulate Qdrant status drift on doc_keep and doc_off, then run reconcile_qdrant_with_db.
+    for chunk in db_session.query(DocumentChunk).filter_by(document_id=doc_off.id).all():
+        qdrant.points[chunk.qdrant_point_id].payload["status"] = "active"
+    for chunk in db_session.query(DocumentChunk).filter_by(document_id=doc_keep.id).all():
+        qdrant.points[chunk.qdrant_point_id].payload["status"] = "inactive"
+
+    dry_summary = service.reconcile_qdrant_with_db(db_session, dry_run=True)
+    assert dry_summary["synced_to_inactive"] >= 1
+    assert dry_summary["synced_to_active"] >= 1
+    assert dry_summary["orphan_points_deleted"] == 1
+    assert "orphan-point-1" in qdrant.points
+
+    summary = service.reconcile_qdrant_with_db(db_session, dry_run=False)
+    assert summary["orphan_points_deleted"] == 1
+    assert "orphan-point-1" not in qdrant.points
+    for chunk in db_session.query(DocumentChunk).filter_by(document_id=doc_off.id).all():
+        assert qdrant.points[chunk.qdrant_point_id].payload["status"] == "inactive"
+    for chunk in db_session.query(DocumentChunk).filter_by(document_id=doc_keep.id).all():
+        assert qdrant.points[chunk.qdrant_point_id].payload["status"] == "active"
+
+
+def test_search_knowledge_and_rag_facts_block_inactive_and_orphan_db_docs(monkeypatch):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app.models.document import Base, Document
+    from app.schemas.knowledge import SearchFilter, SearchRequest
+    from app.services.ingestion import build_rag_facts_and_sources
+    from app.services.search import KnowledgeSearchService
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    TestSession = sessionmaker(bind=engine, expire_on_commit=False)
+    db = TestSession()
+    try:
+        db.add_all([
+            Document(
+                id="doc-active", title="Gói thuê ưu đãi mới", content="Gói 3.900.000",
+                topic="Gói thành viên", source_url="https://rentzy.vn/new",
+                updated_at="2026-12-10", approver="Rentzy", version="1.0", status="active",
+            ),
+            Document(
+                id="doc-inactive", title="Gói Bạn Thân cũ", content="Gói 2.990.000",
+                topic="Gói thành viên", source_url="https://rentzy.vn/old",
+                updated_at="2026-11-01", approver="Rentzy", version="1.0", status="inactive",
+            ),
+        ])
+        db.commit()
+    finally:
+        db.close()
+
+    monkeypatch.setattr("app.db.postgres.SessionLocal", TestSession)
+    monkeypatch.setattr("app.services.search.embedding_service.generate_embedding", lambda _q: [0.1, 0.2, 0.3])
+
+    def _point(pid, doc_id, title, content):
+        return SimpleNamespace(
+            id=pid,
+            score=0.95,
+            payload={
+                "document_id": doc_id,
+                "document_title": title,
+                "chunk_index": 0,
+                "content": content,
+                "topic": "Gói thành viên",
+                "source_url": "",
+                "updated_at": "2026-12-10",
+                "approver": "Rentzy",
+                "status": "active",
+            },
+        )
+
+    stale_points = [
+        _point("p-inactive", "doc-inactive", "Gói Bạn Thân cũ", "Gói 2.990.000đ cũ đã tắt"),
+        _point("p-orphan", "doc-deleted", "Gói đã xóa", "Nội dung cũ đã xóa"),
+        _point("p-active", "doc-active", "Gói thuê ưu đãi mới", "Gói 3.900.000đ đang hiệu lực"),
+    ]
+
+    class StaleQdrant:
+        def query_points(self, **_kwargs):
+            return SimpleNamespace(points=stale_points)
+
+        def scroll(self, **kwargs):
+            target = next(c.match.value for c in kwargs["scroll_filter"].must if c.key == "document_id")
+            return ([pt for pt in stale_points if pt.payload["document_id"] == target], None)
+
+    svc = KnowledgeSearchService(qdrant_client=StaleQdrant())
+    res = svc.search_knowledge(SearchRequest(query="các gói membership", top_k=1, filter=SearchFilter(status="active")))
+    assert [item.metadata.document_id for item in res.results] == ["doc-active"]
+    assert svc.get_document_chunks("doc-inactive") == []
+    assert svc.get_document_chunks("doc-deleted") == []
+
+    raw_items = [svc._point_to_item(pt) for pt in stale_points]
+    facts, sources = build_rag_facts_and_sources(raw_items, include_doc_prefix=True)
+    assert len(facts) == 1
+    assert "Gói 3.900.000đ" in facts[0]
+    assert [s["document_id"] for s in sources] == ["doc-active"]
+    engine.dispose()

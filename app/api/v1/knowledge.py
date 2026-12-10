@@ -550,6 +550,15 @@ def get_knowledge_stats(db: Session = Depends(get_db)):
     return ingestion_service.get_collection_stats(db)
 
 
+@router.post("/reconcile-qdrant", summary="Đồng bộ trạng thái và dọn vector thừa giữa PostgreSQL và Qdrant Cloud")
+def reconcile_qdrant_with_db(
+    dry_run: bool = Query(default=False, description="Chỉ kiểm tra chênh lệch, không ghi đè hoặc xóa trên Qdrant"),
+    db: Session = Depends(get_db),
+):
+    """Đối chiếu toàn bộ vector trên Qdrant Cloud với bảng documents trong PostgreSQL."""
+    return ingestion_service.reconcile_qdrant_with_db(db, dry_run=dry_run)
+
+
 @router.put("/documents/{doc_id}/status", summary="Cập nhật trạng thái Active/Inactive của tài liệu")
 def update_document_status(doc_id: str, new_status: str = Query(..., pattern="^(active|inactive)$"), db: Session = Depends(get_db)):
     """Cập nhật trạng thái tài liệu trong Postgres và đồng bộ tức thì trên Qdrant Cloud."""

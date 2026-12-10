@@ -104,7 +104,7 @@ def retrieve_overview_knowledge_node(state: OverviewAgentState) -> Dict[str, Any
     # with unrelated prices and vouchers for every membership question.
     search_query = state["message"]
     if sub_intent == "membership_info":
-        search_query = f"{state['message']} quyền lợi gói hội viên Rentzy Bạn Thân Hợp Tác Thiết Kế Riêng"
+        search_query = f"{state['message']} gói thành viên ưu đãi quyền lợi điều kiện Rentzy"
 
     search_req = SearchRequest(
         query=search_query,
