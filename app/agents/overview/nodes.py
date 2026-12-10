@@ -57,7 +57,7 @@ def analyze_overview_query_node(state: OverviewAgentState) -> Dict[str, Any]:
         "bao nhiêu gói", "gói bạn thân", "gói hợp tác", "gói thiết kế riêng", "quyền lợi gói",
         "dc2990", "dc3990", "dc6990", "dc9990"
     ]) or (
-        "gói" in msg and any(kw in msg for kw in ["nào", "bao nhiêu", "giá", "triệu", "ưu đãi", "đặc quyền", "dưới", "trên", "hơn"])
+        "gói" in msg and any(kw in msg for kw in ["nào", "khác", "nữa", "bao nhiêu", "giá", "triệu", "ưu đãi", "đặc quyền", "dưới", "trên", "hơn"])
     ):
         sub_intent = "membership_info"
     # 7. Showroom & thử đồ
@@ -162,6 +162,11 @@ def generate_overview_response_node(state: OverviewAgentState) -> Dict[str, Any]
         from app.services.reply_writer import render_node_evidence
         result = generate_overview_response_node({**state, "collect_evidence": True})
         return render_node_evidence(state, result, agent="overview")
+    from app.services.consultation_flow import (
+        has_recent_membership_reply,
+        is_asking_other_membership_options,
+    )
+
     chunks = list(state.get("retrieved_chunks") or [])
     sub_intent = state.get("sub_intent", "general")
     backend_facts = []
@@ -169,15 +174,34 @@ def generate_overview_response_node(state: OverviewAgentState) -> Dict[str, Any]
         backend_facts = [{"showroom_address": SHOWROOM_ADDRESS, "hotline": HOTLINE_NUMBER}]
     elif sub_intent in {"brand_intro", "business_model"}:
         backend_facts = [{"service": "Rentzy là dịch vụ cho thuê thời trang và trang phục tại TP. Hồ Chí Minh"}]
+
+    asking_other_options = (
+        sub_intent == "membership_info"
+        and is_asking_other_membership_options(str(state.get("message") or ""))
+    )
+    reply_evidence: Dict[str, Any] = {
+        "kind": "overview", "sub_intent": sub_intent,
+        "status": "found" if chunks or backend_facts else "no_evidence",
+        "backend_facts": backend_facts, "knowledge_chunks": chunks,
+        "referenced_products": list(state.get("referenced_products") or []),
+        "sources": state.get("sources") or [],
+    }
+    if asking_other_options:
+        history = state.get("chat_history")
+        if not history and state.get("session_id"):
+            try:
+                from app.services.session import session_service
+
+                history = session_service.get_session(state["session_id"]).messages
+            except Exception:
+                history = []
+        reply_evidence["asking_other_options"] = True
+        reply_evidence["other_packages_available"] = False
+        reply_evidence["already_answered_recently"] = has_recent_membership_reply(history)
+
     return {
         "reply_message": "",
-        "reply_evidence": {
-            "kind": "overview", "sub_intent": sub_intent,
-            "status": "found" if chunks or backend_facts else "no_evidence",
-            "backend_facts": backend_facts, "knowledge_chunks": chunks,
-            "referenced_products": list(state.get("referenced_products") or []),
-            "sources": state.get("sources") or [],
-        },
+        "reply_evidence": reply_evidence,
         "sources": state.get("sources") or [], "suggest_sales": False,
         "suggested_options": None, "need_clarification": False,
         "handled_by": "overview_agent",
