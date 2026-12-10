@@ -96,7 +96,7 @@
      CSS INJECTION (LINK + INLINE CRITICAL FALLBACK)
      ============================================================ */
 
-  const cssHref = `${assetBaseUrl}/static/css/rentzy-widget.css?v=7.31`;
+  const cssHref = `${assetBaseUrl}/static/css/rentzy-widget.css?v=7.42`;
 
   if (!document.querySelector(`link[data-rentzy-widget-css="true"]`) && !document.querySelector(`link[href*="rentzy-widget.css"]`)) {
     const link = document.createElement("link");
@@ -234,6 +234,8 @@
         .rw-quick-actions-panel,
         .rw-quick-action,
         .rw-quick-toggle svg,
+        .rw-header-actions button.rw-is-loading svg,
+        .rw-btn-spinner,
         #rentzy-widget-root .rw-launcher-tooltip,
         #rentzy-widget-root .rw-tooltip-emoji,
         #rentzy-widget-root .rw-tooltip-shimmer::before {
@@ -525,8 +527,28 @@
         transform: translateY(12px) !important;
         transition: opacity 220ms ease, transform 220ms ease, visibility 0s linear 220ms !important;
       }
-      .rw-quick-toggle--mobile {
-        display: none !important;
+      .rw-quick-toggle {
+        display: flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        flex: 0 0 36px !important;
+        width: 36px !important;
+        height: 36px !important;
+        border: 1px solid #e5e5e5 !important;
+        border-radius: 10px !important;
+        background: #ffffff !important;
+        color: #934224 !important;
+        cursor: pointer !important;
+        transition: background-color 150ms ease, border-color 150ms ease !important;
+      }
+      .rw-quick-toggle:hover {
+        border-color: #d77250 !important;
+        background: #fff6f0 !important;
+      }
+      .rw-quick-toggle svg {
+        width: 18px !important;
+        height: 18px !important;
+        transition: transform 200ms ease !important;
       }
       .rw-quick-actions-panel--open {
         opacity: 1 !important;
@@ -563,20 +585,6 @@
       .rw-quick-toggle:focus-visible {
         outline: 2px solid #934224 !important;
         outline-offset: 2px !important;
-      }
-      @media (max-width: 768px) {
-        .rw-quick-toggle--mobile {
-          display: flex !important;
-          align-items: center !important;
-          justify-content: center !important;
-          flex: 0 0 36px !important;
-          width: 36px !important;
-          height: 36px !important;
-          border: 1px solid #e5e5e5 !important;
-          border-radius: 10px !important;
-          background: #ffffff !important;
-          color: #934224 !important;
-        }
       }
       .rw-quick-replies {
         display: flex !important;
@@ -875,6 +883,109 @@
       .rw-contact-actions button { padding: 7px 10px; border: 1px solid #bd7157; border-radius: 8px; background: white; }
       .rw-contact-actions button[type="submit"] { background: #bd7157; color: white; }
       .rw-contact-error { color: #9d3029; font-size: 12px; }
+      .rw-session-banner {
+        flex-direction: column !important;
+        align-items: flex-start !important;
+        gap: 8px !important;
+        width: calc(100% - 24px) !important;
+        max-width: none !important;
+        margin: 8px 12px !important;
+        padding: 10px 12px !important;
+        box-sizing: border-box !important;
+        border-radius: 12px !important;
+      }
+      .rw-session-banner p {
+        margin: 0 !important;
+      }
+      .rw-session-action-btn {
+        display: inline-flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        min-height: 34px !important;
+        padding: 7px 14px !important;
+        border: 1px solid #dfad91 !important;
+        border-radius: 999px !important;
+        background: #fff6f0 !important;
+        color: #633b2d !important;
+        font: 600 12px/1.3 "Plus Jakarta Sans", Arial, sans-serif !important;
+        cursor: pointer !important;
+        transition: background 160ms ease, border-color 160ms ease, transform 160ms ease !important;
+      }
+      .rw-session-action-btn:hover:not(:disabled) {
+        border-color: #bd5938 !important;
+        background: #f7ddcc !important;
+      }
+      .rw-session-action-btn--primary {
+        border-color: transparent !important;
+        background: linear-gradient(135deg, #bd5938 0%, #934224 100%) !important;
+        color: #ffffff !important;
+        box-shadow: 0 2px 8px rgba(147, 66, 36, 0.22) !important;
+      }
+      .rw-session-action-btn--primary:hover:not(:disabled) {
+        border-color: transparent !important;
+        background: linear-gradient(135deg, #934224 0%, #7d361c 100%) !important;
+        transform: translateY(-1px) !important;
+      }
+      .rw-session-action-btn:focus-visible {
+        outline: 2px solid #934224 !important;
+        outline-offset: 2px !important;
+      }
+      .rw-session-action-btn:disabled {
+        opacity: 0.55 !important;
+        cursor: not-allowed !important;
+        transform: none !important;
+      }
+      @keyframes rw-spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+      .rw-header-actions button.rw-is-loading {
+        background: #fff4ef !important;
+        color: #934224 !important;
+        cursor: wait !important;
+      }
+      .rw-header-actions button.rw-is-loading svg {
+        animation: rw-spin 0.8s linear infinite !important;
+      }
+      .rw-session-action-btn.rw-is-loading {
+        gap: 8px !important;
+        opacity: 0.88 !important;
+        cursor: wait !important;
+      }
+      .rw-btn-spinner {
+        width: 13px !important;
+        height: 13px !important;
+        flex: none !important;
+        box-sizing: border-box !important;
+        border: 2px solid currentColor !important;
+        border-right-color: transparent !important;
+        border-radius: 50% !important;
+        animation: rw-spin 0.75s linear infinite !important;
+      }
+      .rw-product-availability-row {
+        display: flex !important;
+        margin: 0 0 6px !important;
+      }
+      .rw-product-availability {
+        display: inline-flex !important;
+        align-items: center !important;
+        padding: 2px 7px !important;
+        border-radius: 999px !important;
+        font-size: 9.5px !important;
+        font-weight: 700 !important;
+        line-height: 1.3 !important;
+      }
+      .rw-availability-available {
+        color: #237a4b !important;
+        background: #edf9f2 !important;
+        border: 1px solid #bfe6cf !important;
+      }
+      .rw-availability-coming_soon {
+        color: #ffffff !important;
+        background: #8996bd !important;
+        border: 1px solid #7885ad !important;
+      }
       @media (max-width: 360px) { .rw-contact-optional { grid-template-columns: 1fr; } }
     `;
     document.head.appendChild(styleEl);
@@ -1246,6 +1357,7 @@
       progressKind: { state: true },
       progressStatus: { state: true },
       sending: { state: true },
+      resetting: { state: true },
       historyPending: { state: true },
       serverStatus: { state: true },
       contactFormVisible: { state: true },
@@ -1259,12 +1371,12 @@
       super();
       this.chatOpen = false;
       this.quickActionsOpen = false;
-      this.quickActionsPinned = false;
       this.messageItems = [buildWelcomeHTML()];
       this.attachmentPreview = null;
       this.progressKind = null;
       this.progressStatus = "Đang tìm kiếm thông tin mẫu trang phục...";
       this.sending = false;
+      this.resetting = false;
       this.historyPending = false;
       this.serverStatus = "checking";
       this.contactFormVisible = false;
@@ -1431,8 +1543,11 @@
               </div>
             </div>
             <div class="rw-header-actions">
-              <button id="rw-btn-reset" type="button" title="Bắt đầu cuộc trò chuyện mới"
-                aria-label="Bắt đầu cuộc trò chuyện mới" ?disabled=${this.sending || this.contactSubmitting}>
+              <button id="rw-btn-reset" class=${this.resetting ? "rw-is-loading" : ""} type="button"
+                title=${this.resetting ? "Đang làm mới cuộc trò chuyện..." : "Bắt đầu cuộc trò chuyện mới"}
+                aria-label=${this.resetting ? "Đang làm mới cuộc trò chuyện" : "Bắt đầu cuộc trò chuyện mới"}
+                aria-busy=${String(this.resetting)}
+                ?disabled=${this.sending || this.resetting || this.contactSubmitting}>
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>
               </button>
               <button id="rw-btn-close" type="button" title="Đóng chat" aria-label="Đóng cửa sổ tư vấn">
@@ -1447,11 +1562,23 @@
             ${this.renderContactForm()}
           </main>
           ${this.sessionNotice ? html`
-            <div class="rw-msg rw-msg-error" role="alert">
+            <div class="rw-msg rw-msg-error rw-session-banner" role="alert">
               <p>${this.sessionNotice}</p>
-              <button id=${this.sessionExpired ? "rw-session-new" : "rw-session-retry"} type="button"
-                ?disabled=${this.sending || this.contactSubmitting || this.historyPending}>
-                ${this.sessionExpired ? "Bắt đầu cuộc trò chuyện mới" : "Thử tải lại lịch sử"}
+              <button
+                class=${[
+                  "rw-session-action-btn",
+                  this.sessionExpired ? "rw-session-action-btn--primary" : "",
+                  (this.sessionExpired ? this.resetting : this.historyPending) ? "rw-is-loading" : ""
+                ].filter(Boolean).join(" ")}
+                id=${this.sessionExpired ? "rw-session-new" : "rw-session-retry"} type="button"
+                aria-busy=${String(this.sessionExpired ? this.resetting : this.historyPending)}
+                ?disabled=${this.sending || this.resetting || this.contactSubmitting || this.historyPending}>
+                ${(this.sessionExpired ? this.resetting : this.historyPending)
+                  ? html`<span class="rw-btn-spinner" aria-hidden="true"></span>`
+                  : nothing}
+                <span>${this.sessionExpired
+                  ? (this.resetting ? "Đang tạo cuộc trò chuyện mới..." : "Bắt đầu cuộc trò chuyện mới")
+                  : (this.historyPending ? "Đang tải lại lịch sử..." : "Thử tải lại lịch sử")}</span>
               </button>
             </div>` : nothing}
           <div class="rw-footer-container" id="rw-footer-container">
@@ -1474,7 +1601,7 @@
               </div>` : nothing}
             <div class="rw-footer">
               <input type="file" id="rw-file-input" accept="image/png,image/jpeg,image/webp,image/jpg" hidden />
-              <button class="rw-quick-toggle rw-quick-toggle--mobile" id="rw-quick-toggle-mobile"
+              <button class="rw-quick-toggle" id="rw-quick-toggle-mobile"
                 type="button" aria-label=${this.quickActionsOpen ? "Đóng thao tác nhanh" : "Mở thao tác nhanh"}
                 aria-expanded=${String(this.quickActionsOpen)} aria-controls="rw-quick-actions-panel">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
@@ -1675,49 +1802,31 @@
      EVENT LISTENERS SETUP
      ============================================================ */
 
-  let suppressQuickActionsOnInputFocus = false;
-
-  function focusInputWithoutQuickActions(input = document.getElementById("rw-input")) {
-    if (!input) return;
-    suppressQuickActionsOnInputFocus = true;
-    try {
-      input.focus();
-    } finally {
-      suppressQuickActionsOnInputFocus = false;
-    }
-  }
-
   function closeQuickActions(restoreFocus = false) {
     const root = widgetRoot();
     if (!root || !root.quickActionsOpen) return;
-    root.quickActionsPinned = false;
     root.quickActionsOpen = false;
     if (restoreFocus) {
       root.updateComplete.then(() => {
-        if (window.matchMedia("(max-width: 768px)").matches) {
-          document.getElementById("rw-quick-toggle-mobile")?.focus();
-        } else {
-          focusInputWithoutQuickActions();
-        }
+        document.getElementById("rw-quick-toggle-mobile")?.focus();
       });
     }
   }
 
-  function openQuickActions(pinned = false) {
+  function openQuickActions() {
     const root = widgetRoot();
     if (!root) return;
-    root.quickActionsPinned = root.quickActionsPinned || pinned;
     root.quickActionsOpen = true;
   }
 
   function toggleQuickActions() {
     const root = widgetRoot();
     if (!root) return;
-    if (root.quickActionsOpen && root.quickActionsPinned) {
+    if (root.quickActionsOpen) {
       closeQuickActions();
       return;
     }
-    openQuickActions(true);
+    openQuickActions();
   }
 
   function handleQuickActionClick(button) {
@@ -1734,7 +1843,7 @@
     }
 
     if (focusCameFromKeyboard) {
-      widgetRoot()?.updateComplete.then(() => focusInputWithoutQuickActions());
+      widgetRoot()?.updateComplete.then(() => document.getElementById("rw-input")?.focus());
     }
   }
 
@@ -1790,38 +1899,8 @@
       });
     }
 
-    const quickRegion = document.getElementById("rw-footer-container");
     const quickPanel = document.getElementById("rw-quick-actions-panel");
-    let hoverCloseTimer = null;
-    const cancelHoverClose = () => {
-      if (hoverCloseTimer !== null) window.clearTimeout(hoverCloseTimer);
-      hoverCloseTimer = null;
-    };
-    const scheduleHoverClose = () => {
-      cancelHoverClose();
-      if (!root?.quickActionsPinned) {
-        hoverCloseTimer = window.setTimeout(() => {
-          if (!root?.quickActionsPinned && !quickRegion?.matches(":hover") &&
-            !quickPanel?.matches(":hover") && !quickPanel?.contains(document.activeElement)) {
-            closeQuickActions();
-          }
-          hoverCloseTimer = null;
-        }, 240);
-      }
-    };
-    if (quickRegion) {
-      quickRegion.addEventListener("pointerenter", () => {
-        if (isOpen && window.matchMedia("(min-width: 769px) and (hover: hover) and (pointer: fine)").matches) {
-          cancelHoverClose();
-          openQuickActions();
-        }
-      });
-      quickRegion.addEventListener("pointerleave", scheduleHoverClose);
-    }
-
     if (quickPanel) {
-      quickPanel.addEventListener("pointerenter", cancelHoverClose);
-      quickPanel.addEventListener("pointerleave", scheduleHoverClose);
       let touchStartY = null;
       quickPanel.addEventListener("touchstart", (event) => {
         touchStartY = event.touches[0]?.clientY ?? null;
@@ -1835,18 +1914,11 @@
     document.addEventListener("pointerdown", (event) => {
       if (!root?.quickActionsOpen) return;
       if (!event.target.closest("#rw-quick-actions-panel, .rw-quick-toggle")) {
-        cancelHoverClose();
         closeQuickActions();
       }
     });
 
     if (input) {
-      input.addEventListener("focus", () => {
-        if (!suppressQuickActionsOnInputFocus && isOpen &&
-          window.matchMedia("(min-width: 769px)").matches) {
-          openQuickActions();
-        }
-      });
       input.addEventListener("keydown", (event) => {
         if (event.key === "Enter" && !event.shiftKey) {
           event.preventDefault();
@@ -1972,7 +2044,7 @@
       const root = widgetRoot();
       if (root) root.attachmentPreview = { url: selectedImageDataUrl, name: file.name };
       const input = document.getElementById("rw-input");
-      focusInputWithoutQuickActions(input);
+      input?.focus();
     };
     reader.readAsDataURL(file);
   }
@@ -2052,7 +2124,7 @@
     hideTooltip();
     window.setTimeout(() => {
       const input = document.getElementById("rw-input");
-      focusInputWithoutQuickActions(input);
+      input?.focus();
     }, 180);
   }
 
@@ -2075,9 +2147,11 @@
      ============================================================ */
 
   async function resetChat() {
-    if (isSending || widgetRoot()?.contactSubmitting) return;
+    const rootAtStart = widgetRoot();
+    if (isSending || rootAtStart?.resetting || rootAtStart?.contactSubmitting) return;
 
     closeQuickActions();
+    if (rootAtStart) rootAtStart.resetting = true;
     setSending(true);
 
     try {
@@ -2116,12 +2190,14 @@
       if (input) {
         input.value = "";
         input.style.height = "36px";
-        focusInputWithoutQuickActions(input);
+        input.focus();
       }
     } catch (error) {
       console.warn("[RentzyWidget:ResetFailed]", error);
       appendServiceError(sessionFailureMessage(error, "Chưa xác nhận được việc làm mới. Nội dung cũ vẫn được giữ; bạn thử lại sau nhé."));
     } finally {
+      const currentRoot = widgetRoot();
+      if (currentRoot) currentRoot.resetting = false;
       setSending(false);
     }
   }
@@ -2225,6 +2301,75 @@
     appendRenderedMessage(`<div class="rw-msg rw-msg-error" role="alert">${esc(message)}</div>`);
   }
 
+  function resolveAvailabilityStatus(product) {
+    if (product?.availability_status === "coming_soon" || product?.is_coming === true) {
+      return "coming_soon";
+    }
+    if (product?.availability_status === "available" || product?.is_coming === false) {
+      return "available";
+    }
+    return null;
+  }
+
+  function renderAvailabilityBadge(product) {
+    const status = resolveAvailabilityStatus(product);
+    if (!status) return "";
+    const label = status === "coming_soon" ? "Hàng sắp về" : "Có sẵn";
+    return `<div class="rw-product-availability-row"><span class="rw-product-availability rw-availability-${status}">${label}</span></div>`;
+  }
+
+  function renderProductCard(p, { isRecommendation = false } = {}) {
+    const rentalPrice = Number(p.rental_price);
+    const hasRentalPrice = p.rental_price != null && Number.isFinite(rentalPrice) && rentalPrice >= 0;
+    const priceFormatted = hasRentalPrice ? `${rentalPrice.toLocaleString("vi-VN")}đ` : "Xem giá";
+    const sizes = Array.isArray(p.available_sizes) && p.available_sizes.length > 0
+      ? p.available_sizes.join(", ")
+      : null;
+    const detailUrl = safeHttpUrl(p.product_detail_url, "https://rentzy.vn");
+    const imgUrl = safeHttpUrl(p.primary_image_url);
+    const availabilityStatus = resolveAvailabilityStatus(p);
+    const availabilityHtml = renderAvailabilityBadge(p);
+    const cardClasses = [
+      "rw-product-card",
+      isRecommendation ? "rw-recommendation-card" : "",
+      availabilityStatus === "coming_soon" ? "rw-product-card--coming" : "",
+    ].filter(Boolean).join(" ");
+
+    let badgeText = "Gợi ý tham khảo";
+    let badgeClass = "rw-product-match-badge rw-recommendation-badge";
+    if (!isRecommendation) {
+      const scorePercent = p.similarity_score ? Math.round(p.similarity_score * 100) : null;
+      badgeText = p.match_type === "exact"
+        ? (scorePercent !== null ? `${scorePercent}% khớp mẫu` : "Đúng mẫu")
+        : (scorePercent !== null ? `${scorePercent}% tương đồng` : "Mẫu tương tự");
+      badgeClass = "rw-product-match-badge";
+    }
+    const reasonHtml = isRecommendation
+      ? `<div class="rw-product-reason">${esc(p.recommendation_reason || "Thiết kế khác tại Rentzy")}</div>`
+      : "";
+
+    return `
+      <div class="${cardClasses}">
+        <div class="rw-product-img-wrap">
+          <img src="${esc(imgUrl)}" alt="${esc(p.name)}" class="rw-product-img" loading="lazy" />
+          <span class="${badgeClass}">${esc(badgeText)}</span>
+        </div>
+        <div class="rw-product-details">
+          <h4 class="rw-product-title" title="${esc(p.name)}">${esc(p.name)}</h4>
+          ${availabilityHtml}
+          <div class="rw-product-meta">
+            <span class="rw-product-price">${priceFormatted}</span>
+            ${sizes ? `<span class="rw-product-size">Size: ${esc(sizes)}</span>` : ""}
+          </div>
+          ${reasonHtml}
+          <a href="${esc(detailUrl)}" target="_blank" rel="noopener noreferrer" class="rw-product-link-btn">
+            Xem chi tiết ↗
+          </a>
+        </div>
+      </div>
+    `;
+  }
+
   function appendBotResponse(data) {
     hideVisualProgress();
     hideTyping();
@@ -2272,41 +2417,7 @@
     ) {
       productsHtml = `
         <div class="rw-product-cards-carousel">
-          ${data.products
-          .map((p) => {
-            const rentalPrice = Number(p.rental_price);
-            const priceFormatted = p.rental_price != null && Number.isFinite(rentalPrice) && rentalPrice >= 0
-              ? rentalPrice.toLocaleString("vi-VN") + "đ"
-              : "Xem giá";
-            const sizes = Array.isArray(p.available_sizes) && p.available_sizes.length > 0
-              ? p.available_sizes.join(", ")
-              : null;
-            const scorePercent = p.similarity_score ? Math.round(p.similarity_score * 100) : null;
-            const matchScore = p.match_type === "exact"
-              ? (scorePercent !== null ? `${scorePercent}% khớp mẫu` : "Đúng mẫu")
-              : (scorePercent !== null ? `${scorePercent}% tương đồng` : "Mẫu tương tự");
-            const detailUrl = safeHttpUrl(p.product_detail_url, "https://rentzy.vn");
-            const imgUrl = safeHttpUrl(p.primary_image_url);
-            return `
-                <div class="rw-product-card">
-                  <div class="rw-product-img-wrap">
-                    <img src="${esc(imgUrl)}" alt="${esc(p.name)}" class="rw-product-img" loading="lazy" />
-                    <span class="rw-product-match-badge">${esc(matchScore)}</span>
-                  </div>
-                  <div class="rw-product-details">
-                    <h4 class="rw-product-title" title="${esc(p.name)}">${esc(p.name)}</h4>
-                    <div class="rw-product-meta">
-                      <span class="rw-product-price">${priceFormatted}</span>
-                      ${sizes ? `<span class="rw-product-size">Size: ${esc(sizes)}</span>` : ""}
-                    </div>
-                    <a href="${esc(detailUrl)}" target="_blank" rel="noopener noreferrer" class="rw-product-link-btn">
-                      Xem chi tiết ↗
-                    </a>
-                  </div>
-                </div>
-              `;
-          })
-          .join("")}
+          ${data.products.map((p) => renderProductCard(p)).join("")}
         </div>
       `;
     }
@@ -2319,37 +2430,7 @@
     ) {
       recommendationProductsHtml = `
         <div class="rw-product-cards-carousel rw-recommendation-cards" aria-label="Sản phẩm tham khảo tại Rentzy">
-          ${data.recommendation_products
-          .map((p) => {
-            const rentalPrice = Number(p.rental_price);
-            const hasRentalPrice = p.rental_price != null && Number.isFinite(rentalPrice) && rentalPrice >= 0;
-            const priceFormatted = hasRentalPrice ? `${rentalPrice.toLocaleString("vi-VN")}đ` : "Xem giá";
-            const sizes = Array.isArray(p.available_sizes) && p.available_sizes.length > 0
-              ? p.available_sizes.join(", ")
-              : null;
-            const detailUrl = safeHttpUrl(p.product_detail_url, "https://rentzy.vn");
-            const imgUrl = safeHttpUrl(p.primary_image_url);
-            return `
-                <div class="rw-product-card rw-recommendation-card">
-                  <div class="rw-product-img-wrap">
-                    <img src="${esc(imgUrl)}" alt="${esc(p.name)}" class="rw-product-img" loading="lazy" />
-                    <span class="rw-product-match-badge rw-recommendation-badge">Gợi ý tham khảo</span>
-                  </div>
-                  <div class="rw-product-details">
-                    <h4 class="rw-product-title" title="${esc(p.name)}">${esc(p.name)}</h4>
-                    <div class="rw-product-meta">
-                      <span class="rw-product-price">${priceFormatted}</span>
-                      ${sizes ? `<span class="rw-product-size">Size: ${esc(sizes)}</span>` : ""}
-                    </div>
-                    <div class="rw-product-reason">${esc(p.recommendation_reason || "Thiết kế khác tại Rentzy")}</div>
-                    <a href="${esc(detailUrl)}" target="_blank" rel="noopener noreferrer" class="rw-product-link-btn">
-                      Xem chi tiết ↗
-                    </a>
-                  </div>
-                </div>
-              `;
-          })
-          .join("")}
+          ${data.recommendation_products.map((p) => renderProductCard(p, { isRecommendation: true })).join("")}
         </div>
       `;
     }
@@ -2515,6 +2596,8 @@
         ? "Chưa xác nhận được kết quả gửi tin. Nội dung vẫn được giữ; bạn kiểm tra hội thoại trước khi gửi lại nhé."
         : "Chưa kết nối được với phiên chat. Nội dung vẫn được giữ; bạn thử lại sau nhé."));
     } finally {
+      const currentRoot = widgetRoot();
+      if (currentRoot) currentRoot.resetting = false;
       setSending(false);
     }
   }
@@ -2600,10 +2683,17 @@
     if (!file || isSending || widgetRoot()?.contactSubmitting) return;
 
     const root = widgetRoot();
+    const savedPreview = root?.attachmentPreview || (
+      (dataUrl || selectedImageDataUrl)
+        ? { url: dataUrl || selectedImageDataUrl, name: file.name }
+        : null
+    );
+    if (root) root.attachmentPreview = null;
     setSending(true);
     let baselineMessageCount = null;
     let timeoutId = null;
     let previewObjectUrl = null;
+    let keepPreviewObjectUrl = false;
     let optimisticIndex = null;
     let requestSent = false;
 
@@ -2655,6 +2745,14 @@
         appendBotResponse(recoveredResponse);
         clearSubmittedDraft(text, file);
       } else {
+        if (root && selectedImageFile === file) {
+          let restoreUrl = savedPreview?.url || dataUrl || selectedImageDataUrl;
+          if (!restoreUrl) {
+            restoreUrl = previewObjectUrl || (previewObjectUrl = URL.createObjectURL(file));
+            keepPreviewObjectUrl = true;
+          }
+          root.attachmentPreview = { url: restoreUrl, name: savedPreview?.name || file.name };
+        }
         const isTimeout = err && (
           err.name === "AbortError" ||
           String(err).toLowerCase().includes("timeout") ||
@@ -2667,7 +2765,7 @@
       }
     } finally {
       clearTimeout(timeoutId);
-      if (previewObjectUrl) URL.revokeObjectURL(previewObjectUrl);
+      if (previewObjectUrl && !keepPreviewObjectUrl) URL.revokeObjectURL(previewObjectUrl);
       hideVisualProgress();
       setSending(false);
     }

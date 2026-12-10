@@ -42,6 +42,16 @@ def _duration_days(value: Any) -> Optional[int]:
     return days if 1 <= days <= 365 and str(value).strip() == str(days) else None
 
 
+def _availability_status(source: Dict[str, Any]) -> Optional[str]:
+    raw_status = source.get("availability_status")
+    if raw_status in {"available", "coming_soon"}:
+        return raw_status
+    raw_coming = source.get("is_coming")
+    if isinstance(raw_coming, bool):
+        return "coming_soon" if raw_coming else "available"
+    return None
+
+
 def _text(value: Any, *, limit: int = 1200) -> Optional[str]:
     if not isinstance(value, str):
         return None
@@ -65,6 +75,12 @@ def build_product_facts(
             "fields": list(fields),
             "displayed_at": _display_time(product.get("displayed_at")),
         }
+        current_availability = _availability_status(detail)
+        displayed_availability = _availability_status(product)
+        if current_availability is not None or "availability" in fields:
+            row["availability_current"] = current_availability
+        if displayed_availability is not None or "availability" in fields:
+            row["availability_displayed"] = displayed_availability
         if "brand" in fields:
             row["brand"] = _text(detail.get("brand_name") or detail.get("brand") or product.get("brand_name") or product.get("brand"), limit=160)
         if "category" in fields:

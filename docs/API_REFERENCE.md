@@ -205,7 +205,7 @@ Response `VisualSearchResponse` gồm `session_id`, `intent`, `intent_title`, `r
 | `total_found` | Số thẻ nhận diện trong response tại lúc dựng kết quả; không phải tổng catalog và không bao gồm toàn bộ nhóm tham khảo |
 | `image_url` | Hiện là null trong luồng endpoint xử lý ảnh trong bộ nhớ |
 
-`ProductCard` gồm `product_id`, `name`, `category`, `rental_price`, `similarity_score`; các trường bổ sung: `color`, `brand_price`, `available_sizes`, `primary_image_url`, `product_detail_url`, `status`, `description`, `rerank_reason`, `brand_name`, `match_type`. `match_type` có thể là `exact`, `same_design_variant`, `catalog_visual_match` hoặc null. `RecommendationProductCard` thêm `recommendation_reason`.
+`ProductCard` gồm `product_id`, `name`, `category`, `rental_price`, `similarity_score`; các trường bổ sung: `color`, `brand_price`, `available_sizes`, `primary_image_url`, `product_detail_url`, `status`, `description`, `rerank_reason`, `brand_name`, `match_type`, `is_coming`, `availability_status`. `match_type` có thể là `exact`, `same_design_variant`, `catalog_visual_match` hoặc null; `is_coming` là boolean hoặc null (`true` nếu hàng sắp về); `availability_status` có thể là `available`, `coming_soon` hoặc null. `RecommendationProductCard` thêm `recommendation_reason`.
 
 Không coi `similarity_score` là xác suất hoặc lời hứa còn hàng theo ngày thuê. Một response 200 vẫn có thể mang `reply_error` hoặc `visual_search_issue`; frontend phải xét nội dung thay vì chỉ xét HTTP.
 

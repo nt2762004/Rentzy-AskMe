@@ -82,7 +82,7 @@ TOOL_REGISTRY = ToolRegistry(
             handler=handle_visual_catalog_search,
             allowed_sources=frozenset({"internal"}),
             category="internal",
-            timeout_seconds=30.0,
+            timeout_seconds=120.0,
         ),
         ToolDefinition(
             name="offer_visual_contact",

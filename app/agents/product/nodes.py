@@ -5,7 +5,6 @@ Execution nodes for Product Agent sub-graph.
 import logging
 import re
 import warnings
-from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
 warnings.filterwarnings("ignore")
 
@@ -54,16 +53,9 @@ def _catalog_product_detail(product_id: Any) -> Optional[Dict[str, Any]]:
 
 def _hydrate_display_sizes(*groups: List[Dict[str, Any]]) -> None:
     """Enrich only cards actually shown, without changing visual identity/ranking."""
-    cards = [card for group in groups for card in group]
-    ids = list(dict.fromkeys(str(card.get("product_id") or "") for card in cards))
-    ids = [product_id for product_id in ids if product_id.isdecimal()]
-    if not ids:
-        return
-    with ThreadPoolExecutor(max_workers=min(4, len(ids))) as executor:
-        details = dict(zip(ids, executor.map(_catalog_product_detail, ids)))
-    for card in cards:
-        detail = details.get(str(card.get("product_id") or ""))
-        card["available_sizes"] = list(detail.get("available_sizes") or []) if detail else []
+    from app.services.visual_catalog_pipeline import hydrate_product_cards
+
+    hydrate_product_cards(*groups, fetch_detail=_catalog_product_detail)
 
 
 def _product_size_reply(state: ProductAgentState) -> Dict[str, Any]:
@@ -696,13 +688,20 @@ def generate_product_response_node(state: ProductAgentState) -> Dict[str, Any]:
     if state.get("operation_type") == "visual_tool":
         products = list(tool_data.get("products") or [])
         recommendations = list(tool_data.get("recommendation_products") or [])
-        status = tool_data.get("visual_result_type") or (
-            "unavailable" if tool_result.get("status") != "success" else "no_confident_match"
-        )
+        raw_result_type = tool_data.get("visual_result_type")
+        if raw_result_type in {"exact_match", "similar_match", "no_confident_match"}:
+            visual_result_type = raw_result_type
+        elif tool_result.get("status") != "success":
+            visual_result_type = None
+        else:
+            visual_result_type = "no_confident_match"
+        visual_search_issue = tool_data.get("visual_search_issue")
+        if tool_result.get("status") != "success" and not visual_search_issue:
+            visual_search_issue = "processing_unavailable"
         evidence = {
             "kind": "visual_search",
-            "status": status,
-            "visual_search_issue": tool_data.get("visual_search_issue"),
+            "status": visual_result_type or "unavailable",
+            "visual_search_issue": visual_search_issue,
             "is_fashion_image": tool_data.get("is_fashion_image"),
             "products": products,
             "recommendation_products": recommendations,
@@ -714,8 +713,8 @@ def generate_product_response_node(state: ProductAgentState) -> Dict[str, Any]:
             "suggest_sales": False, "suggested_options": None,
             "need_clarification": False, "handled_by": "product_agent",
             "actions": tool_result.get("ui_actions") or [],
-            "visual_result_type": status,
-            "visual_search_issue": tool_data.get("visual_search_issue"),
+            "visual_result_type": visual_result_type,
+            "visual_search_issue": visual_search_issue,
         }
     if state.get("operation_type") == "catalog_tool" and sub_intent == "product_search":
         products = list(tool_data.get("products") or [])
@@ -825,6 +824,8 @@ def generate_product_response_node(state: ProductAgentState) -> Dict[str, Any]:
                         rentzy_product.get("match_type")
                         or ("exact" if rentzy_product.get("is_exact_design_match") else "catalog_visual_match")
                     ),
+                    "is_coming": None,
+                    "availability_status": None,
                 })
             if visual_result_type is None and products:
                 visual_result_type = (
@@ -887,6 +888,8 @@ def generate_product_response_node(state: ProductAgentState) -> Dict[str, Any]:
                         "rerank_reason": None,
                         "match_type": None,
                         "recommendation_reason": recommendation.get("recommendation_reason") or "Thiết kế tham khảo từ catalog Rentzy",
+                        "is_coming": None,
+                        "availability_status": None,
                     })
                 log_agent_event(
                     logger, "tool_result", "visual_recommendations_loaded",

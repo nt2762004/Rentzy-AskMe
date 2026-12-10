@@ -47,7 +47,7 @@ def handle_visual_catalog_search(
             response_code="TOOL_PROVIDER_UNAVAILABLE",
             provider="catalog_visual_pipeline",
             data={
-                "visual_result_type": "unavailable",
+                "visual_result_type": None,
                 "visual_search_issue": "processing_unavailable",
                 "products": [],
                 "recommendation_products": [],

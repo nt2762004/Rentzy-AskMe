@@ -16,7 +16,7 @@ def test_widget_preserves_session_drafts_and_requires_explicit_restart(tmp_path)
     get state() { return { SESSION_ID, SESSION_TOKEN, historyLoaded, sessionExpired, selectedImageFile }; },
     set historyLoaded(value) { historyLoaded = value; },
     set image(file) { selectedImageFile = file; selectedImageDataUrl = "data:image/png;base64,aA=="; },
-    loadChatHistoryIfNeeded, sendMessage, sendVisualSearch, submitContactForm, resetChat,
+    loadChatHistoryIfNeeded, sendMessage, sendVisualSearch, submitContactForm, resetChat, openChat,
     get root() { return widgetRoot(); }
   };
   async function initialize() {''')
@@ -26,6 +26,7 @@ window.apiMode = "ok";
 window.apiCalls = [];
 window.createFails = false;
 window.createdSessions = 0;
+window.sessionGate = null;
 window.fetch = async (url, options = {}) => {
   const path = new URL(url, location.href).pathname;
   apiCalls.push({ path, options });
@@ -33,6 +34,7 @@ window.fetch = async (url, options = {}) => {
   let body = { session_id: "original", session_token: "original-token", chat_history: [], reply_message: "reply", accepted: true };
   if (path.endsWith("/ready")) return new Response(JSON.stringify({status: "ready"}));
   if (path.endsWith("/session")) {
+    if (window.sessionGate) await window.sessionGate.promise;
     if (createFails) status = 503;
     body = { session_id: `session-${++createdSessions}`, session_token: `token-${createdSessions}` };
   } else if (apiMode === "network") throw new TypeError("offline");
@@ -90,7 +92,13 @@ window.fetch = async (url, options = {}) => {
     apiMode = "expired";
     await p.sendMessage("draft question");
     await p.root.updateComplete;
-    check(p.state.sessionExpired && document.getElementById("rw-session-new"), "Expired session has no explicit restart");
+    const sessionNewBtn = document.getElementById("rw-session-new");
+    const sessionBanner = sessionNewBtn?.closest(".rw-session-banner");
+    check(p.state.sessionExpired && sessionNewBtn && sessionBanner, "Expired session has no styled restart banner");
+    const btnStyle = getComputedStyle(sessionNewBtn);
+    const bannerStyle = getComputedStyle(sessionBanner);
+    check(bannerStyle.flexDirection === "column", "Session banner is not column layout");
+    check(btnStyle.borderRadius === "999px" && btnStyle.color === "rgb(255, 255, 255)", "Restart button is missing themed style");
     check(p.state.SESSION_ID === original && document.getElementById("old-history"), "401 erased existing conversation");
     createFails = true;
     await p.resetChat();
@@ -98,13 +106,182 @@ window.fetch = async (url, options = {}) => {
     check(document.getElementById("old-history") && phone.value === "0901234567", "Failed restart erased history/form");
     createFails = false;
     apiMode = "ok";
-    await p.resetChat();
+    let releaseSession;
+    window.sessionGate = { promise: new Promise((resolve) => { releaseSession = resolve; }) };
+    const resetPromise = p.resetChat();
     await p.root.updateComplete;
+    const resetIconBtn = document.getElementById("rw-btn-reset");
+    const activeSessionNewBtn = document.getElementById("rw-session-new");
+    check(p.root.resetting && resetIconBtn?.classList.contains("rw-is-loading") && resetIconBtn.getAttribute("aria-busy") === "true", "Header reset button missing loading state");
+    check(activeSessionNewBtn?.classList.contains("rw-is-loading") && activeSessionNewBtn.querySelector(".rw-btn-spinner") && activeSessionNewBtn.getAttribute("aria-busy") === "true", "Restart button missing loading spinner");
+    releaseSession();
+    window.sessionGate = null;
+    await resetPromise;
+    await p.root.updateComplete;
+    check(!p.root.resetting && !resetIconBtn?.classList.contains("rw-is-loading"), "Header reset button stayed in loading state");
     check(p.state.SESSION_ID !== original && !p.state.sessionExpired, "Explicit restart failed");
     check(!document.getElementById("old-history") && !p.state.selectedImageFile && input.value === "", "Successful restart did not reset view");
     input.value = "successful message";
     await p.sendMessage("successful message");
     check(input.value === "", "Successful send did not clear draft");
+    p.openChat();
+    await new Promise(resolve => setTimeout(resolve, 250));
+    await p.root.updateComplete;
+    check(document.activeElement === input, "Opening widget did not auto-focus text input");
+    check(!p.root.quickActionsOpen, "Opening widget/focusing input should not open quick actions");
+    const footerContainer = document.getElementById("rw-footer-container");
+    footerContainer.dispatchEvent(new Event("pointerenter"));
+    input.dispatchEvent(new Event("focus"));
+    await p.root.updateComplete;
+    check(!p.root.quickActionsOpen, "Hovering footer or focusing input opened quick actions");
+    const quickToggle = document.getElementById("rw-quick-toggle-mobile");
+    check(quickToggle && getComputedStyle(quickToggle).display === "flex", "Quick toggle button is not visible");
+    quickToggle.click();
+    await p.root.updateComplete;
+    check(p.root.quickActionsOpen && quickToggle.getAttribute("aria-expanded") === "true", "Toggle click did not open quick actions");
+    quickToggle.click();
+    await p.root.updateComplete;
+    check(!p.root.quickActionsOpen && quickToggle.getAttribute("aria-expanded") === "false", "Second toggle click did not close quick actions");
+    document.getElementById("result").textContent = "PASS";
+  } catch (error) { document.getElementById("result").textContent = "FAIL: " + error.stack; }
+})();
+'''
+    routes = {
+        "/": ('<!doctype html><meta charset="utf-8"><pre id="result">PENDING</pre>'
+               '<script src="/bootstrap.js"></script><script src="/static/js/rentzy-widget.js"></script>'
+               '<script src="/checks.js"></script>', "text/html; charset=utf-8"),
+        "/bootstrap.js": (bootstrap, "text/javascript; charset=utf-8"),
+        "/checks.js": (checks, "text/javascript; charset=utf-8"),
+        "/static/js/rentzy-widget.js": (source, "text/javascript; charset=utf-8"),
+        "/static/vendor/lit-all.min.js": ((root / "static/vendor/lit-all.min.js").read_bytes(), "text/javascript"),
+        "/static/css/rentzy-widget.css": ((root / "static/css/rentzy-widget.css").read_bytes(), "text/css"),
+    }
+    run_browser_page(tmp_path, routes)
+
+
+def test_widget_renders_independent_product_availability_badges(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    source = (root / "static/js/rentzy-widget.js").read_text(encoding="utf-8")
+    source = source.replace("import(litCdnUrl)", "import(litLocalUrl)")
+    source = source.replace("  async function initialize() {", r'''
+  window.widgetProbe = {
+    appendBotResponse,
+    get root() { return widgetRoot(); }
+  };
+  async function initialize() {''')
+    bootstrap = r'''
+window.RENTZY_API_URL = location.origin;
+window.fetch = async (url) => {
+  const path = new URL(url, location.href).pathname;
+  if (path.endsWith("/ready")) return new Response(JSON.stringify({status: "ready"}));
+  if (path.endsWith("/session")) return new Response(JSON.stringify({session_id: "s-avail", session_token: "t-avail"}));
+  return new Response(JSON.stringify({chat_history: []}));
+};
+'''
+    checks = r'''
+(async () => {
+  function check(condition, message) { if (!condition) throw new Error(message); }
+  while (!window.widgetProbe || !widgetProbe.root) await new Promise(resolve => setTimeout(resolve, 1));
+  await widgetProbe.root.updateComplete;
+  try {
+    widgetProbe.appendBotResponse({
+      visual_result_type: "similar_match",
+      reply_message: "Mình tìm thấy các mẫu gần giống ảnh bạn gửi.",
+      products: [
+        { product_id: "1", name: "Đầm Có Sẵn", rental_price: 300000, available_sizes: ["M"], similarity_score: 0.88, is_coming: false, availability_status: "available" },
+        { product_id: "2", name: "Đầm Sắp Về", rental_price: 450000, available_sizes: ["S"], similarity_score: 0.84, is_coming: true, availability_status: "coming_soon" }
+      ],
+      recommendation_products: [
+        { product_id: "3", name: "Gợi Ý Sắp Về", rental_price: 500000, available_sizes: ["L"], similarity_score: 0.70, is_coming: true, recommendation_reason: "Gợi ý tương đồng" },
+        { product_id: "4", name: "Gợi Ý Chưa Rõ", rental_price: 550000, available_sizes: [], similarity_score: 0.65, is_coming: null, availability_status: null, recommendation_reason: "Gợi ý tương đồng" }
+      ]
+    });
+    await widgetProbe.root.updateComplete;
+    const cards = Array.from(document.querySelectorAll(".rw-product-card"));
+    check(cards.length === 4, "Expected 4 rendered product cards, got " + cards.length);
+    const badgeText = (card) => card.querySelector(".rw-product-availability")?.textContent?.trim() || null;
+    check(badgeText(cards[0]) === "Có sẵn", "Card 0 missing Có sẵn badge");
+    check(cards[0].querySelector(".rw-availability-available") !== null, "Card 0 missing available class");
+    check(badgeText(cards[1]) === "Hàng sắp về", "Card 1 missing Hàng sắp về badge");
+    check(cards[1].querySelector(".rw-availability-coming_soon") !== null, "Card 1 missing coming_soon class");
+    check(badgeText(cards[2]) === "Hàng sắp về", "Rec card 2 missing Hàng sắp về badge");
+    check(badgeText(cards[3]) === null, "Rec card 3 with null status should not render availability badge");
+    document.getElementById("result").textContent = "PASS";
+  } catch (error) { document.getElementById("result").textContent = "FAIL: " + error.stack; }
+})();
+'''
+    routes = {
+        "/": ('<!doctype html><meta charset="utf-8"><pre id="result">PENDING</pre>'
+               '<script src="/bootstrap.js"></script><script src="/static/js/rentzy-widget.js"></script>'
+               '<script src="/checks.js"></script>', "text/html; charset=utf-8"),
+        "/bootstrap.js": (bootstrap, "text/javascript; charset=utf-8"),
+        "/checks.js": (checks, "text/javascript; charset=utf-8"),
+        "/static/js/rentzy-widget.js": (source, "text/javascript; charset=utf-8"),
+        "/static/vendor/lit-all.min.js": ((root / "static/vendor/lit-all.min.js").read_bytes(), "text/javascript"),
+        "/static/css/rentzy-widget.css": ((root / "static/css/rentzy-widget.css").read_bytes(), "text/css"),
+    }
+    run_browser_page(tmp_path, routes)
+
+
+def test_widget_hides_image_preview_while_sending_and_restores_on_error(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    source = (root / "static/js/rentzy-widget.js").read_text(encoding="utf-8")
+    source = source.replace("import(litCdnUrl)", "import(litLocalUrl)")
+    source = source.replace("  async function initialize() {", r'''
+  window.widgetProbe = {
+    get state() { return { selectedImageFile }; },
+    set image(file) { selectedImageFile = file; selectedImageDataUrl = "data:image/png;base64,aA=="; },
+    sendVisualSearch,
+    get root() { return widgetRoot(); }
+  };
+  async function initialize() {''')
+    bootstrap = r'''
+window.RENTZY_API_URL = location.origin;
+window.visualGate = null;
+window.visualMode = "error";
+window.fetch = async (url) => {
+  const path = new URL(url, location.href).pathname;
+  if (path.endsWith("/ready")) return new Response(JSON.stringify({status: "ready"}));
+  if (path.endsWith("/session")) return new Response(JSON.stringify({session_id: "s-prev", session_token: "t-prev"}));
+  if (path.endsWith("/history/s-prev")) return new Response(JSON.stringify({chat_history: []}));
+  if (path.endsWith("/products/visual-search")) {
+    if (window.visualGate) await window.visualGate.promise;
+    if (visualMode === "error") return new Response(JSON.stringify({detail: "error"}), {status: 500, headers: {"Content-Type": "application/json"}});
+    return new Response(JSON.stringify({visual_result_type: "exact_match", reply_message: "ok", products: []}), {status: 200, headers: {"Content-Type": "application/json"}});
+  }
+  return new Response(JSON.stringify({chat_history: []}));
+};
+'''
+    checks = r'''
+(async () => {
+  function check(condition, message) { if (!condition) throw new Error(message); }
+  while (!window.widgetProbe || !widgetProbe.root) await new Promise(resolve => setTimeout(resolve, 1));
+  const p = widgetProbe;
+  await p.root.updateComplete;
+  try {
+    p.root.chatOpen = true;
+    const image = new File(["image"], "dress.png", {type: "image/png"});
+    p.image = image;
+    p.root.attachmentPreview = { url: "data:image/png;base64,aA==", name: "dress.png" };
+    await p.root.updateComplete;
+    check(document.getElementById("rw-attachment-preview") !== null, "Preview should be visible before send");
+
+    let releaseFetch;
+    window.visualGate = { promise: new Promise((resolve) => { releaseFetch = resolve; }) };
+    const failPromise = p.sendVisualSearch(image, "", "data:image/png;base64,aA==");
+    await p.root.updateComplete;
+    check(p.root.attachmentPreview === null && document.getElementById("rw-attachment-preview") === null, "Preview should hide while sending");
+
+    releaseFetch();
+    window.visualGate = null;
+    await failPromise;
+    await p.root.updateComplete;
+    check(p.root.attachmentPreview?.name === "dress.png" && document.getElementById("rw-attachment-preview") !== null, "Preview should restore after error");
+
+    visualMode = "ok";
+    await p.sendVisualSearch(image, "", "data:image/png;base64,aA==");
+    await p.root.updateComplete;
+    check(p.root.attachmentPreview === null && p.state.selectedImageFile === null && document.getElementById("rw-attachment-preview") === null, "Preview should stay hidden after success");
     document.getElementById("result").textContent = "PASS";
   } catch (error) { document.getElementById("result").textContent = "FAIL: " + error.stack; }
 })();

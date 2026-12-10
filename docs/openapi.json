@@ -4521,6 +4521,34 @@
             ],
             "title": "Match Type",
             "description": "Mức khớp do backend xác định: exact, same_design_variant hoặc catalog_visual_match"
+          },
+          "is_coming": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Is Coming",
+            "description": "True nếu là hàng sắp về (isComing=true), False nếu có sẵn, None nếu chưa xác minh"
+          },
+          "availability_status": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "available",
+                  "coming_soon"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Availability Status",
+            "description": "Trạng thái hàng do backend xác định: available (có sẵn) hoặc coming_soon (hàng sắp về)"
           }
         },
         "type": "object",
@@ -4675,6 +4703,34 @@
             ],
             "title": "Match Type",
             "description": "Mức khớp do backend xác định: exact, same_design_variant hoặc catalog_visual_match"
+          },
+          "is_coming": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Is Coming",
+            "description": "True nếu là hàng sắp về (isComing=true), False nếu có sẵn, None nếu chưa xác minh"
+          },
+          "availability_status": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "available",
+                  "coming_soon"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Availability Status",
+            "description": "Trạng thái hàng do backend xác định: available (có sẵn) hoặc coming_soon (hàng sắp về)"
           },
           "recommendation_reason": {
             "type": "string",
