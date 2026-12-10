@@ -2622,7 +2622,7 @@
                 data-knowledge-title="${esc(item.title)}"
                 title="Bấm để phóng to: ${esc(item.title)}"
               >
-                <img src="${esc(item.url)}" alt="${esc(item.title)}" class="rw-knowledge-asset-thumb" loading="lazy" />
+                <img src="${esc(item.url)}" alt="" class="rw-knowledge-asset-thumb" loading="lazy" />
                 <span class="rw-knowledge-asset-caption">
                   <span class="rw-knowledge-asset-title">${esc(item.title)}</span>
                   <span class="rw-knowledge-asset-zoom">Phóng to ↗</span>

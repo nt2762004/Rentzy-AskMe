@@ -147,3 +147,81 @@ def test_support_and_generic_nonpolicy_queries_skip_qdrant(monkeypatch):
         "message": "showroom và hotline", "sub_intent": "showroom_address",
         "is_compound": True, "confidence": 1.0,
     }) == "overview_agent"
+
+
+def test_search_knowledge_and_rag_facts_block_inactive_and_orphan_db_docs(monkeypatch):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app.models.document import Base, Document
+    from app.schemas.knowledge import SearchFilter, SearchRequest
+    from app.services.ingestion import build_rag_facts_and_sources
+    from app.services.search import KnowledgeSearchService
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    TestSession = sessionmaker(bind=engine, expire_on_commit=False)
+    db = TestSession()
+    try:
+        db.add_all([
+            Document(
+                id="doc-active", title="Gói thuê ưu đãi mới", content="Gói 3.900.000",
+                topic="Gói thành viên", source_url="https://rentzy.vn/new",
+                updated_at="2026-12-10", approver="Rentzy", version="1.0", status="active",
+            ),
+            Document(
+                id="doc-inactive", title="Gói Bạn Thân cũ", content="Gói 2.990.000",
+                topic="Gói thành viên", source_url="https://rentzy.vn/old",
+                updated_at="2026-11-01", approver="Rentzy", version="1.0", status="inactive",
+            ),
+        ])
+        db.commit()
+    finally:
+        db.close()
+
+    monkeypatch.setattr("app.db.postgres.SessionLocal", TestSession)
+    monkeypatch.setattr("app.services.search.embedding_service.generate_embedding", lambda _q: [0.1, 0.2, 0.3])
+
+    def _point(pid, doc_id, title, content):
+        return SimpleNamespace(
+            id=pid,
+            score=0.95,
+            payload={
+                "document_id": doc_id,
+                "document_title": title,
+                "chunk_index": 0,
+                "content": content,
+                "topic": "Gói thành viên",
+                "source_url": "",
+                "updated_at": "2026-12-10",
+                "approver": "Rentzy",
+                "status": "active",
+            },
+        )
+
+    stale_points = [
+        _point("p-inactive", "doc-inactive", "Gói Bạn Thân cũ", "Gói 2.990.000đ cũ đã tắt"),
+        _point("p-orphan", "doc-deleted", "Gói đã xóa", "Nội dung cũ đã xóa"),
+        _point("p-active", "doc-active", "Gói thuê ưu đãi mới", "Gói 3.900.000đ đang hiệu lực"),
+    ]
+
+    class StaleQdrant:
+        def query_points(self, **_kwargs):
+            return SimpleNamespace(points=stale_points)
+
+        def scroll(self, **kwargs):
+            target = next(c.match.value for c in kwargs["scroll_filter"].must if c.key == "document_id")
+            return ([pt for pt in stale_points if pt.payload["document_id"] == target], None)
+
+    svc = KnowledgeSearchService(qdrant_client=StaleQdrant())
+    res = svc.search_knowledge(SearchRequest(query="các gói membership", top_k=1, filter=SearchFilter(status="active")))
+    assert [item.metadata.document_id for item in res.results] == ["doc-active"]
+    assert svc.get_document_chunks("doc-inactive") == []
+    assert svc.get_document_chunks("doc-deleted") == []
+
+    # Even if raw results somehow reach build_rag_facts_and_sources, inactive/orphan docs are dropped.
+    raw_items = [svc._point_to_item(pt) for pt in stale_points]
+    facts, sources = build_rag_facts_and_sources(raw_items, include_doc_prefix=True)
+    assert len(facts) == 1
+    assert "Gói 3.900.000đ" in facts[0]
+    assert [s["document_id"] for s in sources] == ["doc-active"]
+    engine.dispose()

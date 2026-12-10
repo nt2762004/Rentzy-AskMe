@@ -360,3 +360,70 @@ def test_status_update_still_fails_on_non_404_qdrant_error(monkeypatch, db_sessi
         service.update_document_status(db_session, doc.id, "inactive")
 
     assert db_session.query(Document).filter_by(id=doc.id).one().status == "active"
+
+
+def test_status_sync_by_doc_id_and_reconcile_qdrant(monkeypatch, db_session):
+    from qdrant_client.http import models
+
+    class ScrollableFakeQdrant(FakeQdrant):
+        def scroll(self, *, collection_name, scroll_filter=None, offset=None, limit=200, **_kwargs):
+            assert collection_name
+            target_ids = None
+            if scroll_filter and getattr(scroll_filter, "must", None):
+                for cond in scroll_filter.must:
+                    if cond.key == "document_id":
+                        if hasattr(cond.match, "value") and cond.match.value is not None:
+                            target_ids = {str(cond.match.value)}
+                        elif hasattr(cond.match, "any") and cond.match.any is not None:
+                            target_ids = {str(v) for v in cond.match.any}
+            matched = [
+                pt for pt in self.points.values()
+                if target_ids is None or str((pt.payload or {}).get("document_id") or "") in target_ids
+            ]
+            return matched[:limit], None
+
+    qdrant = ScrollableFakeQdrant()
+    service = IngestionService(qdrant)
+    monkeypatch.setattr(
+        "app.services.ingestion.embedding_service.generate_embeddings_batch",
+        _fake_vectors,
+    )
+
+    doc_keep = service.ingest_document(db_session, _doc(record_id="DOC-REC-1", title="Active Doc"))
+    doc_off = service.ingest_document(db_session, _doc(record_id="DOC-REC-2", title="Inactive Doc"))
+
+    # Add a stray point for doc_off (not tracked in DocumentChunk) plus an orphan point for a deleted doc.
+    qdrant.points["stray-point-1"] = models.PointStruct(
+        id="stray-point-1",
+        vector=[1.0, 0.0, 0.0],
+        payload={"document_id": doc_off.id, "status": "active", "content": "stray inactive chunk"},
+    )
+    qdrant.points["orphan-point-1"] = models.PointStruct(
+        id="orphan-point-1",
+        vector=[1.0, 0.0, 0.0],
+        payload={"document_id": "deleted-doc-id", "status": "active", "content": "orphan chunk"},
+    )
+
+    # Toggle doc_off -> inactive must also flip stray-point-1 via document_id scroll lookup.
+    service.update_document_status(db_session, doc_off.id, "inactive")
+    assert qdrant.points["stray-point-1"].payload["status"] == "inactive"
+
+    # Simulate Qdrant status drift on doc_keep and doc_off, then run reconcile_qdrant_with_db.
+    for chunk in db_session.query(DocumentChunk).filter_by(document_id=doc_off.id).all():
+        qdrant.points[chunk.qdrant_point_id].payload["status"] = "active"
+    for chunk in db_session.query(DocumentChunk).filter_by(document_id=doc_keep.id).all():
+        qdrant.points[chunk.qdrant_point_id].payload["status"] = "inactive"
+
+    dry_summary = service.reconcile_qdrant_with_db(db_session, dry_run=True)
+    assert dry_summary["synced_to_inactive"] >= 1
+    assert dry_summary["synced_to_active"] >= 1
+    assert dry_summary["orphan_points_deleted"] == 1
+    assert "orphan-point-1" in qdrant.points
+
+    summary = service.reconcile_qdrant_with_db(db_session, dry_run=False)
+    assert summary["orphan_points_deleted"] == 1
+    assert "orphan-point-1" not in qdrant.points
+    for chunk in db_session.query(DocumentChunk).filter_by(document_id=doc_off.id).all():
+        assert qdrant.points[chunk.qdrant_point_id].payload["status"] == "inactive"
+    for chunk in db_session.query(DocumentChunk).filter_by(document_id=doc_keep.id).all():
+        assert qdrant.points[chunk.qdrant_point_id].payload["status"] == "active"

@@ -1,10 +1,13 @@
+import logging
 from qdrant_client import QdrantClient
 from qdrant_client.http import models
 from app.services.embedder import embedding_service
 from app.db.qdrant import get_qdrant_client
 from app.schemas.knowledge import SearchFilter, SearchRequest, SearchResponse, SearchResultItem, ChunkMetadata
 from app.core.config import settings
-from typing import List, Optional
+from typing import List, Optional, Sequence
+
+logger = logging.getLogger(__name__)
 
 class KnowledgeSearchService:
     def __init__(self, qdrant_client: Optional[QdrantClient] = None):
@@ -76,18 +79,27 @@ class KnowledgeSearchService:
                 ))
 
         qdrant_filter = models.Filter(must=must_conditions) if must_conditions else None
+        expected_status = filter_opts.status if filter_opts else None
+        query_limit = (
+            min(max(search_req.top_k * 3, search_req.top_k + 15), 50)
+            if expected_status
+            else search_req.top_k
+        )
 
         # 3. Thực hiện Vector Search bằng query_points
         search_response = self.client.query_points(
             collection_name=settings.QDRANT_COLLECTION_NAME,
             query=query_vector,
             query_filter=qdrant_filter,
-            limit=search_req.top_k
+            limit=query_limit,
         )
         search_results = search_response.points
 
-        # 4. Chuẩn hóa kết quả trả về
+        # 4. Chuẩn hóa kết quả trả về và đối chiếu lại trạng thái thật từ PostgreSQL
         results_items = [self._point_to_item(res) for res in search_results]
+        if expected_status:
+            results_items = self._filter_items_by_db_status(results_items, expected_status=expected_status)
+        results_items = results_items[:search_req.top_k]
 
         return SearchResponse(
             query=search_req.query,
@@ -119,10 +131,49 @@ class KnowledgeSearchService:
                 break
         if offset is not None:
             raise ValueError("Knowledge document exceeds the bounded retrieval limit")
-        return sorted(
+        items = sorted(
             (self._point_to_item(point) for point in points),
             key=lambda item: (item.metadata.chunk_index, item.chunk_id),
         )
+        return self._filter_items_by_db_status(items, expected_status="active")
+
+    @staticmethod
+    def _filter_items_by_db_status(
+        items: Sequence[SearchResultItem],
+        *,
+        expected_status: str,
+    ) -> List[SearchResultItem]:
+        """Enforce PostgreSQL document status so stale/orphan Qdrant points cannot leak."""
+        if not items:
+            return []
+        doc_ids = list(dict.fromkeys(
+            item.metadata.document_id
+            for item in items
+            if item.metadata and item.metadata.document_id
+        ))
+        try:
+            from app.db.postgres import SessionLocal
+            from app.services.ingestion import is_document_allowed_by_db, load_document_status_map
+
+            db = SessionLocal()
+            try:
+                status_by_id, has_any_docs = load_document_status_map(db, doc_ids)
+            finally:
+                db.close()
+        except Exception as exc:
+            logger.warning("[KnowledgeSearch:DbStatusFilterSkipped] error=%s", type(exc).__name__)
+            return list(items)
+
+        return [
+            item
+            for item in items
+            if is_document_allowed_by_db(
+                item.metadata.document_id if item.metadata else "",
+                status_by_id,
+                has_any_docs,
+                expected_status=expected_status,
+            )
+        ]
 
     @staticmethod
     def _point_to_item(res) -> SearchResultItem:
