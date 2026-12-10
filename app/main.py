@@ -41,7 +41,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from app.core.runtime_memory import log_process_memory
 from app.api.v1.health import metrics as metrics_endpoint, router as health_router
-from app.api.v1.knowledge import router as knowledge_router
+from app.api.v1.knowledge import public_router as knowledge_public_router, router as knowledge_router
 from app.api.v1.chat import router as chat_router
 from app.api.v1.products import router as products_router
 from app.api.v1.visual_evaluation import router as visual_evaluation_router
@@ -161,6 +161,7 @@ app.include_router(health_router, prefix=settings.API_V1_STR)
 app.include_router(auth_router, prefix=settings.API_V1_STR)
 app.include_router(admin_drive_router, prefix=settings.API_V1_STR)
 app.include_router(knowledge_router, prefix=settings.API_V1_STR)
+app.include_router(knowledge_public_router, prefix=settings.API_V1_STR)
 app.include_router(chat_router, prefix=settings.API_V1_STR)
 if settings.META_CHANNEL_ENABLED:
     from app.api.v1.meta_webhook import router as meta_router

@@ -2,8 +2,10 @@ import json
 from io import BytesIO
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from fastapi import UploadFile
+from qdrant_client.http.exceptions import UnexpectedResponse
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import sessionmaker
 
@@ -33,6 +35,25 @@ class FakeQdrant:
         self.deleted_batches.append(point_ids)
         for point_id in point_ids:
             self.points.pop(point_id, None)
+
+    def retrieve(self, *, collection_name, ids, with_payload=False, with_vectors=False):
+        assert collection_name
+        return [self.points[str(pid)] for pid in ids if str(pid) in self.points]
+
+    def set_payload(self, *, collection_name, payload, points):
+        assert collection_name
+        if getattr(self, "fail_set_payload", False):
+            raise RuntimeError("qdrant unavailable")
+        missing = [str(pid) for pid in points if str(pid) not in self.points]
+        if missing:
+            raise UnexpectedResponse(
+                404,
+                "Not Found",
+                f'{{"status":{{"error":"Not found: No point with id {missing[0]} found"}}}}'.encode("utf-8"),
+                httpx.Headers(),
+            )
+        for pid in points:
+            self.points[str(pid)].payload.update(payload)
 
 
 @pytest.fixture
@@ -272,3 +293,70 @@ def test_metadata_column_migration_keeps_existing_rows():
             "SELECT content FROM document_chunks WHERE id = 'old'"
         )).scalar_one() == "existing"
     engine.dispose()
+
+
+def test_delete_and_updates_tolerate_missing_qdrant_points(monkeypatch, db_session):
+    from app.schemas.knowledge import DocumentUpdate
+
+    qdrant = FakeQdrant()
+    service = IngestionService(qdrant)
+    monkeypatch.setattr(
+        "app.services.ingestion.embedding_service.generate_embeddings_batch",
+        _fake_vectors,
+    )
+
+    doc1 = service.ingest_document(db_session, _doc(record_id="DOC-MISSING-1", title="Policy 1"))
+    doc2 = service.ingest_document(db_session, _doc(record_id="DOC-MISSING-2", title="Policy 2"))
+    doc3 = service.ingest_document(db_session, _doc(record_id="DOC-PARTIAL-3", title="Policy 3"))
+
+    # Wipe Qdrant points for doc1 and doc2; keep empty or partial for doc3.
+    for chunk in db_session.query(DocumentChunk).filter(DocumentChunk.document_id.in_([doc1.id, doc2.id])).all():
+        qdrant.points.pop(chunk.qdrant_point_id, None)
+
+    doc3_chunks = db_session.query(DocumentChunk).filter_by(document_id=doc3.id).all()
+    if len(doc3_chunks) > 1:
+        qdrant.points.pop(doc3_chunks[0].qdrant_point_id, None)
+        surviving_id = doc3_chunks[1].qdrant_point_id
+    else:
+        qdrant.points.pop(doc3_chunks[0].qdrant_point_id, None)
+        surviving_id = None
+
+    # 1. Tạm ngưng / Kích hoạt (status) vẫn thành công trên DB khi point trên Qdrant bị mất 404.
+    updated_status = service.update_document_status(db_session, doc1.id, "inactive")
+    assert updated_status is not None
+    assert updated_status.status == "inactive"
+
+    # 2. Sửa metadata (không sửa nội dung/tiêu đề) vẫn thành công và cập nhật các point còn sót trên Qdrant.
+    updated_meta = service.update_document_content(
+        db_session, doc3.id, DocumentUpdate(topic="updated_topic", approver="QA Lead")
+    )
+    assert updated_meta is not None
+    assert updated_meta.topic == "updated_topic"
+    if surviving_id is not None:
+        assert qdrant.points[surviving_id].payload["topic"] == "updated_topic"
+
+    # 3. Xóa lẻ (delete_document) và xóa hàng loạt (delete_documents_batch) thành công khi Qdrant mất point.
+    outcome_single = service.delete_document(db_session, doc1.id)
+    assert outcome_single is not None
+    assert outcome_single.deleted_count == 1
+    assert db_session.query(Document).filter_by(id=doc1.id).first() is None
+
+    outcome_batch = service.delete_documents_batch(db_session, [doc2.id, doc3.id])
+    assert outcome_batch.deleted_count == 2
+    assert db_session.query(Document).count() == 0
+
+
+def test_status_update_still_fails_on_non_404_qdrant_error(monkeypatch, db_session):
+    qdrant = FakeQdrant()
+    service = IngestionService(qdrant)
+    monkeypatch.setattr(
+        "app.services.ingestion.embedding_service.generate_embeddings_batch",
+        _fake_vectors,
+    )
+    doc = service.ingest_document(db_session, _doc(record_id="DOC-ERR-1"))
+
+    qdrant.fail_set_payload = True
+    with pytest.raises(RuntimeError, match="qdrant unavailable"):
+        service.update_document_status(db_session, doc.id, "inactive")
+
+    assert db_session.query(Document).filter_by(id=doc.id).one().status == "active"

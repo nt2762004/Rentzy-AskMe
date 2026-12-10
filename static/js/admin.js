@@ -1319,6 +1319,7 @@ function renderDocumentsTable(docs) {
         </td>
         <td>
           <span class="badge-chunks">${d.total_chunks || 0} chunks</span>
+          ${d.total_assets ? `<span class="badge-chunks badge-assets" title="Ảnh đính kèm lưu trong DB">🖼 ${d.total_assets}</span>` : ""}
         </td>
         <td>
           <span class="status-badge ${statusClass}">
@@ -1647,56 +1648,94 @@ async function inspectDocument(docId) {
     titleEl.textContent = doc.title;
     metaEl.textContent = `Chủ đề: ${doc.topic} • Trạng thái: ${doc.status} • Tổng số: ${doc.total_chunks} chunks • Cập nhật: ${doc.updated_at}`;
 
+    const assets = Array.isArray(doc.assets) ? doc.assets : [];
+    const assetsGalleryHtml = assets.length > 0 ? `
+      <div class="doc-assets-section">
+        <div class="doc-assets-heading">🖼️ Ảnh nguồn đính kèm (${assets.length})</div>
+        <div class="doc-assets-grid">
+          ${assets.map((asset, idx) => `
+            <div class="doc-asset-card">
+              <div class="doc-asset-thumb-wrap">
+                <img class="doc-asset-img" data-asset-admin-url="${escapeHtml(asset.admin_url || asset.url || "")}" alt="${escapeHtml(asset.filename || `Ảnh ${idx + 1}`)}" />
+              </div>
+              <div class="doc-asset-meta">
+                <span class="doc-asset-name" title="${escapeHtml(asset.filename || "")}">${escapeHtml(asset.filename || "image.webp")}</span>
+                <span class="doc-asset-dims">${Number(asset.width || 0)}×${Number(asset.height || 0)}px • ${(Number(asset.size_bytes || 0) / 1024).toFixed(1)} KB</span>
+              </div>
+            </div>
+          `).join("")}
+        </div>
+      </div>
+    ` : "";
+
     if (!doc.chunks || doc.chunks.length === 0) {
       modalBody.innerHTML = `
+        ${assetsGalleryHtml}
         <div style="text-align: center; padding: 30px; color: var(--text-muted);">
           Chưa có phân đoạn chunks nào cho tài liệu này.
         </div>
       `;
-      return;
+    } else {
+      modalBody.innerHTML = `
+        ${assetsGalleryHtml}
+        <div class="chunks-list-container">
+          ${doc.chunks.map(chk => {
+            const cType = chk.content_type || "unknown";
+            const typeClass = ["summary", "policy_rule", "faq", "table", "contact", "unknown"].includes(cType)
+              ? cType : "unknown";
+            const typeLabel = cType === "unknown" ? "Chưa xác định" : cType;
+            const qdrantNote = chk.qdrant_status === "missing"
+              ? "Point không có trong Qdrant; cần đồng bộ lại vector."
+              : chk.qdrant_status === "unavailable"
+                ? "Không đọc được Qdrant; metadata đang lấy từ dữ liệu đã lưu."
+                : "";
+            const keyTerms = chk.key_terms || [];
+
+            return `
+              <div class="chunk-card">
+                <div class="chunk-top-meta">
+                  <div style="display: flex; align-items: center; gap: 8px;">
+                    <span class="chunk-index-badge">Chunk #${chk.chunk_index + 1} / ${chk.total_chunks || doc.total_chunks}</span>
+                    <span class="chunk-type-badge ${typeClass}">${escapeHtml(typeLabel)}</span>
+                  </div>
+                  <span style="font-size: 11px; color: var(--text-muted); font-family: monospace;">${escapeHtml(chk.chunk_id || "")}</span>
+                </div>
+
+                ${chk.breadcrumb ? `<div class="chunk-breadcrumb-text">📍 ${escapeHtml(chk.breadcrumb)}</div>` : ""}
+
+                <pre class="chunk-body-pre">${escapeHtml(chk.content)}</pre>
+
+                ${keyTerms.length > 0 ? `
+                  <div class="hit-tags" style="margin-top: 10px;">
+                    ${keyTerms.map(t => `<span class="tag-badge">🏷️ ${escapeHtml(t)}</span>`).join("")}
+                  </div>
+                ` : ""}
+
+                <div class="chunk-point-id">Point ID: ${escapeHtml(chk.qdrant_point_id || "")}</div>
+                ${qdrantNote ? `<div class="chunk-qdrant-note" role="status">${qdrantNote}</div>` : ""}
+              </div>
+            `;
+          }).join("")}
+        </div>
+      `;
     }
 
-    modalBody.innerHTML = `
-      <div class="chunks-list-container">
-        ${doc.chunks.map(chk => {
-          const cType = chk.content_type || "unknown";
-          const typeClass = ["summary", "policy_rule", "faq", "table", "contact", "unknown"].includes(cType)
-            ? cType : "unknown";
-          const typeLabel = cType === "unknown" ? "Chưa xác định" : cType;
-          const qdrantNote = chk.qdrant_status === "missing"
-            ? "Point không có trong Qdrant; cần đồng bộ lại vector."
-            : chk.qdrant_status === "unavailable"
-              ? "Không đọc được Qdrant; metadata đang lấy từ dữ liệu đã lưu."
-              : "";
-          const keyTerms = chk.key_terms || [];
-
-          return `
-            <div class="chunk-card">
-              <div class="chunk-top-meta">
-                <div style="display: flex; align-items: center; gap: 8px;">
-                  <span class="chunk-index-badge">Chunk #${chk.chunk_index + 1} / ${chk.total_chunks || doc.total_chunks}</span>
-                  <span class="chunk-type-badge ${typeClass}">${escapeHtml(typeLabel)}</span>
-                </div>
-                <span style="font-size: 11px; color: var(--text-muted); font-family: monospace;">${escapeHtml(chk.chunk_id || "")}</span>
-              </div>
-
-              ${chk.breadcrumb ? `<div class="chunk-breadcrumb-text">📍 ${escapeHtml(chk.breadcrumb)}</div>` : ""}
-
-              <pre class="chunk-body-pre">${escapeHtml(chk.content)}</pre>
-
-              ${keyTerms.length > 0 ? `
-                <div class="hit-tags" style="margin-top: 10px;">
-                  ${keyTerms.map(t => `<span class="tag-badge">🏷️ ${escapeHtml(t)}</span>`).join("")}
-                </div>
-              ` : ""}
-
-              <div class="chunk-point-id">Point ID: ${escapeHtml(chk.qdrant_point_id || "")}</div>
-              ${qdrantNote ? `<div class="chunk-qdrant-note" role="status">${qdrantNote}</div>` : ""}
-            </div>
-          `;
-        }).join("")}
-      </div>
-    `;
+    if (assets.length > 0) {
+      modalBody.querySelectorAll("img[data-asset-admin-url]").forEach(async (imgEl) => {
+        const assetUrl = imgEl.getAttribute("data-asset-admin-url");
+        if (!assetUrl) return;
+        try {
+          const assetRes = await authFetch(assetUrl);
+          if (!assetRes.ok) return;
+          const blob = await assetRes.blob();
+          const objUrl = URL.createObjectURL(blob);
+          imgEl.src = objUrl;
+          imgEl.addEventListener("click", () => window.open(objUrl, "_blank", "noopener,noreferrer"));
+        } catch (_) {
+          // Ignore thumbnail preview errors
+        }
+      });
+    }
   } catch (err) {
     modalBody.innerHTML = `
       <div style="text-align: center; padding: 30px; color: var(--danger);">
@@ -1841,11 +1880,22 @@ function initDropzone() {
     }
   });
 
+  function isDocxFile(file) {
+    return Boolean(file && file.name && file.name.toLowerCase().endsWith(".docx"));
+  }
+
+  function isSupportedImageFile(file) {
+    if (!file) return false;
+    const nameOk = /\.(png|jpe?g|webp)$/i.test(file.name || "");
+    const typeOk = ["image/png", "image/jpeg", "image/webp"].includes((file.type || "").toLowerCase());
+    return nameOk || typeOk;
+  }
+
   function handleFilesAdded(files) {
     let rejectedCount = 0;
 
     files.forEach((file) => {
-      if (!file.name.toLowerCase().endsWith(".docx")) {
+      if (!isDocxFile(file) && !isSupportedImageFile(file)) {
         rejectedCount++;
         return;
       }
@@ -1856,7 +1906,7 @@ function initDropzone() {
     });
 
     if (rejectedCount > 0) {
-      showToast(`Đã bỏ qua ${rejectedCount} file không phải định dạng .docx`, "error");
+      showToast(`Đã bỏ qua ${rejectedCount} file không phải .docx hoặc ảnh (.png, .jpg, .webp)`, "error");
     }
 
     renderSelectedFiles();
@@ -1871,14 +1921,25 @@ function initDropzone() {
 
     dropzone.style.display = "none";
     if (filesContainer) filesContainer.style.display = "flex";
-    if (filesCountBadge) filesCountBadge.textContent = `Đã chọn ${selectedFiles.length} file (.docx)`;
+    const imgCount = selectedFiles.filter(isSupportedImageFile).length;
+    const docxCount = selectedFiles.length - imgCount;
+    const countLabel = imgCount > 0 && docxCount > 0
+      ? `Đã chọn ${selectedFiles.length} file (${docxCount} .docx, ${imgCount} ảnh)`
+      : imgCount > 0
+        ? `Đã chọn ${selectedFiles.length} ảnh`
+        : `Đã chọn ${selectedFiles.length} file (.docx)`;
+    if (filesCountBadge) filesCountBadge.textContent = countLabel;
 
     if (filesList) {
       filesList.innerHTML = selectedFiles.map((file, idx) => {
         const sizeKb = (file.size / 1024).toFixed(1);
+        const isImg = isSupportedImageFile(file);
+        const iconHtml = isImg
+          ? `<span class="file-item-icon is-image">IMG</span>`
+          : `<span class="file-item-icon">W</span>`;
         return `
           <div class="file-item-card" data-idx="${idx}" id="fileItemCard_${idx}">
-            <span class="file-item-icon">W</span>
+            ${iconHtml}
             <div class="file-item-info">
               <span class="file-item-name" title="${escapeHtml(file.name)}">${escapeHtml(file.name)}</span>
               <span class="file-item-size">${sizeKb} KB</span>
@@ -1905,11 +1966,224 @@ function initDropzone() {
   window.renderSelectedKnowledgeFiles = renderSelectedFiles;
 }
 
+function _extractErrorFromResponse(res, errData, fallbackPrefix) {
+  const detail = errData && errData.detail;
+  if (res.status === 429 && detail && detail.reason === "embedding_quota_exhausted") {
+    const quotaError = new Error("Gemini embedding đã hết quota tạm thời.");
+    quotaError.code = "embedding_quota_exhausted";
+    quotaError.detail = detail;
+    return quotaError;
+  }
+  const message = typeof detail === "string"
+    ? detail
+    : (detail && detail.message) || `${fallbackPrefix} HTTP ${res.status}`;
+  return new Error(message);
+}
+
+function _renderPreviewChunksList(chunksListEl, previewChunks) {
+  if (!chunksListEl) return;
+  if (!Array.isArray(previewChunks) || previewChunks.length === 0) {
+    chunksListEl.innerHTML = `<div class="chunk-preview-item"><div class="chunk-preview-item-body">Chưa có chunk nào được tạo.</div></div>`;
+    return;
+  }
+  chunksListEl.innerHTML = previewChunks.map((chunk) => {
+    const terms = Array.isArray(chunk.key_terms) && chunk.key_terms.length > 0
+      ? ` • Từ khóa: ${escapeHtml(chunk.key_terms.join(", "))}`
+      : "";
+    return `
+      <div class="chunk-preview-item">
+        <div class="chunk-preview-item-head">
+          <span>#${Number(chunk.chunk_index) + 1} • ${escapeHtml(chunk.content_type || "policy_rule")} • ${escapeHtml(chunk.breadcrumb || chunk.section_title || "Mục chính")}${terms}</span>
+          <span>${Number(chunk.char_count || 0)} ký tự</span>
+        </div>
+        <pre class="chunk-preview-item-body">${escapeHtml(chunk.clean_content || "")}</pre>
+      </div>
+    `;
+  }).join("");
+}
+
+function openImagePreviewDialog({ file, previewData, fileIndex, totalFiles }) {
+  return new Promise((resolve) => {
+    const modal = document.getElementById("imagePreviewModal");
+    const thumb = document.getElementById("imgPreviewThumb");
+    const queueBadge = document.getElementById("imgPreviewQueueBadge");
+    const layoutBadge = document.getElementById("imgPreviewLayoutBadge");
+    const chunkCountBadge = document.getElementById("imgPreviewChunkCountBadge");
+    const tabChunkNum = document.getElementById("imgPreviewTabChunkNum");
+    const filenameEl = document.getElementById("imgPreviewFilename");
+    const warningsBox = document.getElementById("imgPreviewWarnings");
+    const titleInput = document.getElementById("imgPreviewTitle");
+    const topicInput = document.getElementById("imgPreviewTopic");
+    const subTopicInput = document.getElementById("imgPreviewSubTopic");
+    const versionInput = document.getElementById("imgPreviewVersion");
+    const updatedAtInput = document.getElementById("imgPreviewUpdatedAt");
+    const recordIdEl = document.getElementById("imgPreviewRecordId");
+    const markdownInput = document.getElementById("imgPreviewMarkdown");
+    const keywordsInput = document.getElementById("imgPreviewRetrievalKeywords");
+    const keepTextCheck = document.getElementById("imgPreviewKeepText");
+    const keepImageCheck = document.getElementById("imgPreviewKeepImage");
+    const modeNoteEl = document.getElementById("imgPreviewModeNote");
+    const tabsBarEl = document.getElementById("imgPreviewTabsBar");
+    const chunksListEl = document.getElementById("imgPreviewChunksList");
+    const markdownPanel = document.getElementById("imgPreviewMarkdownPanel");
+    const keywordsPanel = document.getElementById("imgPreviewKeywordsPanel");
+    const chunksPanel = document.getElementById("imgPreviewChunksPanel");
+    const tabButtons = modal ? Array.from(modal.querySelectorAll(".preview-tab-btn")) : [];
+    const btnClose = document.getElementById("btnCloseImagePreviewModal");
+    const btnSkip = document.getElementById("btnSkipImagePreview");
+    const btnConfirm = document.getElementById("btnConfirmImagePreview");
+
+    if (!modal || !previewData || !previewData.document) {
+      resolve({ action: "skip" });
+      return;
+    }
+
+    const doc = previewData.document;
+    const meta = doc.metadata || {};
+    const objectUrl = URL.createObjectURL(file);
+
+    if (thumb) thumb.src = objectUrl;
+    if (queueBadge) queueBadge.textContent = `IMAGE PREVIEW • ${fileIndex + 1}/${totalFiles}`;
+    if (layoutBadge) layoutBadge.textContent = `Bố cục: ${previewData.layout_type || "general"}`;
+    const totalChunks = previewData.total_chunks || (previewData.preview_chunks || []).length;
+    if (chunkCountBadge) chunkCountBadge.textContent = `${totalChunks} chunks dự kiến`;
+    if (tabChunkNum) tabChunkNum.textContent = String(totalChunks);
+    if (filenameEl) filenameEl.textContent = file.name || previewData.filename || "";
+
+    if (warningsBox) {
+      const warnings = Array.isArray(previewData.warnings) ? previewData.warnings.filter(Boolean) : [];
+      if (warnings.length > 0) {
+        warningsBox.hidden = false;
+        warningsBox.innerHTML = `<strong>Lưu ý đọc ảnh:</strong><br>${warnings.map(w => `• ${escapeHtml(w)}`).join("<br>")}`;
+      } else {
+        warningsBox.hidden = true;
+        warningsBox.innerHTML = "";
+      }
+    }
+
+    if (titleInput) titleInput.value = doc.title || "";
+    if (topicInput) topicInput.value = meta.topic || "Chính sách";
+    if (subTopicInput) subTopicInput.value = meta.sub_topic || "";
+    if (versionInput) versionInput.value = meta.version || "1.0";
+    if (updatedAtInput) updatedAtInput.value = meta.updated_at || "";
+    if (recordIdEl) recordIdEl.textContent = meta.record_id ? `ID: ${meta.record_id}` : "";
+    if (markdownInput) markdownInput.value = doc.content || "";
+    if (keywordsInput) {
+      const keywordSeed = [doc.title, meta.topic, meta.sub_topic].filter(Boolean).join(" — ");
+      keywordsInput.value = keywordSeed;
+    }
+    if (keepTextCheck) keepTextCheck.checked = true;
+    if (keepImageCheck) keepImageCheck.checked = true;
+    _renderPreviewChunksList(chunksListEl, previewData.preview_chunks || []);
+
+    let activeTab = "markdown";
+    const syncPreviewMode = () => {
+      const keepText = keepTextCheck ? Boolean(keepTextCheck.checked) : true;
+      const keepImage = keepImageCheck ? Boolean(keepImageCheck.checked) : true;
+      if (tabsBarEl) tabsBarEl.hidden = !keepText;
+      if (keywordsPanel) keywordsPanel.hidden = keepText;
+      if (markdownPanel) markdownPanel.hidden = !keepText || activeTab !== "markdown";
+      if (chunksPanel) chunksPanel.hidden = !keepText || activeTab !== "chunks";
+      if (btnConfirm) btnConfirm.disabled = !keepText && !keepImage;
+      if (modeNoteEl) {
+        modeNoteEl.classList.toggle("is-error", !keepText && !keepImage);
+        if (!keepText && !keepImage) {
+          modeNoteEl.textContent = "Cần giữ ít nhất Nội dung chữ hoặc Ảnh gốc để lưu vào Knowledge Base.";
+        } else if (keepText && keepImage) {
+          modeNoteEl.textContent = "Lưu đủ nội dung chữ (chunks) và giữ ảnh gốc để gửi kèm cho khách hàng.";
+        } else if (keepText && !keepImage) {
+          modeNoteEl.textContent = "Bỏ ảnh: chỉ nạp nội dung chữ (chunks) vào RAG; không lưu hay gửi ảnh cho khách.";
+        } else {
+          modeNoteEl.textContent = "Bỏ text: chỉ lưu ảnh gốc kèm 1 chunk từ khóa ngắn bên dưới để tìm đúng ảnh khi khách hỏi.";
+        }
+      }
+    };
+
+    const switchTab = (tabName) => {
+      activeTab = tabName;
+      tabButtons.forEach((tb) => tb.classList.toggle("is-active", tb.getAttribute("data-preview-tab") === tabName));
+      syncPreviewMode();
+    };
+    switchTab("markdown");
+
+    const tabListeners = [];
+    tabButtons.forEach((tb) => {
+      const handler = () => switchTab(tb.getAttribute("data-preview-tab") || "markdown");
+      tb.addEventListener("click", handler);
+      tabListeners.push([tb, handler]);
+    });
+    if (keepTextCheck) keepTextCheck.addEventListener("change", syncPreviewMode);
+    if (keepImageCheck) keepImageCheck.addEventListener("change", syncPreviewMode);
+
+    const cleanupAndResolve = (outcome) => {
+      tabListeners.forEach(([el, fn]) => el.removeEventListener("click", fn));
+      if (keepTextCheck) keepTextCheck.removeEventListener("change", syncPreviewMode);
+      if (keepImageCheck) keepImageCheck.removeEventListener("change", syncPreviewMode);
+      if (btnClose) btnClose.removeEventListener("click", onSkip);
+      if (btnSkip) btnSkip.removeEventListener("click", onSkip);
+      if (btnConfirm) btnConfirm.removeEventListener("click", onConfirm);
+      URL.revokeObjectURL(objectUrl);
+      closeModal("imagePreviewModal");
+      resolve(outcome);
+    };
+
+    const onSkip = () => cleanupAndResolve({ action: "skip" });
+    const onConfirm = () => {
+      const keepText = keepTextCheck ? Boolean(keepTextCheck.checked) : true;
+      const keepImage = keepImageCheck ? Boolean(keepImageCheck.checked) : true;
+      if (!keepText && !keepImage) {
+        showToast("Cần giữ ít nhất Nội dung chữ hoặc Ảnh gốc", "error");
+        return;
+      }
+      const nextTitle = (titleInput?.value || "").trim();
+      const nextTopic = (topicInput?.value || "").trim();
+      const nextContent = keepText
+        ? (markdownInput?.value || "").trim()
+        : (keywordsInput?.value || "").trim();
+      if (!nextTitle || !nextTopic || !nextContent) {
+        showToast(
+          keepText
+            ? "Tiêu đề, chủ đề và nội dung Markdown không được để trống"
+            : "Tiêu đề, chủ đề và từ khóa tìm ảnh không được để trống",
+          "error"
+        );
+        return;
+      }
+      const baseContentType = meta.content_type && meta.content_type !== "image_asset"
+        ? meta.content_type
+        : "policy_rule";
+      const updatedDoc = {
+        title: nextTitle,
+        content: nextContent,
+        metadata: {
+          ...meta,
+          document_title: nextTitle,
+          topic: nextTopic,
+          sub_topic: (subTopicInput?.value || "").trim() || null,
+          version: (versionInput?.value || "").trim() || meta.version || "1.0",
+          updated_at: (updatedAtInput?.value || "").trim() || meta.updated_at,
+          effective_date: (updatedAtInput?.value || "").trim() || meta.effective_date || meta.updated_at,
+          content_type: keepText ? baseContentType : "image_asset",
+          breadcrumb: `[${nextTitle}]`,
+        },
+      };
+      cleanupAndResolve({ action: "confirm", document: updatedDoc, includeImage: keepImage });
+    };
+
+    if (btnClose) btnClose.addEventListener("click", onSkip);
+    if (btnSkip) btnSkip.addEventListener("click", onSkip);
+    if (btnConfirm) btnConfirm.addEventListener("click", onConfirm);
+    openModal("imagePreviewModal");
+  });
+}
+
 function initUploadForm() {
   const form = document.getElementById("uploadDocxForm");
   const btn = document.getElementById("btnUploadSubmit");
   const topicSelect = document.getElementById("topicInput");
   const customTopicInput = document.getElementById("customTopicInput");
+  const imageHintsInput = document.getElementById("imageHintsInput");
+  const imagePreviewToggle = document.getElementById("imagePreviewToggle");
   const progressContainer = document.getElementById("uploadProgressContainer");
   const progressStatus = document.getElementById("progressStatusText");
   const progressPercent = document.getElementById("progressPercentText");
@@ -1930,7 +2204,7 @@ function initUploadForm() {
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     if (!selectedFiles || selectedFiles.length === 0) {
-      showToast("Vui lòng chọn ít nhất 1 file .docx trước khi nạp", "error");
+      showToast("Vui lòng chọn ít nhất 1 file .docx hoặc ảnh chính sách trước khi nạp", "error");
       return;
     }
 
@@ -1944,9 +2218,11 @@ function initUploadForm() {
       }
     }
     const approver = document.getElementById("approverInput").value;
+    const hints = imageHintsInput ? (imageHintsInput.value || "").trim() : "";
+    const previewEnabled = imagePreviewToggle ? Boolean(imagePreviewToggle.checked) : true;
 
     btn.disabled = true;
-    btn.innerHTML = `<span class="spinner-inline"></span> Đang nạp dữ liệu...`;
+    btn.innerHTML = `<span class="spinner-inline"></span> Đang xử lý dữ liệu...`;
 
     // Ẩn nút xóa của từng file trong lúc đang nạp
     const removeBtns = form.querySelectorAll(".file-item-remove");
@@ -1963,6 +2239,7 @@ function initUploadForm() {
     const total = uploadFiles.length;
     let successCount = 0;
     let failCount = 0;
+    let skipCount = 0;
     let totalChunksIngested = 0;
     let completedCount = 0;
     let quotaPause = null;
@@ -1970,6 +2247,7 @@ function initUploadForm() {
 
     for (let i = 0; i < total; i++) {
       const file = uploadFiles[i];
+      const isImg = /\.(png|jpe?g|webp)$/i.test(file.name || "") || ["image/png", "image/jpeg", "image/webp"].includes((file.type || "").toLowerCase());
       const card = document.getElementById(`fileItemCard_${i}`);
       const badge = document.getElementById(`fileStatusBadge_${i}`);
 
@@ -1981,42 +2259,89 @@ function initUploadForm() {
       }
       if (badge) {
         badge.className = "file-item-status-badge uploading";
-        badge.innerHTML = `<span class="spinner-inline"></span> Đang nạp...`;
+        badge.innerHTML = isImg && previewEnabled
+          ? `<span class="spinner-inline"></span> Đang đọc ảnh...`
+          : `<span class="spinner-inline"></span> Đang nạp...`;
       }
 
       // Cập nhật thanh tiến trình tổng thể
       const currentPercent = Math.round((i / total) * 100);
       if (progressBarFill) progressBarFill.style.width = `${currentPercent}%`;
       if (progressPercent) progressPercent.textContent = `${currentPercent}%`;
-      if (progressStatus) progressStatus.textContent = `Đang nạp file ${i + 1}/${total}: ${file.name}...`;
+      if (progressStatus) progressStatus.textContent = `Đang xử lý file ${i + 1}/${total}: ${file.name}...`;
 
       try {
         const formData = new FormData();
         formData.append("file", file);
         if (topic) formData.append("topic", topic);
         if (approver) formData.append("approver", approver);
+        if (isImg && hints) formData.append("hints", hints);
 
-        const res = await authFetch(`${API_BASE}/upload-docx`, {
-          method: "POST",
-          body: formData,
-        });
-
-        if (!res.ok) {
-          const errData = await res.json().catch(() => ({}));
-          const detail = errData.detail;
-          if (res.status === 429 && detail && detail.reason === "embedding_quota_exhausted") {
-            const quotaError = new Error("Gemini embedding đã hết quota tạm thời.");
-            quotaError.code = "embedding_quota_exhausted";
-            quotaError.detail = detail;
-            throw quotaError;
+        let data;
+        if (isImg && previewEnabled) {
+          const extractRes = await authFetch(`${API_BASE}/extract-image`, {
+            method: "POST",
+            body: formData,
+          });
+          if (!extractRes.ok) {
+            const errData = await extractRes.json().catch(() => ({}));
+            throw _extractErrorFromResponse(extractRes, errData, "Lỗi đọc ảnh");
           }
-          const message = typeof detail === "string"
-            ? detail
-            : (detail && detail.message) || `Lỗi HTTP ${res.status}`;
-          throw new Error(message);
-        }
+          const previewData = await extractRes.json();
+          const decision = await openImagePreviewDialog({
+            file,
+            previewData,
+            fileIndex: i,
+            totalFiles: total,
+          });
+          if (decision.action !== "confirm") {
+            skipCount++;
+            retryFiles.push(file);
+            completedCount++;
+            if (card) card.classList.remove("is-uploading");
+            if (badge) {
+              badge.className = "file-item-status-badge pending";
+              badge.textContent = "Đã bỏ qua";
+            }
+            const nextPct = Math.round((completedCount / total) * 100);
+            if (progressBarFill) progressBarFill.style.width = `${nextPct}%`;
+            if (progressPercent) progressPercent.textContent = `${nextPct}%`;
+            continue;
+          }
 
-        const data = await res.json();
+          if (badge) {
+            badge.className = "file-item-status-badge uploading";
+            badge.innerHTML = `<span class="spinner-inline"></span> Đang đồng bộ...`;
+          }
+          const ingestForm = new FormData();
+          ingestForm.append("document_json", JSON.stringify(decision.document));
+          if (decision.includeImage !== false) {
+            ingestForm.append("files", file);
+          }
+          const ingestRes = await authFetch(`${API_BASE}/ingest-with-assets`, {
+            method: "POST",
+            body: ingestForm,
+          });
+          if (!ingestRes.ok) {
+            const errData = await ingestRes.json().catch(() => ({}));
+            throw _extractErrorFromResponse(ingestRes, errData, "Lỗi đồng bộ");
+          }
+          const ingestData = await ingestRes.json();
+          data = { total_chunks: (ingestData.total_chunks ?? previewData.total_chunks ?? 0) };
+        } else {
+          const endpoint = isImg ? `${API_BASE}/upload-image` : `${API_BASE}/upload-docx`;
+          const res = await authFetch(endpoint, {
+            method: "POST",
+            body: formData,
+          });
+
+          if (!res.ok) {
+            const errData = await res.json().catch(() => ({}));
+            throw _extractErrorFromResponse(res, errData, "Lỗi");
+          }
+
+          data = await res.json();
+        }
         successCount++;
         totalChunksIngested += (data.total_chunks || 0);
 
@@ -2078,8 +2403,10 @@ function initUploadForm() {
           ? ` Có thể thử lại sau ${new Date(quotaPause.resume_after).toLocaleString("vi-VN")}.`
           : " Hãy đổi API key hoặc thử lại khi quota được làm mới.";
         progressStatus.textContent = `Đã tạm dừng sau ${completedCount}/${total} file; còn ${retryFiles.length} file đang chờ.${resumeText}`;
-      } else if (failCount === 0) {
+      } else if (failCount === 0 && skipCount === 0) {
         progressStatus.textContent = `Hoàn tất! Đã nạp thành công toàn bộ ${successCount} file (${totalChunksIngested} chunks).`;
+      } else if (failCount === 0 && skipCount > 0) {
+        progressStatus.textContent = `Đã nạp ${successCount}/${total} file (${skipCount} ảnh được bỏ qua để xem lại).`;
       } else {
         progressStatus.textContent = `Đã nạp ${successCount}/${total} file. Có ${failCount} file gặp lỗi.`;
       }
@@ -2087,8 +2414,10 @@ function initUploadForm() {
 
     if (quotaPause) {
       showToast(`Đã tạm dừng do hết quota embedding. ${retryFiles.length} file được giữ lại để thử lại.`, "warning");
-    } else if (failCount === 0) {
+    } else if (failCount === 0 && skipCount === 0) {
       showToast(`Nạp thành công toàn bộ ${successCount} file (${totalChunksIngested} chunks)!`, "success");
+    } else if (failCount === 0 && skipCount > 0) {
+      showToast(`Đã nạp ${successCount} file và giữ lại ${skipCount} ảnh đã bỏ qua.`, "warning");
     } else if (successCount > 0) {
       showToast(`Đã nạp ${successCount}/${total} file. Có ${failCount} file bị lỗi.`, "warning");
     } else {
@@ -2100,7 +2429,7 @@ function initUploadForm() {
     loadDocuments({ silent: true, force: true });
 
     // Nếu toàn bộ thành công, tự động dọn form sau 3 giây
-    if (!quotaPause && failCount === 0) {
+    if (!quotaPause && failCount === 0 && skipCount === 0) {
       setTimeout(() => {
         selectedFiles = [];
         document.getElementById("fileInput").value = "";
@@ -2116,6 +2445,9 @@ function initUploadForm() {
         if (customTopicInput) {
           customTopicInput.classList.remove("is-visible");
           customTopicInput.value = "";
+        }
+        if (imageHintsInput) {
+          imageHintsInput.value = "";
         }
       }, 3000);
     } else {

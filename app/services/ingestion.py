@@ -1,7 +1,8 @@
 from sqlalchemy.orm import Session
 from qdrant_client import QdrantClient
 from qdrant_client.http import models
-from app.models.document import Document, DocumentChunk
+from qdrant_client.http.exceptions import UnexpectedResponse
+from app.models.document import Document, DocumentAsset, DocumentChunk
 from app.models.qdrant_cleanup_job import QdrantCleanupJob
 from app.schemas.knowledge import DocumentCreate, DocumentUpdate
 from app.services.chunker import text_chunker
@@ -9,7 +10,7 @@ from app.services.embedder import embedding_service
 from app.db.qdrant import get_qdrant_client
 from app.core.config import settings
 from app.services.vector_cleanup import vector_cleanup_service
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Sequence
 from dataclasses import dataclass
 import json
 import uuid
@@ -66,7 +67,81 @@ class IngestionService:
         )
         return False
 
-    def ingest_document(self, db: Session, doc_create: DocumentCreate) -> Document:
+    @staticmethod
+    def _is_qdrant_not_found(exc: Exception) -> bool:
+        """Return True when Qdrant rejects a call because points or collection are missing (404)."""
+        if isinstance(exc, UnexpectedResponse) and getattr(exc, "status_code", None) == 404:
+            return True
+        if getattr(exc, "status_code", None) == 404:
+            return True
+        message = str(exc).lower()
+        return "404 (not found)" in message or "no point with id" in message
+
+    def _set_payload_existing(
+        self,
+        point_ids: List[str],
+        payload: Dict[str, Any],
+    ) -> List[str]:
+        """Update payload on Qdrant points, skipping IDs absent after a Qdrant reset (404)."""
+        clean_ids = list(dict.fromkeys(str(point_id) for point_id in point_ids if point_id))
+        if not clean_ids:
+            return []
+        try:
+            self.client.set_payload(
+                collection_name=settings.QDRANT_COLLECTION_NAME,
+                payload=payload,
+                points=clean_ids,
+            )
+            return clean_ids
+        except Exception as exc:
+            if not self._is_qdrant_not_found(exc):
+                raise
+
+        try:
+            existing_points = self.client.retrieve(
+                collection_name=settings.QDRANT_COLLECTION_NAME,
+                ids=clean_ids,
+                with_payload=False,
+                with_vectors=False,
+            )
+        except Exception as retrieve_exc:
+            if self._is_qdrant_not_found(retrieve_exc):
+                logger.warning(
+                    "[KnowledgePayload:CollectionMissing] Collection=%s Points=%d",
+                    settings.QDRANT_COLLECTION_NAME,
+                    len(clean_ids),
+                )
+                return []
+            raise
+
+        present_ids = list(dict.fromkeys(str(point.id) for point in existing_points if getattr(point, "id", None)))
+        if not present_ids:
+            logger.info(
+                "[KnowledgePayload:NoExistingPoints] Collection=%s Missing=%d",
+                settings.QDRANT_COLLECTION_NAME,
+                len(clean_ids),
+            )
+            return []
+
+        try:
+            self.client.set_payload(
+                collection_name=settings.QDRANT_COLLECTION_NAME,
+                payload=payload,
+                points=present_ids,
+            )
+            return present_ids
+        except Exception as retry_exc:
+            if self._is_qdrant_not_found(retry_exc):
+                return []
+            raise
+
+    def ingest_document(
+        self,
+        db: Session,
+        doc_create: DocumentCreate,
+        *,
+        assets: Optional[Sequence[Any]] = None,
+    ) -> Document:
         """Atomically replace one knowledge document with Qdrant compensation."""
         # Complete all fallible AI work before changing durable state. If Gemini
         # fails or runs out of quota, the previous document remains untouched.
@@ -179,14 +254,34 @@ class IngestionService:
                 payload=payload
             ))
 
+        db_assets: List[DocumentAsset] = []
+        for idx, asset in enumerate(assets or []):
+            db_assets.append(
+                DocumentAsset(
+                    id=str(uuid.uuid4()),
+                    document_id=doc_id,
+                    filename=str(getattr(asset, "filename", "policy.webp"))[:255],
+                    mime_type=str(getattr(asset, "mime_type", "image/webp"))[:50],
+                    sha256=str(getattr(asset, "sha256", ""))[:64],
+                    width=int(getattr(asset, "width", 0)),
+                    height=int(getattr(asset, "height", 0)),
+                    size_bytes=int(getattr(asset, "size_bytes", len(getattr(asset, "data", b"")))),
+                    data=bytes(getattr(asset, "data", b"")),
+                    display_order=idx,
+                )
+            )
+
         new_point_ids = [str(point.id) for point in qdrant_points]
         qdrant_attempted = False
         committed = False
         try:
             if existing_doc is not None:
                 db.delete(existing_doc)
+                db.flush()
             db.add(db_doc)
             db.add_all(db_chunks)
+            if db_assets:
+                db.add_all(db_assets)
             # Catch database/schema errors before the external Qdrant write.
             db.flush()
 
@@ -230,12 +325,7 @@ class IngestionService:
             for chunk in db.query(DocumentChunk).filter(DocumentChunk.document_id == doc_id).all()
             if chunk.qdrant_point_id
         ]
-        if point_ids:
-            self.client.set_payload(
-                collection_name=settings.QDRANT_COLLECTION_NAME,
-                payload={"status": new_status},
-                points=point_ids,
-            )
+        updated_ids = self._set_payload_existing(point_ids, {"status": new_status})
         try:
             db_doc.status = new_status
             db.commit()
@@ -243,13 +333,9 @@ class IngestionService:
             return db_doc
         except Exception:
             db.rollback()
-            if point_ids:
+            if updated_ids:
                 try:
-                    self.client.set_payload(
-                        collection_name=settings.QDRANT_COLLECTION_NAME,
-                        payload={"status": old_status},
-                        points=point_ids,
-                    )
+                    self._set_payload_existing(updated_ids, {"status": old_status})
                 except Exception as compensation_error:
                     logger.critical(
                         "[KnowledgeStatus:CompensationFailed] Document=%s Error=%s",
@@ -270,16 +356,11 @@ class IngestionService:
         point_ids = list(dict.fromkeys(c.qdrant_point_id for c in chunks if c.qdrant_point_id))
 
         cleanup_job = None
-        if point_ids:
-            # Make stale vectors invisible before changing the source of truth.
-            self.client.set_payload(
-                collection_name=settings.QDRANT_COLLECTION_NAME,
-                payload={"status": "inactive"},
-                points=point_ids,
-            )
+        active_point_ids = self._set_payload_existing(point_ids, {"status": "inactive"})
+        if active_point_ids:
             cleanup_job = QdrantCleanupJob(
                 collection_name=settings.QDRANT_COLLECTION_NAME,
-                point_ids=point_ids,
+                point_ids=active_point_ids,
             )
             db.add(cleanup_job)
 
@@ -288,13 +369,9 @@ class IngestionService:
             db.commit()
         except Exception:
             db.rollback()
-            if point_ids:
+            if active_point_ids:
                 try:
-                    self.client.set_payload(
-                        collection_name=settings.QDRANT_COLLECTION_NAME,
-                        payload={"status": previous_status},
-                        points=point_ids,
-                    )
+                    self._set_payload_existing(active_point_ids, {"status": previous_status})
                 except Exception as compensation_error:
                     logger.critical(
                         "[KnowledgeDelete:CompensationFailed] Document=%s Error=%s",
@@ -310,12 +387,12 @@ class IngestionService:
                 if vector_cleanup_service.process_job(db, cleanup_job, self.client)
                 else "pending"
             )
-            point_ids = []
+            active_point_ids = []
 
-        if point_ids:
+        if active_point_ids:
             self.client.delete(
                 collection_name=settings.QDRANT_COLLECTION_NAME,
-                points_selector=models.PointIdsList(points=point_ids)
+                points_selector=models.PointIdsList(points=active_point_ids)
             )
 
         return DeleteOutcome(deleted_count=1, cleanup_status=cleanup_status)
@@ -340,15 +417,12 @@ class IngestionService:
                 ).append(chunk.qdrant_point_id)
 
         cleanup_job = None
-        if point_ids:
-            self.client.set_payload(
-                collection_name=settings.QDRANT_COLLECTION_NAME,
-                payload={"status": "inactive"},
-                points=point_ids,
-            )
+        active_point_ids = self._set_payload_existing(point_ids, {"status": "inactive"})
+        active_set = set(active_point_ids)
+        if active_point_ids:
             cleanup_job = QdrantCleanupJob(
                 collection_name=settings.QDRANT_COLLECTION_NAME,
-                point_ids=point_ids,
+                point_ids=active_point_ids,
             )
             db.add(cleanup_job)
 
@@ -359,12 +433,11 @@ class IngestionService:
         except Exception:
             db.rollback()
             for previous_status, restore_ids in restore_groups.items():
+                target_restore_ids = [pid for pid in dict.fromkeys(restore_ids) if pid in active_set]
+                if not target_restore_ids:
+                    continue
                 try:
-                    self.client.set_payload(
-                        collection_name=settings.QDRANT_COLLECTION_NAME,
-                        payload={"status": previous_status},
-                        points=list(dict.fromkeys(restore_ids)),
-                    )
+                    self._set_payload_existing(target_restore_ids, {"status": previous_status})
                 except Exception as compensation_error:
                     logger.critical(
                         "[KnowledgeBatchDelete:CompensationFailed] Status=%s Error=%s",
@@ -380,14 +453,14 @@ class IngestionService:
                 if vector_cleanup_service.process_job(db, cleanup_job, self.client)
                 else "pending"
             )
-            point_ids = []
+            active_point_ids = []
 
         # 3. Xóa vector points trên Qdrant Cloud theo batch
-        if point_ids:
+        if active_point_ids:
             try:
                 self.client.delete(
                     collection_name=settings.QDRANT_COLLECTION_NAME,
-                    points_selector=models.PointIdsList(points=point_ids)
+                    points_selector=models.PointIdsList(points=active_point_ids)
                 )
             except Exception:
                 pass
@@ -552,11 +625,7 @@ class IngestionService:
                     payload_patch["version"] = doc_update.version
 
                 if payload_patch:
-                    self.client.set_payload(
-                        collection_name=settings.QDRANT_COLLECTION_NAME,
-                        payload=payload_patch,
-                        points=point_ids
-                    )
+                    self._set_payload_existing(point_ids, payload_patch)
 
         db.commit()
         db.refresh(db_doc)
@@ -584,5 +653,127 @@ class IngestionService:
             "qdrant_points_count": qdrant_points,
             "collection_name": settings.QDRANT_COLLECTION_NAME,
         }
+
+    @staticmethod
+    def list_asset_metadata_by_document_ids(
+        db: Session,
+        document_ids: Sequence[str],
+        *,
+        active_only: bool = False,
+    ) -> Dict[str, List[Dict[str, Any]]]:
+        """Load image asset metadata without pulling binary blobs."""
+        clean_ids = list(dict.fromkeys(str(doc_id) for doc_id in document_ids if doc_id))
+        if not clean_ids:
+            return {}
+        query = (
+            db.query(
+                DocumentAsset.id,
+                DocumentAsset.document_id,
+                DocumentAsset.filename,
+                DocumentAsset.mime_type,
+                DocumentAsset.width,
+                DocumentAsset.height,
+                DocumentAsset.size_bytes,
+                DocumentAsset.display_order,
+            )
+            .join(Document, Document.id == DocumentAsset.document_id)
+            .filter(DocumentAsset.document_id.in_(clean_ids))
+        )
+        if active_only:
+            query = query.filter(Document.status == "active")
+        rows = query.order_by(DocumentAsset.display_order.asc(), DocumentAsset.created_at.asc()).all()
+        grouped: Dict[str, List[Dict[str, Any]]] = {}
+        for row in rows:
+            grouped.setdefault(row.document_id, []).append({
+                "id": row.id,
+                "filename": row.filename,
+                "mime_type": row.mime_type,
+                "width": row.width,
+                "height": row.height,
+                "size_bytes": row.size_bytes,
+                "url": f"/api/v1/knowledge/assets/{row.id}",
+            })
+        return grouped
+
+    @classmethod
+    def list_active_asset_urls_by_document_ids(
+        cls,
+        db: Session,
+        document_ids: Sequence[str],
+    ) -> Dict[str, List[str]]:
+        """Return public asset URLs for active knowledge documents."""
+        meta_map = cls.list_asset_metadata_by_document_ids(db, document_ids, active_only=True)
+        return {
+            doc_id: [item["url"] for item in items if item.get("url")]
+            for doc_id, items in meta_map.items()
+        }
+
+
+def enrich_sources_with_active_assets(sources: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Attach active PostgreSQL/SQLite image URLs onto RAG source items without breaking replies on DB errors."""
+    doc_ids = list(dict.fromkeys(str(s.get("document_id") or "") for s in sources if s.get("document_id")))
+    if not doc_ids:
+        return sources
+    asset_urls_by_doc: Dict[str, List[str]] = {}
+    try:
+        from app.db.postgres import SessionLocal
+
+        asset_db = SessionLocal()
+        try:
+            asset_urls_by_doc = IngestionService.list_active_asset_urls_by_document_ids(
+                asset_db, doc_ids
+            )
+        finally:
+            asset_db.close()
+    except Exception as exc:
+        logger.warning("[KnowledgeAssets:LookupSkipped] error=%s", type(exc).__name__)
+    for src in sources:
+        doc_id = str(src.get("document_id") or "")
+        src["asset_urls"] = asset_urls_by_doc.get(doc_id, [])
+    return sources
+
+
+def build_rag_facts_and_sources(
+    results: Sequence[Any],
+    *,
+    include_doc_prefix: bool = False,
+) -> tuple[List[str], List[Dict[str, Any]]]:
+    """Build RAG facts and sources, replacing image-only chunk text with safe visual guidance."""
+    sources: List[Dict[str, Any]] = []
+    for item in results:
+        document_title = (
+            getattr(item.metadata, "document_title", None)
+            or getattr(item.metadata, "document_id", None)
+            or "Tài liệu Rentzy"
+        ).replace("\n", " ").strip()[:160]
+        sources.append({
+            "chunk_id": item.chunk_id,
+            "document_id": item.metadata.document_id,
+            "document_title": document_title,
+            "record_id": item.metadata.record_id,
+            "score": item.score,
+            "source_url": item.metadata.source_url,
+            "content_type": getattr(item.metadata, "content_type", None),
+        })
+
+    enrich_sources_with_active_assets(sources)
+
+    facts: List[str] = []
+    filtered_sources: List[Dict[str, Any]] = []
+    for item, src in zip(results, sources):
+        document_title = src["document_title"]
+        if getattr(item.metadata, "content_type", None) == "image_asset":
+            if not src.get("asset_urls"):
+                continue
+            facts.append(
+                f"[Hình ảnh tham khảo: {document_title}] Tài liệu này chỉ cung cấp hình ảnh minh họa đính kèm bên dưới; "
+                "hãy giới thiệu ngắn gọn để bạn xem ảnh, không tự suy đoán nội dung chữ không có trong ảnh."
+            )
+        elif include_doc_prefix:
+            facts.append(f"[Tài liệu: {document_title}; đoạn: {item.chunk_id}]\n{item.content}")
+        else:
+            facts.append(item.content)
+        filtered_sources.append(src)
+    return facts, filtered_sources
 
 ingestion_service = IngestionService()

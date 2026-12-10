@@ -149,18 +149,9 @@ def retrieve_overview_knowledge_node(state: OverviewAgentState) -> Dict[str, Any
             len(summary_ids), len(expanded), len(results),
         )
 
-    for item in results:
-        document_title = (item.metadata.document_title or item.metadata.document_id or "Tài liệu Rentzy").replace("\n", " ").strip()[:160]
-        chunks.append(f"[Tài liệu: {document_title}; đoạn: {item.chunk_id}]\n{item.content}")
-        sources.append({
-            "chunk_id": item.chunk_id,
-            "document_id": item.metadata.document_id,
-            "document_title": document_title,
-            "record_id": item.metadata.record_id,
-            "score": item.score,
-            "source_url": item.metadata.source_url,
-        })
+    from app.services.ingestion import build_rag_facts_and_sources
 
+    chunks, sources = build_rag_facts_and_sources(results, include_doc_prefix=True)
     logger.info("  └── [OverviewAgent:Knowledge] Qdrant Universal Search: %d chunks retrieved (top_k=%d, sub_intent='%s')", len(chunks), top_k, sub_intent)
     return {"retrieved_chunks": chunks, "sources": sources}
 
