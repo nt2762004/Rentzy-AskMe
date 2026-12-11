@@ -147,3 +147,42 @@ def test_reset_keeps_final_consultation_snapshot_before_clearing(monkeypatch):
     assert snapshots == [("last question", True)]
     assert result.session_id != "old"
     assert not service.get_session("old").messages
+
+
+def test_session_persists_assistant_segments_across_redis_reload():
+    redis = RedisFake()
+    service = store(redis)
+    service.add_message("seg-sid", role="user", content="Tin 1")
+    service.add_message("seg-sid", role="user", content="Tin 2")
+    service.add_message(
+        "seg-sid",
+        role="assistant",
+        content="Đoạn 1\n\nĐoạn 2",
+        intent="general",
+        segments=["Đoạn 1", "Đoạn 2"],
+    )
+
+    reloaded = store(redis).get_session("seg-sid")
+    assert [(m.role, m.content) for m in reloaded.messages] == [
+        ("user", "Tin 1"),
+        ("user", "Tin 2"),
+        ("assistant", "Đoạn 1\n\nĐoạn 2"),
+    ]
+    assert reloaded.messages[2].segments == ["Đoạn 1", "Đoạn 2"]
+
+
+def test_session_persists_and_migrates_shown_knowledge_assets():
+    redis = RedisFake()
+    service = store(redis)
+    service.record_shown_knowledge_assets(
+        "guest-media",
+        [{"document_id": "d1", "document_title": "Gói ưu đãi", "asset_urls": ["/api/v1/knowledge/assets/a1"]}],
+        topics=["membership_info"],
+    )
+    reloaded = store(redis).get_session("guest-media")
+    assert len(reloaded.shown_knowledge_assets) == 1
+    assert reloaded.shown_knowledge_assets[0]["asset_url"] == "/api/v1/knowledge/assets/a1"
+    assert reloaded.shown_knowledge_assets[0]["topic"] == "membership_info"
+
+    merged = service.migrate_session("guest-media", "known-media")
+    assert [entry["asset_url"] for entry in merged.shown_knowledge_assets] == ["/api/v1/knowledge/assets/a1"]

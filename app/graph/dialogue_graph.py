@@ -232,7 +232,13 @@ def classify_intent_node(state: AgentState) -> Dict[str, Any]:
         if session.product_contexts and not (guarded_duration_intent or guarded_size_intent or guarded_price_intent)
         else None
     )
-    image_request = is_product_image_request(state["message"]) and bool(session.product_contexts)
+    from app.services.knowledge_media_policy import is_knowledge_image_request
+
+    image_request = (
+        is_product_image_request(state["message"])
+        and bool(session.product_contexts)
+        and not is_knowledge_image_request(state["message"])
+    )
     inherited_fact_intent = state.get("fact_followup_sub_intent")
     if image_request or guarded_duration_intent or guarded_size_intent or guarded_price_intent or guarded_overview_intent or inherited_fact_intent or state.get("product_history_request"):
         selected_sub_intent = (

@@ -54,6 +54,14 @@ class VisualSearchResponse(BaseModel):
     intent: str = Field(default="product_search", description="Mã Intent")
     intent_title: str = Field(default="Tìm kiếm Trang phục bằng Hình ảnh", description="Tên Intent")
     reply_message: str = Field(..., description="Lời thoại tư vấn của AI")
+    reply_segments: Optional[List[str]] = Field(
+        default=None,
+        description="Các đoạn phản hồi ngắn đã ngắt ý tự nhiên để hiển thị từng nhịp",
+    )
+    reply_segment_attachments: Optional[List[List[str]]] = Field(
+        default=None,
+        description="Nhóm đính kèm khớp với từng đoạn phản hồi",
+    )
     reply_error: Optional[str] = None
     visual_search_issue: Optional[Literal[
         "verification_unavailable", "retrieval_unavailable", "processing_unavailable",

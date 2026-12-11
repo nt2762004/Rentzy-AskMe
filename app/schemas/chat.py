@@ -10,6 +10,7 @@ from app.schemas.product import VisualResultType
 class ChatMessage(BaseModel):
     role: str = Field(..., description="Vai trò: 'user', 'assistant', 'system'")
     content: str = Field(..., description="Nội dung tin nhắn")
+    segments: Optional[List[str]] = Field(default=None, description="Các đoạn phản hồi đã ngắt nhịp khi hiển thị")
     image_url: Optional[str] = Field(default=None, description="Đường dẫn ảnh nếu tin nhắn có đính kèm ảnh")
     timestamp: str = Field(default_factory=lambda: datetime.now().isoformat(), description="Thời gian gửi tin nhắn")
 
@@ -27,14 +28,26 @@ class ChatRequest(BaseModel):
         "get_support_hotline",
         "get_showroom_address",
     ]] = Field(default=None, description="Thao tác UI rõ nghĩa, không cần LLM phân loại")
+    burst_messages: Optional[List[str]] = Field(
+        default=None,
+        max_length=6,
+        description="Danh sách nguyên văn từng tin nhắn con khi khách gửi nhiều tin liên tiếp trong một lượt",
+    )
     user_profile: Optional[UserProfile] = Field(default=None, description="Thông tin khách hàng cung cấp (nếu có)")
 
     @model_validator(mode="after")
     def validate_single_input(self):
+        if self.burst_messages is not None:
+            cleaned = [str(item).strip() for item in self.burst_messages if str(item or "").strip()]
+            self.burst_messages = cleaned or None
+        if not (self.message or "").strip() and self.burst_messages:
+            self.message = "\n".join(self.burst_messages)
         has_message = bool((self.message or "").strip())
         has_action = bool(self.client_action)
         if has_message == has_action:
             raise ValueError("Cần cung cấp đúng một trong message hoặc client_action.")
+        if has_action and self.burst_messages:
+            raise ValueError("client_action không đi kèm burst_messages.")
         if has_message:
             self.message = self.message.strip()
         return self
@@ -55,6 +68,14 @@ class ChatResponse(BaseModel):
     intent_title: str = Field(..., description="Tên tiếng Việt hiển thị của Intent")
     confidence: float = Field(..., description="Độ tin cậy nhận diện Intent (0.00 -> 1.00)")
     reply_message: str = Field(..., min_length=1, description="Câu trả lời phản hồi cho khách hàng")
+    reply_segments: Optional[List[str]] = Field(
+        default=None,
+        description="Các đoạn phản hồi ngắn đã ngắt ý tự nhiên để hiển thị từng nhịp",
+    )
+    reply_segment_attachments: Optional[List[List[str]]] = Field(
+        default=None,
+        description="Nhóm đính kèm (products, recommendation_products, knowledge_assets, actions) khớp với từng đoạn",
+    )
     reply_error: Optional[str] = None
     visual_result_type: Optional[VisualResultType] = Field(
         default=None,
@@ -93,6 +114,10 @@ class SessionState(BaseModel):
     product_request_events: List[Dict[str, Any]] = Field(
         default_factory=list,
         description="Liên kết lượt hỏi của khách với các sản phẩm đã được backend xác định",
+    )
+    shown_knowledge_assets: List[Dict[str, Any]] = Field(
+        default_factory=list,
+        description="Các ảnh tài liệu tri thức đã gửi trong phiên để tránh gửi lặp lại ở các lượt sau",
     )
     last_product_fact_request: Optional[Dict[str, Any]] = None
     contact_invited: bool = False
