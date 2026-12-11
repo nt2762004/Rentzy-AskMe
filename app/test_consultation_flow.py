@@ -467,3 +467,115 @@ def test_other_membership_packages_query_opens_contact_form_and_accepts_contact(
         record_asked=lambda *_, **__: None,
     )
     assert after_contact["require_contact_info"] is False
+
+
+def test_explicit_form_requests_open_contact_form_even_if_misclassified(monkeypatch, sessions):
+    from pathlib import Path
+    from app.core.contact_policy import is_direct_support_request
+    from app.services.agent_instructions import OVERVIEW_SYSTEM_INSTRUCTION
+
+    assert is_direct_support_request("Xin biểu mẫu") is True
+    assert is_direct_support_request("Tôi xin biểu mẫu") is True
+    assert is_direct_support_request("Cho tôi gửi form tư vấn") is True
+    assert is_direct_support_request("không cần biểu mẫu") is False
+    assert is_direct_support_request("biểu mẫu gồm những gì?") is False
+    assert consultation_decision("Tôi xin biểu mẫu") == "accepted"
+    assert consultation_decision("Xin biểu mẫu") == "accepted"
+    assert "tuyệt đối không tự bảo bạn điền biểu mẫu" in OVERVIEW_SYSTEM_INSTRUCTION.lower()
+
+    widget_src = Path(__file__).resolve().parents[1].joinpath("static/js/rentzy-widget.js").read_text(encoding="utf-8")
+    assert "để mình tìm mẫu" not in widget_src
+    assert "hỏi mình ngay" not in widget_src
+
+    monkeypatch.setattr(reply_writer.llm_service, "generate_content", lambda **_: SimpleNamespace(
+        text=json.dumps({"reply_message": "Dạ, biểu mẫu liên hệ đang mở để bạn điền thông tin nhé."}, ensure_ascii=False)
+    ))
+    monkeypatch.setattr(chat_api, "require_session_access", lambda *_, **__: None)
+    monkeypatch.setattr(chat_api, "validate_session_token", lambda *_, **__: True)
+    monkeypatch.setattr(chat_api, "enqueue_contact", lambda *_, **__: None)
+    monkeypatch.setattr(chat_api, "enqueue_update", lambda *_, **__: None)
+
+    sid = "chat-explicit-form"
+    sessions.save_session(sessions.get_session(sid))
+
+    # Case A: Classifier misclassifies "Xin biểu mẫu" as booking -> backend still routes to request_consultation.
+    monkeypatch.setattr(graph.intent_classifier, "classify", lambda *_, **__: IntentClassificationResult(
+        intent="booking", sub_intent="membership_enrollment", confidence=0.95,
+        need_clarification=True, action_name=None,
+    ))
+    classified = graph.classify_intent_node({"session_id": sid, "message": "Xin biểu mẫu", "chat_history": []})
+    assert classified["action_name"] == "request_consultation"
+    assert classified["need_clarification"] is False
+    assert graph.route_next_step({**classified, "message": "Xin biểu mẫu", "is_greeting": False}) == "action_workflow"
+
+    executed = graph.tool_execution_node({**classified, "session_id": sid, "collect_evidence": True})
+    assert executed["require_contact_info"] is True
+    assert sessions.get_session(sid).pending_action.name == "request_consultation"
+
+    # Case B: Pending consultation offer active + user writes "Tôi xin biểu mẫu" -> accepted directly without product clarification.
+    sid2 = "chat-explicit-form-pending"
+    sessions.save_session(sessions.get_session(sid2))
+    sessions.set_consultation_offer(sid2, {"reasons": ["booking_unavailable"]})
+    reply = turn_orchestrator.run_turn_tasks(
+        sid2,
+        "Tôi xin biểu mẫu",
+        lambda _: pytest.fail("Should resolve directly via consultation_decision"),
+        record_asked=lambda *_, **__: None,
+    )
+    assert reply["require_contact_info"] is True
+    assert sessions.get_session(sid2).pending_action.name == "request_consultation"
+
+    contact_res = chat_api.submit_visual_contact(
+        ChatContactRequest(session_id=sid2, phone="0901234567", name="An"),
+        x_rentzy_session_token="token-ok",
+    )
+    assert contact_res.accepted is True
+
+
+def test_arbitrary_paraphrased_form_requests_use_llm_semantics_without_fixed_keywords(monkeypatch, sessions):
+    seen_histories = []
+
+    def fake_classify(message, chat_history=None, **_kwargs):
+        seen_histories.append((message, chat_history))
+        return IntentClassificationResult(
+            intent="support",
+            sub_intent="human_agent",
+            confidence=0.95,
+            need_clarification=False,
+            action_name="request_consultation",
+            classification_status="success",
+        )
+
+    monkeypatch.setattr(graph.intent_classifier, "classify", fake_classify)
+    monkeypatch.setattr(reply_writer.llm_service, "generate_content", lambda **_: SimpleNamespace(
+        text=json.dumps({"reply_message": "Dạ, biểu mẫu đang mở để bạn điền số điện thoại nhé."}, ensure_ascii=False)
+    ))
+
+    # 1. Paraphrase containing zero fixed keywords ("tư vấn", "liên hệ", "biểu mẫu", "form", "nhân viên").
+    sid = "chat-freeform-paraphrase"
+    sessions.save_session(sessions.get_session(sid))
+    classified = graph.classify_intent_node({
+        "session_id": sid,
+        "message": "Cho mình chỗ nhập số điện thoại đi",
+        "chat_history": [],
+    })
+    assert classified["action_name"] == "request_consultation"
+    assert classified["tool_user_confirmed"] is True
+    assert graph.route_next_step({**classified, "message": "Cho mình chỗ nhập số điện thoại đi", "is_greeting": False}) == "action_workflow"
+
+    executed = graph.tool_execution_node({**classified, "session_id": sid, "collect_evidence": True})
+    assert executed["require_contact_info"] is True
+    assert sessions.get_session(sid).pending_action.name == "request_consultation"
+
+    # 2. Free-form acceptance when pending_consultation_offer was active propagates backend context to classifier.
+    sid2 = "chat-freeform-pending"
+    sessions.save_session(sessions.get_session(sid2))
+    sessions.set_consultation_offer(sid2, {"reasons": ["booking_unavailable"]})
+    reply = turn_orchestrator.run_turn_tasks(
+        sid2,
+        "Mở khung điền thông tin giúp chị đi",
+        graph.dialogue_graph.invoke,
+        record_asked=lambda *_, **__: None,
+    )
+    assert reply["require_contact_info"] is True
+    assert seen_histories[-1][1][-1]["context"]["has_pending_consultation_offer"] is True

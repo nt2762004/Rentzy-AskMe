@@ -28,9 +28,15 @@ _DETAIL_REQUESTS = (
 )
 
 
+_CONTACT_INFO_INPUT_RE = re.compile(
+    r"\b(?:dien|nhap|gui|de\s+lai|cung\s+cap)\s+thong\s+tin\b"
+)
+
+
 def is_product_detail_request(message: str) -> bool:
     normalized = normalize_text(message.replace("đ", "d").replace("Đ", "D"))
-    return any(re.search(rf"\b{re.escape(term)}\b", normalized) for term in _DETAIL_REQUESTS)
+    cleaned = _CONTACT_INFO_INPUT_RE.sub(" ", normalized)
+    return any(re.search(rf"\b{re.escape(term)}\b", cleaned) for term in _DETAIL_REQUESTS)
 
 
 def is_standalone_interest(message: str) -> bool:

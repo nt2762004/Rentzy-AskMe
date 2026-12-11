@@ -176,8 +176,9 @@ def run_turn_tasks(
 
     from app.services.session import session_service
     session = session_service.get_session(session_id)
-    decision = consultation_decision(message) if session.pending_consultation_offer else None
-    if session.pending_consultation_offer:
+    had_pending_consultation_offer = bool(session.pending_consultation_offer)
+    decision = consultation_decision(message) if had_pending_consultation_offer else None
+    if had_pending_consultation_offer:
         # A new substantive request supersedes the old invitation. A bare
         # agreement has authority only while this backend state is present.
         session_service.set_consultation_offer(session_id, None)
@@ -231,6 +232,7 @@ def run_turn_tasks(
                 "session_id": session_id,
                 "message": redact_profile_values(task.text, profile),
                 "collect_evidence": True,
+                "has_pending_consultation_offer": had_pending_consultation_offer,
             })
             outputs.append(output)
             try:
