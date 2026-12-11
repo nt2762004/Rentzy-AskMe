@@ -117,11 +117,11 @@ def _product_image_template_reply(evidence: Sequence[Mapping[str, Any]]) -> str 
     return "Đây là ảnh mẫu bạn vừa xem."
 
 
-def _authoritative_template_reply(evidence: Sequence[Mapping[str, Any]]) -> str | None:
-    """Use backend prose when the complete turn has a deterministic response."""
+def _authoritative_template_segments(evidence: Sequence[Mapping[str, Any]]) -> list[str] | None:
+    """Return deterministic backend prose segments when the whole turn uses templates."""
     product_image_reply = _product_image_template_reply(evidence)
     if product_image_reply:
-        return product_image_reply
+        return [product_image_reply]
 
     replies: list[str] = []
     for item in evidence:
@@ -137,7 +137,13 @@ def _authoritative_template_reply(evidence: Sequence[Mapping[str, Any]]) -> str 
         normalized = reply.strip()
         if normalized not in replies:
             replies.append(normalized)
-    return "\n\n".join(replies) if replies else None
+    return replies or None
+
+
+def _authoritative_template_reply(evidence: Sequence[Mapping[str, Any]]) -> str | None:
+    """Use backend prose when the complete turn has a deterministic response."""
+    segments = _authoritative_template_segments(evidence)
+    return "\n\n".join(segments) if segments else None
 
 
 def _check_output_safety(reply: str, evidence: Sequence[Mapping[str, Any]]) -> None:
@@ -183,38 +189,194 @@ def _safe_data(value: Any, profile: Mapping[str, Any] | None) -> Any:
     return value if value is None or isinstance(value, (bool, int, float)) else str(value)
 
 
-def write_reply(
-    question: str,
-    evidence: Sequence[Mapping[str, Any]],
+_VALID_SEGMENT_TOPICS = {"product", "overview", "support", "booking", "general"}
+_MAX_REPLY_SEGMENTS = 4
+_TOPIC_HINTS_PRODUCT = re.compile(r"\b(?:mẫu|váy|đầm|set|áo|chân váy|size|có sẵn|sắp về|thuê lẻ|giá thuê)\b", re.I)
+_TOPIC_HINTS_OVERVIEW = re.compile(r"\b(?:gói|membership|hội viên|chính sách|cọc|ship|vận chuyển|phụ thu|giặt|đổi|trả)\b", re.I)
+_COMMON_WRITER_RULES = (
+    " Trả lời toàn bộ yêu cầu theo thứ tự bằng những dữ kiện được cung cấp cho lượt này. "
+    "Dữ kiện thiếu hoặc chưa xác minh thì nói rõ điều chưa biết. "
+    "Danh sách size không chứng minh còn hàng; action chỉ thành công khi trạng thái backend là success. "
+    "Nếu action_result có status requires_information, phản hồi yêu cầu thao tác hiện tại và cho khách biết "
+    "biểu mẫu đang mở để cung cấp thông tin liên hệ; không chuyển sang tư vấn sản phẩm khi khách chỉ đồng ý tư vấn. "
+    "Khi product_facts có purpose consultation_selection, chỉ xác nhận mẫu khách chọn và trạng thái tư vấn; "
+    "không chủ động nhắc giá hoặc size nếu khách không hỏi trong lượt này. Nếu cần nhắc lại, phải sao chép đúng "
+    "giá và size trong product_facts, không tính, làm tròn, thay thế hoặc suy đoán giá trị khác. "
+    "Với required_choices, giữ nguyên nhãn lựa chọn để khách thao tác được. "
+    "Khi backend đã ghi nhận liên hệ và cung cấp consultation_follow_up, hãy thông báo nhân viên sẽ liên hệ "
+    "trong đúng số giờ làm việc và trước đúng thời hạn được cung cấp. Không tự đổi, tính lại hoặc hứa một thời hạn khác. "
+    "Khi clarification có reason classifier_unavailable, hãy hỏi khách diễn đạt lại yêu cầu theo cách tự nhiên; "
+    "không nói toàn bộ dịch vụ hoặc hệ thống đang không khả dụng. "
+    "Khi overview hoặc knowledge có knowledge_media_note không đính kèm ảnh, tuyệt đối không nhắc 'tài liệu minh họa bên dưới' hay 'ảnh đính kèm'. "
+    "Tự chọn lời văn và độ dài phù hợp với câu hỏi, không cần dùng mẫu câu cố định. "
+)
+_SEGMENTED_FORMAT_RULES = (
+    "Nếu câu hỏi/evidence gồm nhiều chủ đề hoặc câu hỏi độc lập (tối đa 4 ý), tách câu trả lời thành 1 đến 4 đoạn tự nhiên "
+    'trong "reply_segments" theo thứ tự câu hỏi của khách. Nếu chỉ có 1 chủ đề hoặc câu trả lời ngắn gọn, giữ đúng 1 đoạn. '
+    "Tuyệt đối không cắt ngang bảng markdown (|...|) hay danh sách cùng một mục. "
+    'Chỉ trả JSON dạng {"reply_segments":[{"text":"...","topic":"product|overview|support|booking|general"}],"reply_message":"..."}.'
+)
+
+
+def _normalize_topic(topic: Any, *, fallback: str = "general") -> str:
+    value = str(topic or "").strip().lower()
+    return value if value in _VALID_SEGMENT_TOPICS else fallback
+
+
+def _is_atomic_markdown_block(block: str) -> bool:
+    """Return True for markdown tables that should never be split across bubbles."""
+    lines = [line.strip() for line in block.splitlines() if line.strip()]
+    return bool(lines) and all(line.startswith("|") for line in lines)
+
+
+def _fallback_split_segments(text: str, *, max_segments: int = _MAX_REPLY_SEGMENTS) -> list[str]:
+    """Split a long multi-paragraph reply only when paragraphs stand cleanly on their own."""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return []
+    paragraphs = [part.strip() for part in re.split(r"\n{2,}", cleaned) if part.strip()]
+    if len(paragraphs) <= 1 or len(cleaned) < 180:
+        return [cleaned]
+    merged: list[str] = []
+    for part in paragraphs:
+        is_list_item = bool(re.match(r"^(?:[-*•]|\d+[.)]|#{1,4}\s|\*\*[^*]+\*\*:?\s*$)", part))
+        if merged and (
+            _is_atomic_markdown_block(part)
+            or (is_list_item and len(merged[-1]) < 120)
+            or len(merged[-1]) < 45
+        ):
+            merged[-1] = f"{merged[-1]}\n\n{part}"
+        else:
+            merged.append(part)
+    if len(merged) > max_segments:
+        merged = merged[: max_segments - 1] + ["\n\n".join(merged[max_segments - 1 :])]
+    return merged
+
+
+def _cap_segments(
+    segments: list[str], topics: list[str], *, max_segments: int = _MAX_REPLY_SEGMENTS,
+) -> tuple[list[str], list[str]]:
+    """Keep at most max_segments bubbles without dropping trailing content."""
+    if len(segments) <= max_segments:
+        return segments, topics
+    head_segs = segments[: max_segments - 1]
+    tail_seg = "\n\n".join(segments[max_segments - 1 :])
+    head_topics = topics[: max_segments - 1]
+    tail_topic = topics[max_segments - 1] if len(topics) >= max_segments else "general"
+    return head_segs + [tail_seg], head_topics + [tail_topic]
+
+
+def _parse_segmented_payload(
+    raw_text: str, *, default_topic: str = "general", allow_fallback_split: bool = False,
+) -> tuple[list[str], list[str]]:
+    """Parse {"reply_segments": ..., "reply_message": ...} into clean (segments, topics)."""
+    text_blob = (raw_text or "").strip()
+    segments: list[str] = []
+    topics: list[str] = []
+    fallback_message = ""
+    try:
+        payload = json.loads(text_blob)
+    except json.JSONDecodeError:
+        payload = None
+
+    if isinstance(payload, dict):
+        raw_segments = payload.get("reply_segments")
+        if isinstance(raw_segments, list):
+            for entry in raw_segments:
+                if isinstance(entry, Mapping):
+                    seg_text = str(entry.get("text") or "").strip()
+                    seg_topic = _normalize_topic(entry.get("topic"), fallback=default_topic)
+                elif isinstance(entry, str):
+                    seg_text = entry.strip()
+                    seg_topic = default_topic
+                else:
+                    continue
+                if seg_text:
+                    segments.append(seg_text)
+                    topics.append(seg_topic)
+        raw_msg = payload.get("reply_message")
+        if isinstance(raw_msg, str) and raw_msg.strip():
+            fallback_message = raw_msg.strip()
+    elif text_blob and not text_blob.startswith("{"):
+        fallback_message = text_blob
+
+    if not segments and fallback_message:
+        segments = _fallback_split_segments(fallback_message) if allow_fallback_split else [fallback_message]
+        topics = [default_topic] * len(segments)
+
+    return _cap_segments(segments, topics)
+
+
+def _infer_segment_topic(text: str, explicit_topic: str) -> str:
+    if explicit_topic in {"product", "overview", "booking", "support"}:
+        return explicit_topic
+    if _TOPIC_HINTS_PRODUCT.search(text):
+        return "product"
+    if _TOPIC_HINTS_OVERVIEW.search(text):
+        return "overview"
+    return explicit_topic or "general"
+
+
+def map_segment_attachments(
+    segments: Sequence[str],
+    segment_topics: Sequence[str],
     *,
-    agent: str = "general",
-    profile: Mapping[str, Any] | None = None,
-) -> str:
-    """Let the model phrase the answer; backend facts and action results stay unchanged."""
-    selected = list(evidence)
-    if not selected:
-        raise ReplyWriterError("no_evidence")
-    template_reply = _authoritative_template_reply(selected)
-    if template_reply:
-        _check_output_safety(template_reply, selected)
-        return template_reply
-    instruction = _INSTRUCTIONS.get(agent, GENERAL_SYSTEM_INSTRUCTION) + (
-        " Trả lời toàn bộ yêu cầu theo thứ tự bằng những dữ kiện được cung cấp cho lượt này. "
-        "Dữ kiện thiếu hoặc chưa xác minh thì nói rõ điều chưa biết. "
-        "Danh sách size không chứng minh còn hàng; action chỉ thành công khi trạng thái backend là success. "
-        "Nếu action_result có status requires_information, phản hồi yêu cầu thao tác hiện tại và cho khách biết "
-        "biểu mẫu đang mở để cung cấp thông tin liên hệ; không chuyển sang tư vấn sản phẩm khi khách chỉ đồng ý tư vấn. "
-        "Khi product_facts có purpose consultation_selection, chỉ xác nhận mẫu khách chọn và trạng thái tư vấn; "
-        "không chủ động nhắc giá hoặc size nếu khách không hỏi trong lượt này. Nếu cần nhắc lại, phải sao chép đúng "
-        "giá và size trong product_facts, không tính, làm tròn, thay thế hoặc suy đoán giá trị khác. "
-        "Với required_choices, giữ nguyên nhãn lựa chọn để khách thao tác được. "
-        "Khi backend đã ghi nhận liên hệ và cung cấp consultation_follow_up, hãy thông báo nhân viên sẽ liên hệ "
-        "trong đúng số giờ làm việc và trước đúng thời hạn được cung cấp. Không tự đổi, tính lại hoặc hứa một thời hạn khác. "
-        "Khi clarification có reason classifier_unavailable, hãy hỏi khách diễn đạt lại yêu cầu theo cách tự nhiên; "
-        "không nói toàn bộ dịch vụ hoặc hệ thống đang không khả dụng. "
-        "Tự chọn lời văn và độ dài phù hợp với câu hỏi, không cần dùng mẫu câu cố định. "
-        'Chỉ trả JSON dạng {"reply_message":"..."}.'
-    )
+    has_products: bool = False,
+    has_sources: bool = False,
+    has_actions: bool = False,
+    has_options: bool = False,
+    require_contact: bool = False,
+) -> list[list[str]]:
+    """Assign each structured attachment group to the segment bubble where it belongs."""
+    count = len(segments)
+    if count <= 0:
+        return []
+    mapped: list[list[str]] = [[] for _ in range(count)]
+    resolved_topics = [
+        _infer_segment_topic(segments[idx], segment_topics[idx] if idx < len(segment_topics) else "general")
+        for idx in range(count)
+    ]
+    last_idx = count - 1
+
+    if has_products:
+        product_idx = next((idx for idx, topic in enumerate(resolved_topics) if topic == "product"), last_idx)
+        mapped[product_idx].append("products")
+    if has_sources:
+        overview_idx = next(
+            (idx for idx, topic in enumerate(resolved_topics) if topic in {"overview", "booking", "support"}),
+            last_idx,
+        )
+        mapped[overview_idx].append("knowledge_assets")
+    if has_options:
+        mapped[last_idx].append("suggested_options")
+    if has_actions:
+        mapped[last_idx].append("actions")
+    if require_contact:
+        mapped[last_idx].append("contact_form")
+    return mapped
+
+
+def _invoke_reply_writer(
+    question: str,
+    selected: Sequence[Mapping[str, Any]],
+    *,
+    agent: str,
+    profile: Mapping[str, Any] | None,
+    segmented: bool,
+) -> tuple[list[str], list[str]]:
+    default_topic = _normalize_topic(agent)
+    template_segments = _authoritative_template_segments(selected)
+    if template_segments:
+        for seg in template_segments:
+            _check_output_safety(seg, selected)
+        joined = "\n\n".join(template_segments)
+        _check_output_safety(joined, selected)
+        if not segmented:
+            return [joined], [default_topic]
+        return _cap_segments(template_segments, [default_topic] * len(template_segments))
+
+    tail = _SEGMENTED_FORMAT_RULES if segmented else 'Chỉ trả JSON dạng {"reply_message":"..."}.'
+    instruction = _INSTRUCTIONS.get(agent, GENERAL_SYSTEM_INSTRUCTION) + _COMMON_WRITER_RULES + tail
     prompt = json.dumps({
         "question": redact_profile_values(question, profile),
         "evidence": _safe_data(selected, profile),
@@ -230,14 +392,18 @@ def write_reply(
             timeout=12.0,
         )
         raw_text = getattr(response, "text", "") or ""
-        try:
-            payload = json.loads(raw_text)
-            reply = payload.get("reply_message") if isinstance(payload, dict) else None
-        except json.JSONDecodeError:
-            reply = raw_text
-        if isinstance(reply, str) and reply.strip():
-            _check_output_safety(reply, selected)
-            return reply.strip()
+        multi_domain = segmented and len({str(item.get("kind") or "") for item in selected}) > 1
+        segments, topics = _parse_segmented_payload(
+            raw_text, default_topic=default_topic, allow_fallback_split=multi_domain,
+        )
+        if segments:
+            for seg in segments:
+                _check_output_safety(seg, selected)
+            joined = "\n\n".join(segments)
+            _check_output_safety(joined, selected)
+            if not segmented:
+                return [joined], [default_topic]
+            return segments, topics
         logger.warning("[ReplyWriter] empty_reply agent=%s", agent)
     except ReplyWriterError:
         raise
@@ -245,6 +411,51 @@ def write_reply(
         logger.warning("[ReplyWriter] unavailable=%s agent=%s", type(exc).__name__, agent)
         raise ReplyWriterError("model_unavailable") from exc
     raise ReplyWriterError("invalid_model_output")
+
+
+def write_reply(
+    question: str,
+    evidence: Sequence[Mapping[str, Any]],
+    *,
+    agent: str = "general",
+    profile: Mapping[str, Any] | None = None,
+) -> str:
+    """Let the model phrase the answer; backend facts and action results stay unchanged."""
+    selected = list(evidence)
+    if not selected:
+        raise ReplyWriterError("no_evidence")
+    segments, _ = _invoke_reply_writer(question, selected, agent=agent, profile=profile, segmented=False)
+    return segments[0]
+
+
+def write_segmented_reply(
+    question: str,
+    evidence: Sequence[Mapping[str, Any]],
+    *,
+    agent: str = "general",
+    profile: Mapping[str, Any] | None = None,
+    has_products: bool = False,
+    has_sources: bool = False,
+    has_actions: bool = False,
+    has_options: bool = False,
+    require_contact: bool = False,
+) -> tuple[str, list[str], list[list[str]]]:
+    """Compose 1-4 coherent reply bubbles and map structured attachments to each segment."""
+    selected = list(evidence)
+    if not selected:
+        raise ReplyWriterError("no_evidence")
+    segments, topics = _invoke_reply_writer(question, selected, agent=agent, profile=profile, segmented=True)
+    full_reply = "\n\n".join(segments)
+    attachments = map_segment_attachments(
+        segments,
+        topics,
+        has_products=has_products,
+        has_sources=has_sources,
+        has_actions=has_actions,
+        has_options=has_options,
+        require_contact=require_contact,
+    )
+    return full_reply, segments, attachments
 
 
 def render_node_evidence(state: Mapping[str, Any], result: Mapping[str, Any], *, agent: str) -> dict[str, Any]:

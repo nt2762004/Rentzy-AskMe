@@ -886,6 +886,16 @@
   max-width: 92%;
 }
 
+.rw-msg-grouped {
+  margin-top: -6px;
+}
+
+.rw-bot-icon-spacer {
+  width: 26px;
+  height: 1px;
+  flex: 0 0 26px;
+}
+
 .rw-msg-error {
   align-self: center;
   max-width: 92%;

@@ -363,3 +363,223 @@ window.fetch = async (url) => {
         "/static/css/rentzy-widget.css": ((root / "static/css/rentzy-widget.css").read_bytes(), "text/css"),
     }
     run_browser_page(tmp_path, routes)
+
+
+def test_widget_burst_debounce_and_serial_fifo_queue(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    source = (root / "static/js/rentzy-widget.js").read_text(encoding="utf-8")
+    source = source.replace("import(litCdnUrl)", "import(litLocalUrl)")
+    source = source.replace("  async function initialize() {", r'''
+  window.widgetProbe = {
+    handleSend,
+    get root() { return widgetRoot(); }
+  };
+  async function initialize() {''')
+    bootstrap = r'''
+window.RENTZY_API_URL = location.origin;
+window.chatCalls = [];
+window.inFlight = 0;
+window.maxConcurrent = 0;
+window.firstChatGate = null;
+window.fetch = async (url, init = {}) => {
+  const path = new URL(url, location.href).pathname;
+  if (path.endsWith("/ready")) return new Response(JSON.stringify({status: "ready"}));
+  if (path.endsWith("/session")) return new Response(JSON.stringify({session_id: "s-burst", session_token: "t-burst"}));
+  if (path.endsWith("/history/s-burst")) return new Response(JSON.stringify({chat_history: []}));
+  if (path.endsWith("/chat")) {
+    const body = JSON.parse(init.body || "{}");
+    window.chatCalls.push(body);
+    window.inFlight += 1;
+    window.maxConcurrent = Math.max(window.maxConcurrent, window.inFlight);
+    if (window.chatCalls.length === 1 && window.firstChatGate) {
+      await window.firstChatGate.promise;
+    }
+    window.inFlight -= 1;
+    return new Response(JSON.stringify({
+      session_id: "s-burst",
+      intent: "general",
+      intent_title: "Chung",
+      reply_message: "Trả lời: " + (body.message || ""),
+      reply_segments: ["Trả lời: " + (body.message || "")],
+      actions: []
+    }), {status: 200, headers: {"Content-Type": "application/json"}});
+  }
+  return new Response(JSON.stringify({chat_history: []}));
+};
+'''
+    checks = r'''
+(async () => {
+  function check(condition, message) { if (!condition) throw new Error(message); }
+  const wait = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+  while (!window.widgetProbe || !widgetProbe.root || widgetProbe.root.historyPending) await wait(5);
+  const p = widgetProbe;
+  await p.root.updateComplete;
+  try {
+    p.root.chatOpen = true;
+    await p.root.updateComplete;
+    const input = document.getElementById("rw-input");
+    const sendBtn = document.getElementById("rw-send");
+
+    let releaseFirst;
+    window.firstChatGate = { promise: new Promise((resolve) => { releaseFirst = resolve; }) };
+
+    // Bubble 1 via handleSend -> clears input immediately, keeps button unlocked
+    input.value = "Gói này giá sao?";
+    p.handleSend();
+    await p.root.updateComplete;
+    check(input.value === "", "Input should clear immediately after queuing burst bubble 1");
+    check(!sendBtn.disabled, "Send button must stay unlocked during burst/sending");
+    check(window.chatCalls.length === 0, "Should debounce instead of sending immediately");
+
+    // Simulate active slow typing within idle debounce (700ms < 1200ms) so timer extends while user types Bubble 2
+    await wait(700);
+    input.value = "Tôi áp dụng";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await wait(800); // > 1200ms since bubble 1, but user is actively typing bubble 2!
+    check(window.chatCalls.length === 0, "Should wait while user has draft/recent typing activity");
+
+    input.value = "Tôi áp dụng vào trường hợp của tôi được không?";
+    p.handleSend();
+    await p.root.updateComplete;
+    check(document.querySelectorAll(".rw-msg-user.rw-msg-grouped").length === 1, "Second user burst bubble should be grouped");
+
+    // Wait past idle debounce after Bubble 2 -> coalesced into 1 HTTP request
+    await wait(1450);
+    check(window.chatCalls.length === 1, "Expected 1 coalesced chat call, got " + window.chatCalls.length);
+    check(JSON.stringify(window.chatCalls[0].burst_messages) === JSON.stringify([
+      "Gói này giá sao?",
+      "Tôi áp dụng vào trường hợp của tôi được không?"
+    ]), "Expected ordered burst_messages payload");
+    check(window.inFlight === 1, "First request should still be in-flight while gated");
+
+    // While first request is STILL in-flight, user fires 4 rapid messages -> immediate flush to FIFO queue (no parallel fetch!)
+    for (let i = 1; i <= 4; i++) {
+      input.value = "Ý " + i;
+      p.handleSend();
+    }
+    await wait(50);
+    check(window.chatCalls.length === 1, "Second batch must wait in FIFO queue while first request is active");
+    check(window.maxConcurrent === 1, "Never allow overlapping /chat requests");
+
+    releaseFirst();
+    await wait(250);
+    check(window.chatCalls.length === 2, "Queued burst should dispatch serially after first completes");
+    check(window.maxConcurrent === 1, "FIFO queue must maintain maxConcurrent === 1");
+    check(window.chatCalls[1].burst_messages.length === 4, "4-message burst should flush cleanly together");
+
+    document.getElementById("result").textContent = "PASS";
+  } catch (error) { document.getElementById("result").textContent = "FAIL: " + error.stack; }
+})();
+'''
+    routes = {
+        "/": ('<!doctype html><meta charset="utf-8"><pre id="result">PENDING</pre>'
+               '<script src="/bootstrap.js"></script><script src="/static/js/rentzy-widget.js"></script>'
+               '<script src="/checks.js"></script>', "text/html; charset=utf-8"),
+        "/bootstrap.js": (bootstrap, "text/javascript; charset=utf-8"),
+        "/checks.js": (checks, "text/javascript; charset=utf-8"),
+        "/static/js/rentzy-widget.js": (source, "text/javascript; charset=utf-8"),
+        "/static/vendor/lit-all.min.js": ((root / "static/vendor/lit-all.min.js").read_bytes(), "text/javascript"),
+        "/static/css/rentzy-widget.css": ((root / "static/css/rentzy-widget.css").read_bytes(), "text/css"),
+    }
+    run_browser_page(tmp_path, routes)
+
+
+def test_widget_paced_segmented_delivery_and_history_restore(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    source = (root / "static/js/rentzy-widget.js").read_text(encoding="utf-8")
+    source = source.replace("import(litCdnUrl)", "import(litLocalUrl)")
+    source = source.replace("  async function initialize() {", r'''
+  window.widgetProbe = {
+    deliverBotResponsePaced,
+    flushActiveBotDelivery,
+    renderChatHistoryMessages,
+    get root() { return widgetRoot(); }
+  };
+  async function initialize() {''')
+    tiny_svg = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20" fill="#d94f62"/></svg>'
+    bootstrap = r'''
+window.RENTZY_API_URL = location.origin;
+window.fetch = async (url) => {
+  const path = new URL(url, location.href).pathname;
+  if (path.endsWith("/ready")) return new Response(JSON.stringify({status: "ready"}));
+  if (path.endsWith("/session")) return new Response(JSON.stringify({session_id: "s-seg", session_token: "t-seg"}));
+  if (path.endsWith("/history/s-seg")) return new Response(JSON.stringify({chat_history: []}));
+  return new Response(JSON.stringify({chat_history: []}));
+};
+'''
+    checks = r'''
+(async () => {
+  function check(condition, message) { if (!condition) throw new Error(message); }
+  const wait = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+  while (!window.widgetProbe || !widgetProbe.root || widgetProbe.root.historyPending) await wait(5);
+  const p = widgetProbe;
+  await p.root.updateComplete;
+  try {
+    p.root.chatOpen = true;
+    await p.root.updateComplete;
+
+    const pacedPromise = p.deliverBotResponsePaced({
+      reply_message: "Mẫu đầm đỏ có giá 350.000đ.\n\nGói 3.900.000đ giảm 10% đơn thuê.",
+      reply_segments: [
+        "Mẫu đầm đỏ có giá 350.000đ.",
+        "Gói 3.900.000đ giảm 10% đơn thuê."
+      ],
+      reply_segment_attachments: [
+        ["products"],
+        ["knowledge_assets", "suggested_options"]
+      ],
+      products: [
+        { product_id: "11", name: "Đầm đỏ", rental_price: 350000, available_sizes: ["M"], is_coming: false, availability_status: "available" }
+      ],
+      sources: [
+        { document_title: "Gói ưu đãi", asset_urls: ["/api/v1/knowledge/assets/a1"] }
+      ],
+      suggested_options: ["Đồng ý tư vấn"]
+    });
+
+    await wait(50);
+    await p.root.updateComplete;
+    let botMsgs = [...document.querySelectorAll(".rw-msg-bot")];
+    // Initial welcome bubble + segment 0 bubble
+    check(botMsgs.length === 2, "Segment 0 should render first before segment 1 finishes typing pause, got " + botMsgs.length);
+    check(botMsgs[1].querySelector(".rw-product-card") !== null, "Product card should attach to segment 0");
+    check(botMsgs[1].querySelector(".rw-knowledge-asset-card") === null, "Knowledge card should wait for segment 1");
+
+    // Flush active pacing early and ensure remaining segment attaches cleanly
+    p.flushActiveBotDelivery();
+    await pacedPromise;
+    await p.root.updateComplete;
+    botMsgs = [...document.querySelectorAll(".rw-msg-bot")];
+    check(botMsgs.length === 3, "Flushed delivery should show welcome + 2 bot segments, got " + botMsgs.length);
+    check(botMsgs[2].classList.contains("rw-msg-grouped"), "Continuation segment should use rw-msg-grouped");
+    check(botMsgs[2].querySelector(".rw-bot-icon-spacer") !== null, "Continuation segment should align using spacer");
+    check(botMsgs[2].querySelector(".rw-knowledge-asset-card") !== null, "Knowledge card should attach to segment 1");
+    check(botMsgs[2].querySelector(".rw-pill-btn") !== null, "Suggested options should attach to final segment");
+
+    // F5 history reload restores consecutive user bubbles + segmented assistant bubbles synchronously
+    p.renderChatHistoryMessages([
+      { role: "user", content: "Tin hỏi 1" },
+      { role: "user", content: "Tin hỏi 2" },
+      { role: "assistant", content: "Đoạn trả lời 1\n\nĐoạn trả lời 2", segments: ["Đoạn trả lời 1", "Đoạn trả lời 2"], products: [] }
+    ]);
+    await p.root.updateComplete;
+    check(document.querySelectorAll(".rw-msg-user").length === 2, "History restore should preserve both user bubbles");
+    check(document.querySelectorAll(".rw-msg-user.rw-msg-grouped").length === 1, "Second restored user bubble should be grouped");
+    check(document.querySelectorAll(".rw-msg-bot").length === 2, "History restore should recreate 2 assistant segment bubbles");
+
+    document.getElementById("result").textContent = "PASS";
+  } catch (error) { document.getElementById("result").textContent = "FAIL: " + error.stack; }
+})();
+'''
+    routes = {
+        "/": ('<!doctype html><meta charset="utf-8"><pre id="result">PENDING</pre>'
+               '<script src="/bootstrap.js"></script><script src="/static/js/rentzy-widget.js"></script>'
+               '<script src="/checks.js"></script>', "text/html; charset=utf-8"),
+        "/bootstrap.js": (bootstrap, "text/javascript; charset=utf-8"),
+        "/checks.js": (checks, "text/javascript; charset=utf-8"),
+        "/api/v1/knowledge/assets/a1": (tiny_svg, "image/svg+xml"),
+        "/static/js/rentzy-widget.js": (source, "text/javascript; charset=utf-8"),
+        "/static/vendor/lit-all.min.js": ((root / "static/vendor/lit-all.min.js").read_bytes(), "text/javascript"),
+        "/static/css/rentzy-widget.css": ((root / "static/css/rentzy-widget.css").read_bytes(), "text/css"),
+    }
+    run_browser_page(tmp_path, routes)

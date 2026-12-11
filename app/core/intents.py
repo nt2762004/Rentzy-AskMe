@@ -143,6 +143,10 @@ def is_policy_question(message: str, sub_intent: Optional[str] = None) -> bool:
         return True
     if sub_intent in {"product_overview", "product_price", "product_search", "product_size", "product_price_size", "product_rental_duration"}:
         return False
+    from app.services.knowledge_media_policy import is_knowledge_image_request
+
+    if is_knowledge_image_request(message):
+        return True
     text = (message or "").casefold()
     return any(term in text for term in (
         "chính sách", "quy định", "quy chế", "điều khoản", "đặt cọc",

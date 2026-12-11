@@ -264,3 +264,80 @@ def test_greetings_and_safe_user_context_use_rentzy_and_ban():
 
     assert get_safe_user_context(None)["name"] == "bạn"
     assert get_safe_user_context({})["name"] == "bạn"
+
+
+def test_write_segmented_reply_splits_and_maps_attachments(monkeypatch):
+    def fake_generate(**kwargs):
+        return SimpleNamespace(text=json.dumps({
+            "reply_segments": [
+                {"text": "Mẫu đầm đỏ dáng xòe có giá thuê 350.000đ và đủ size S, M cho bạn ạ.", "topic": "product"},
+                {"text": "Về gói hội viên, Rentzy có gói 3.900.000đ và 4.900.000đ với thời hạn 2 năm.", "topic": "overview"},
+                {"text": "Bạn muốn Rentzy mở biểu mẫu để tư vấn chi tiết hơn không ạ?", "topic": "support"},
+            ],
+            "reply_message": "Tổng hợp",
+        }, ensure_ascii=False))
+
+    monkeypatch.setattr(reply_writer.llm_service, "generate_content", fake_generate)
+    full, segments, attachments = reply_writer.write_segmented_reply(
+        "Mẫu này giá sao và gói hội viên thế nào?",
+        [
+            {"kind": "product_facts", "facts": [{"name": "Đầm đỏ", "price_current": 350000}]},
+            {"kind": "overview", "text": "Gói hội viên 2 năm"},
+        ],
+        agent="general",
+        has_products=True,
+        has_sources=True,
+        has_actions=True,
+        has_options=True,
+        require_contact=True,
+    )
+
+    assert len(segments) == 3
+    assert "350.000đ" in full and "hội viên" in full
+    assert attachments[0] == ["products"]
+    assert attachments[1] == ["knowledge_assets"]
+    assert set(attachments[2]) == {"suggested_options", "actions", "contact_form"}
+
+
+def test_write_segmented_reply_caps_to_four_and_enforces_segment_safety(monkeypatch):
+    monkeypatch.setattr(reply_writer.llm_service, "generate_content", lambda **_: SimpleNamespace(
+        text=json.dumps({
+            "reply_segments": [
+                {"text": "Đoạn 1", "topic": "general"},
+                {"text": "Đoạn 2", "topic": "general"},
+                {"text": "Đoạn 3", "topic": "general"},
+                {"text": "Đoạn 4", "topic": "general"},
+                {"text": "Đoạn 5 không được rơi mất", "topic": "general"},
+            ],
+        }, ensure_ascii=False)
+    ))
+    _, segments, _ = reply_writer.write_segmented_reply(
+        "Nhiều ý", [{"kind": "overview", "text": "info"}], agent="overview",
+    )
+    assert len(segments) == 4
+    assert "Đoạn 5 không được rơi mất" in segments[3]
+
+    monkeypatch.setattr(reply_writer.llm_service, "generate_content", lambda **_: SimpleNamespace(
+        text=json.dumps({
+            "reply_segments": [
+                {"text": "Đoạn hợp lệ", "topic": "general"},
+                {"text": "Mở https://evil.example/phish", "topic": "support"},
+            ],
+        }, ensure_ascii=False)
+    ))
+    with pytest.raises(reply_writer.ReplyWriterError):
+        reply_writer.write_segmented_reply("Test safety", [{"kind": "overview", "text": "info"}])
+
+
+def test_fallback_split_segments_keeps_markdown_tables_intact():
+    table_reply = (
+        "Rentzy gửi bạn bảng giá tham khảo.\n\n"
+        "| Gói | Giá |\n\n"
+        "| --- | --- |\n\n"
+        "| Cơ bản | 3.900.000đ |\n\n"
+        + "Nếu bạn cần tư vấn riêng hãy cho Rentzy biết thêm nhu cầu nhé. " * 3
+    )
+    parts = reply_writer._fallback_split_segments(table_reply)
+    joined_tables = [part for part in parts if "|" in part]
+    assert len(joined_tables) == 1
+    assert "| Cơ bản | 3.900.000đ |" in joined_tables[0]

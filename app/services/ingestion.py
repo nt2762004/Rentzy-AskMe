@@ -949,6 +949,7 @@ def build_rag_facts_and_sources(
             "chunk_id": item.chunk_id,
             "document_id": item.metadata.document_id,
             "document_title": document_title,
+            "topic": getattr(item.metadata, "topic", None),
             "record_id": item.metadata.record_id,
             "score": item.score,
             "source_url": item.metadata.source_url,

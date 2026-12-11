@@ -441,3 +441,123 @@ def test_text_chat_returns_one_ordered_reply_for_two_requests(monkeypatch):
     assert response.reply_message.index("150.000đ") < response.reply_message.index("size M")
     messages = chat_api.session_service.get_session(sid).messages
     assert [item.role for item in messages] == ["user", "assistant"]
+
+
+def test_chat_burst_messages_persist_user_turns_and_assistant_segments(monkeypatch):
+    monkeypatch.setattr(reply_writer.llm_service, "generate_content", lambda **_: SimpleNamespace(
+        text=json.dumps({
+            "reply_segments": [
+                {"text": "Mẫu đầm có giá thuê 150.000đ ạ.", "topic": "product"},
+                {"text": "Chính sách cọc cần cọc trước 50% khi đặt lịch nhé.", "topic": "overview"},
+            ],
+            "reply_message": "Mẫu đầm có giá thuê 150.000đ ạ.\n\nChính sách cọc cần cọc trước 50% khi đặt lịch nhé.",
+        }, ensure_ascii=False)
+    ))
+    monkeypatch.setattr(settings, "SESSION_AUTH_ENFORCED", False)
+    monkeypatch.setattr(chat_api, "enqueue_update", lambda *_: None)
+    monkeypatch.setattr(turns, "plan_turn_tasks", lambda *_, **__: (
+        [turns.TurnTask("giá mẫu này", "product"), turns.TurnTask("tiền cọc sao", "overview")], False,
+    ))
+
+    def invoke(state):
+        if "giá" in state["message"]:
+            return {
+                "intent": "product", "handled_by": "product_agent",
+                "reply_evidence": {"kind": "product_facts", "facts": [{"price_current": 150000}]},
+                "products": [{"product_id": "10", "name": "Đầm A", "rental_price": 150000, "available_sizes": ["M"]}],
+                "referenced_products": [],
+            }
+        return {
+            "intent": "overview", "handled_by": "overview_agent",
+            "reply_evidence": {"kind": "overview", "text": "Cọc 50%"},
+            "sources": [{"document_title": "Chính sách cọc", "asset_urls": ["/api/v1/knowledge/assets/a1"]}],
+            "referenced_products": [],
+        }
+
+    monkeypatch.setattr(chat_api.dialogue_graph, "invoke", invoke)
+    sid = "chat-burst-persist"
+    response = chat_api.chat_with_askme(
+        chat_api.ChatRequest(
+            session_id=sid,
+            burst_messages=["giá mẫu này", "tiền cọc sao"],
+        ),
+        None,
+    )
+
+    assert len(response.reply_segments) == 2
+    assert response.reply_segment_attachments == [["products"], ["knowledge_assets"]]
+    messages = chat_api.session_service.get_session(sid).messages
+    assert [(m.role, m.content) for m in messages[:2]] == [
+        ("user", "giá mẫu này"),
+        ("user", "tiền cọc sao"),
+    ]
+    assert messages[2].role == "assistant"
+    assert messages[2].segments == response.reply_segments
+
+
+def test_membership_session_sends_reference_image_once_then_replays_only_on_request(monkeypatch):
+    seen_evidence = []
+
+    def fake_writer(**kwargs):
+        prompt_payload = json.loads(kwargs["contents"])
+        seen_evidence.append(prompt_payload["evidence"])
+        return SimpleNamespace(text=json.dumps({
+            "reply_segments": [{"text": "Dạ Rentzy gửi bạn thông tin gói ưu đãi ạ.", "topic": "overview"}],
+            "reply_message": "Dạ Rentzy gửi bạn thông tin gói ưu đãi ạ.",
+        }, ensure_ascii=False))
+
+    monkeypatch.setattr(reply_writer.llm_service, "generate_content", fake_writer)
+    monkeypatch.setattr(settings, "SESSION_AUTH_ENFORCED", False)
+    monkeypatch.setattr(chat_api, "enqueue_update", lambda *_: None)
+    monkeypatch.setattr(turns, "plan_turn_tasks", lambda msg, **__: ([turns.TurnTask(msg, "overview")], False))
+
+    asset_url = "/api/v1/knowledge/assets/pkg-1"
+    membership_source = {
+        "chunk_id": "chk-pkg-1",
+        "document_id": "doc-pkg-1",
+        "document_title": "GÓI THUÊ ƯU ĐÃI",
+        "topic": "Gói thành viên",
+        "asset_urls": [asset_url],
+    }
+
+    def invoke(state):
+        return {
+            "intent": "overview",
+            "sub_intent": "membership_info",
+            "handled_by": "overview_agent",
+            "reply_evidence": {
+                "kind": "overview",
+                "sub_intent": "membership_info",
+                "status": "found",
+                "knowledge_chunks": ["Gói 3.900.000 và 4.900.000"],
+                "sources": [dict(membership_source)],
+            },
+            "sources": [dict(membership_source)],
+            "referenced_products": [],
+        }
+
+    monkeypatch.setattr(chat_api.dialogue_graph, "invoke", invoke)
+    sid = "chat-membership-once"
+
+    # Turn 1: sends the reference image once and persists shown_knowledge_assets
+    res1 = chat_api.chat_with_askme(
+        chat_api.ChatRequest(session_id=sid, message="Các gói Membership thành viên gồm những gì?"), None,
+    )
+    assert res1.sources[0]["asset_urls"] == [asset_url]
+    assert res1.reply_segment_attachments == [["knowledge_assets"]]
+    assert [e["asset_url"] for e in chat_api.session_service.get_session(sid).shown_knowledge_assets] == [asset_url]
+
+    # Turn 2: follow-up on the same topic suppresses duplicate image and adds knowledge_media_note
+    res2 = chat_api.chat_with_askme(
+        chat_api.ChatRequest(session_id=sid, message="Đơn đầu tiên của gói 4.900.000 áp dụng thế nào?"), None,
+    )
+    assert res2.sources[0]["asset_urls"] == []
+    assert res2.reply_segment_attachments == [[]]
+    assert "knowledge_media_note" in seen_evidence[1][0]
+
+    # Turn 3: user explicitly asks to view the image again -> replays asset_url
+    res3 = chat_api.chat_with_askme(
+        chat_api.ChatRequest(session_id=sid, message="Cho mình xem lại ảnh gói thành viên lúc nãy"), None,
+    )
+    assert res3.sources[0]["asset_urls"] == [asset_url]
+    assert res3.reply_segment_attachments == [["knowledge_assets"]]

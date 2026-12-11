@@ -91,12 +91,18 @@
   const CHAT_HISTORY_REQUEST_TIMEOUT_MS = 10 * 1000;
   const SERVER_READINESS_TIMEOUT_MS = 4 * 1000;
   const SERVER_READINESS_POLL_MS = 30 * 1000;
+  const BURST_IDLE_DEBOUNCE_MS = 1200;
+  const BURST_TYPING_CHECK_MS = 2500;
+  const BURST_MAX_WAIT_MS = 10000;
+  const BURST_MAX_MESSAGES = 4;
+  const SEGMENT_PACING_MIN_MS = 500;
+  const SEGMENT_PACING_MAX_MS = 850;
 
   /* ============================================================
      CSS INJECTION (LINK + INLINE CRITICAL FALLBACK)
      ============================================================ */
 
-  const cssHref = `${assetBaseUrl}/static/css/rentzy-widget.css?v=7.43`;
+  const cssHref = `${assetBaseUrl}/static/css/rentzy-widget.css?v=7.44`;
 
   if (!document.querySelector(`link[data-rentzy-widget-css="true"]`) && !document.querySelector(`link[href*="rentzy-widget.css"]`)) {
     const link = document.createElement("link");
@@ -986,6 +992,14 @@
         background: #8996bd !important;
         border: 1px solid #7885ad !important;
       }
+      .rw-msg-grouped {
+        margin-top: -6px !important;
+      }
+      .rw-bot-icon-spacer {
+        width: 26px !important;
+        height: 1px !important;
+        flex: 0 0 26px !important;
+      }
       .rw-knowledge-assets {
         margin-top: 10px !important;
         display: grid !important;
@@ -1172,10 +1186,18 @@
     if (file && selectedImageFile === file) clearSelectedImage();
   }
 
-  function removeRejectedMessage(index, error) {
+  function removeRejectedMessages(indices, error) {
     if (error?.httpStatus !== 401) return;
     const root = widgetRoot();
-    if (root && Number.isInteger(index)) root.messageItems = root.messageItems.filter((_, i) => i !== index);
+    const list = Array.isArray(indices) ? indices : [indices];
+    const dropSet = new Set(list.filter((idx) => Number.isInteger(idx)));
+    if (root && dropSet.size > 0) {
+      root.messageItems = root.messageItems.filter((_, i) => !dropSet.has(i));
+    }
+  }
+
+  function removeRejectedMessage(index, error) {
+    removeRejectedMessages([index], error);
   }
 
   /* ============================================================
@@ -1187,6 +1209,14 @@
   let tooltipTimer = null;
   let selectedImageFile = null;
   let selectedImageDataUrl = null;
+  let burstBuffer = [];
+  let burstWaiters = [];
+  let burstTimerId = null;
+  let burstDeadlineMs = 0;
+  let lastInputActivityMs = 0;
+  let requestQueue = [];
+  let queueRunning = false;
+  let activeBotDelivery = null;
 
   /* ============================================================
      HELPERS
@@ -1780,7 +1810,7 @@
                 aria-label="Nhập câu hỏi cho ${ASSISTANT_DISPLAY_NAME}"
                 ?disabled=${this.historyPending}></textarea>
               <button class="rw-send-btn" id="rw-send" type="button" aria-label="Gửi tin nhắn"
-                ?disabled=${this.sending || this.historyPending || this.contactSubmitting || this.sessionExpired}>
+                ?disabled=${this.historyPending || this.contactSubmitting || this.sessionExpired}>
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/></svg>
               </button>
             </div>
@@ -1841,17 +1871,19 @@
 
     root.messageItems = [];
 
-    historyList.forEach((msg) => {
+    historyList.forEach((msg, idx) => {
       if (msg.role === "user") {
         let displayText = msg.content || "";
         const isPlaceholder = !displayText || displayText === "[Đã gửi một hình ảnh trang phục]" || displayText === "Tìm trang phục tương tự mẫu này";
         if (isPlaceholder) {
           displayText = "Người dùng đã gửi 1 ảnh";
         }
-        appendUserMessage(displayText);
+        const grouped = idx > 0 && historyList[idx - 1]?.role === "user";
+        appendUserMessage(displayText, null, { grouped });
       } else if (msg.role === "assistant") {
         appendBotResponse({
           reply_message: msg.content,
+          reply_segments: Array.isArray(msg.segments) && msg.segments.length > 0 ? msg.segments : undefined,
           suggested_options: msg.suggested_options || [],
           products: msg.products || []
         });
@@ -1949,6 +1981,7 @@
       if (recovered) {
         return {
           reply_message: recovered.content,
+          reply_segments: Array.isArray(recovered.segments) && recovered.segments.length > 0 ? recovered.segments : undefined,
           suggested_options: recovered.suggested_options || [],
           products: recovered.products || []
         };
@@ -1990,7 +2023,8 @@
   }
 
   function handleQuickActionClick(button) {
-    if (isSending) return;
+    const root = widgetRoot();
+    if (root?.historyPending || root?.contactSubmitting || root?.sessionExpired) return;
     const focusCameFromKeyboard = button.matches(":focus-visible");
     const action = button.dataset.action;
     const query = button.dataset.query;
@@ -2085,7 +2119,10 @@
           handleSend();
         }
       });
-      input.addEventListener("input", () => autoResize(input));
+      input.addEventListener("input", () => {
+        autoResize(input);
+        lastInputActivityMs = Date.now();
+      });
 
       // Cho phép paste ảnh trực tiếp từ clipboard vào ô chat hoặc bất kỳ đâu trong khung chat
       function handleClipboardPaste(event) {
@@ -2255,20 +2292,138 @@
     element.style.height = `${height}px`;
   }
 
+  function flushActiveBotDelivery() {
+    if (activeBotDelivery && typeof activeBotDelivery.flush === "function") {
+      activeBotDelivery.flush();
+    }
+  }
+
+  function clearPendingBurst() {
+    if (burstTimerId) {
+      clearTimeout(burstTimerId);
+      burstTimerId = null;
+    }
+    burstDeadlineMs = 0;
+    burstBuffer = [];
+    const waiters = burstWaiters.splice(0);
+    waiters.forEach((waiter) => waiter.resolve());
+  }
+
+  function enqueueQueueJob(executor) {
+    return new Promise((resolve, reject) => {
+      requestQueue.push({ executor, resolve, reject });
+      drainRequestQueue();
+    });
+  }
+
+  async function drainRequestQueue() {
+    if (queueRunning) return;
+    queueRunning = true;
+    setSending(true);
+    try {
+      while (requestQueue.length > 0) {
+        const job = requestQueue.shift();
+        try {
+          const result = await job.executor();
+          job.resolve(result);
+        } catch (err) {
+          job.reject(err);
+        }
+      }
+    } finally {
+      queueRunning = false;
+      setSending(false);
+    }
+  }
+
+  function flushBurstBuffer() {
+    if (burstTimerId) {
+      clearTimeout(burstTimerId);
+      burstTimerId = null;
+    }
+    burstDeadlineMs = 0;
+    const items = burstBuffer.splice(0);
+    const waiters = burstWaiters.splice(0);
+    if (items.length === 0) {
+      waiters.forEach((waiter) => waiter.resolve());
+      return Promise.resolve();
+    }
+    const texts = items.map((item) => item.text);
+    const payload = texts.length > 1
+      ? { message: texts.join("\n"), burst_messages: texts }
+      : { message: texts[0] };
+    const promise = enqueueQueueJob(() => executeChatRequest(payload, texts[texts.length - 1], items));
+    promise.then(
+      (res) => waiters.forEach((waiter) => waiter.resolve(res)),
+      (err) => waiters.forEach((waiter) => waiter.reject(err))
+    );
+    return promise;
+  }
+
+  function onBurstTimerTick() {
+    burstTimerId = null;
+    const inputEl = document.getElementById("rw-input");
+    const hasDraftInBox = Boolean(inputEl && inputEl.value.trim().length > 0);
+    const recentlyTyped = lastInputActivityMs > 0 && (Date.now() - lastInputActivityMs) < BURST_TYPING_CHECK_MS;
+    if ((hasDraftInBox || recentlyTyped) && Date.now() < burstDeadlineMs && burstBuffer.length < BURST_MAX_MESSAGES) {
+      scheduleBurstFlush();
+      return;
+    }
+    flushBurstBuffer();
+  }
+
+  function scheduleBurstFlush() {
+    if (burstTimerId) {
+      clearTimeout(burstTimerId);
+      burstTimerId = null;
+    }
+    const remainingToMax = Math.max(0, burstDeadlineMs - Date.now());
+    const delay = Math.min(BURST_IDLE_DEBOUNCE_MS, remainingToMax);
+    burstTimerId = window.setTimeout(onBurstTimerTick, delay);
+  }
+
+  function enqueueUserTextBurst(text) {
+    if (!text) return Promise.resolve();
+    flushActiveBotDelivery();
+    const input = document.getElementById("rw-input");
+    if (input) {
+      input.value = "";
+      input.style.height = "36px";
+    }
+    lastInputActivityMs = 0;
+
+    const optimisticIndex = appendUserMessage(text, null, { grouped: burstBuffer.length > 0 });
+    burstBuffer.push({ text, optimisticIndex });
+    if (burstBuffer.length === 1) {
+      burstDeadlineMs = Date.now() + BURST_MAX_WAIT_MS;
+    }
+    const promise = new Promise((resolve, reject) => {
+      burstWaiters.push({ resolve, reject });
+    });
+    if (burstBuffer.length >= BURST_MAX_MESSAGES) {
+      flushBurstBuffer();
+    } else {
+      scheduleBurstFlush();
+    }
+    return promise;
+  }
+
   function handleSend() {
     const input = document.getElementById("rw-input");
     const text = input ? input.value.trim() : "";
+    const root = widgetRoot();
 
-    if ((!text && !selectedImageFile) || isSending || widgetRoot()?.contactSubmitting) return;
+    if ((!text && !selectedImageFile) || root?.historyPending || root?.contactSubmitting || root?.sessionExpired) return;
 
     closeQuickActions();
 
     if (selectedImageFile) {
+      flushBurstBuffer();
       const fileToSend = selectedImageFile;
       const dataUrlToSend = selectedImageDataUrl;
       sendVisualSearch(fileToSend, text, dataUrlToSend);
     } else {
-      sendMessage(text);
+      enqueueUserTextBurst(text);
     }
   }
 
@@ -2320,8 +2475,10 @@
 
   async function resetChat() {
     const rootAtStart = widgetRoot();
-    if (isSending || rootAtStart?.resetting || rootAtStart?.contactSubmitting) return;
+    if (isSending || queueRunning || rootAtStart?.resetting || rootAtStart?.contactSubmitting) return;
 
+    flushActiveBotDelivery();
+    clearPendingBurst();
     closeQuickActions();
     if (rootAtStart) rootAtStart.resetting = true;
     setSending(true);
@@ -2391,14 +2548,17 @@
      APPEND USER MESSAGE
      ============================================================ */
 
-  function appendUserMessage(text, imageSrc) {
+  function appendUserMessage(text, imageSrc, options = {}) {
+    const root = widgetRoot();
+    const index = root ? root.messageItems.length : null;
+    const groupedClass = options?.grouped ? " rw-msg-grouped" : "";
     const imgPreviewHtml = imageSrc
       ? `<div class="rw-user-img-preview"><img src="${esc(imageSrc)}" alt="Ảnh trang phục đã gửi" /></div>`
       : "";
     const textHtml = text ? `<div>${esc(text)}</div>` : "";
 
     appendRenderedMessage(`
-      <div class="rw-msg rw-msg-user">
+      <div class="rw-msg rw-msg-user${groupedClass}">
       <div class="rw-msg-content">
         <div class="rw-msg-bubble">
           ${imgPreviewHtml}
@@ -2408,6 +2568,7 @@
       </div>
       </div>
     `);
+    return index;
   }
 
   /* ============================================================
@@ -2542,12 +2703,7 @@
     `;
   }
 
-  function appendBotResponse(data) {
-    hideVisualProgress();
-    hideTyping();
-
-    if (!widgetRoot()) return;
-
+  function resolveVisualMeta(data) {
     const visualResultLabels = {
       exact_match: "Đã tìm thấy đúng sản phẩm Rentzy",
       similar_match: "Sản phẩm tương tự tại Rentzy",
@@ -2565,25 +2721,122 @@
         : visualResultType
           ? visualResultLabels[visualResultType]
           : "";
-    let replyMessage = data.reply_message || "";
+    return { visualResultType, visualResultLabel };
+  }
+
+  function stripVisualHeading(messageText, visualResultLabel) {
+    let text = String(messageText || "");
     const markdownHeading = visualResultLabel ? `**${visualResultLabel}**` : "";
-    if (markdownHeading && replyMessage.trimStart().startsWith(markdownHeading)) {
-      const headingOffset = replyMessage.indexOf(markdownHeading);
-      replyMessage = replyMessage
+    if (markdownHeading && text.trimStart().startsWith(markdownHeading)) {
+      const headingOffset = text.indexOf(markdownHeading);
+      text = text
         .slice(0, headingOffset)
-        .concat(replyMessage.slice(headingOffset + markdownHeading.length))
+        .concat(text.slice(headingOffset + markdownHeading.length))
         .trimStart();
     }
+    return text;
+  }
+
+  function resolveBotSegments(data, visualResultLabel) {
+    const rawSegments = Array.isArray(data.reply_segments)
+      ? data.reply_segments.map((seg) => String(seg || "").trim()).filter(Boolean)
+      : [];
+    const baseSegments = rawSegments.length > 0
+      ? rawSegments
+      : [String(data.reply_message || "").trim()];
+    return baseSegments.map((seg, idx) => (idx === 0 ? stripVisualHeading(seg, visualResultLabel) : seg));
+  }
+
+  function resolveSegmentAttachments(data, segCount) {
+    const fallbackAll = ["products", "knowledge_assets", "suggested_options", "actions", "contact_form"];
+    const provided = Array.isArray(data.reply_segment_attachments) ? data.reply_segment_attachments : null;
+    if (!provided || provided.length !== segCount) {
+      return Array.from({ length: segCount }, (_, idx) => (idx === segCount - 1 ? fallbackAll : []));
+    }
+    const normalized = provided.map((entry) => (Array.isArray(entry) ? entry : []));
+    const covered = new Set(normalized.flat());
+    const lastIdx = segCount - 1;
+    fallbackAll.forEach((key) => {
+      if (!covered.has(key)) normalized[lastIdx].push(key);
+    });
+    return normalized;
+  }
+
+  function buildBotActionsHTML(actions, linkedMapUrls) {
+    if (!Array.isArray(actions) || actions.length === 0) return "";
+    const allowedActions = actions.filter((action) => action
+      && ["upload_image", "call_support", "open_map", "open_zalo"].includes(action.type)
+      && !(action.type === "open_map" && linkedMapUrls.has(String(action.url || ""))));
+    if (allowedActions.length === 0) return "";
+    return `
+      <div class="rw-quick-replies rw-message-actions">
+        ${allowedActions.map((action) => {
+          if (action.type === "call_support") {
+            const phone = String(action.phone || "").replace(/\D/g, "");
+            if (!phone) return "";
+            return `
+              <a href="tel:${esc(phone)}" class="rw-contact-badge rw-phone-badge rw-support-phone-action" title="${esc(action.label || "Gọi hotline Rentzy")}">
+                <span class="rw-contact-main rw-addr-main">
+                  <span class="rw-contact-text rw-addr-text">${esc(action.display_phone || action.phone)}</span>
+                </span>
+                <span class="rw-contact-hint rw-addr-hint">Gọi hotline Rentzy ↗</span>
+              </a>
+            `;
+          }
+          if (action.type === "open_map") {
+            const mapUrl = String(action.url || "");
+            const isAllowedMapUrl = /^https:\/\/maps\.app\.goo\.gl\/[A-Za-z0-9_-]+$/.test(mapUrl);
+            if (!isAllowedMapUrl || !action.address) return "";
+            return `
+              <a href="${esc(mapUrl)}" target="_blank" rel="noopener noreferrer" class="rw-contact-badge rw-address-badge" title="${esc(action.label || "Chỉ đường Google Maps")}">
+                <span class="rw-contact-main rw-addr-main">
+                  <span class="rw-contact-text rw-addr-text">${esc(action.address)}</span>
+                </span>
+                <span class="rw-contact-hint rw-addr-hint">${esc(action.label || "Chỉ đường Google Maps")} ↗</span>
+              </a>
+            `;
+          }
+          if (action.type === "open_zalo") {
+            const zaloUrl = String(action.url || "");
+            const isAllowedZaloUrl = /^https:\/\/zalo\.me\/[A-Za-z0-9_-]+$/.test(zaloUrl);
+            if (!isAllowedZaloUrl) return "";
+            return `
+              <div class="rw-sales-banner">
+                <div class="rw-sales-text">💬 Liên hệ Rentzy qua Zalo</div>
+                <a href="${esc(zaloUrl)}" target="_blank" rel="noopener noreferrer" class="rw-sales-btn">
+                  ${esc(action.label || "Chat Zalo")}
+                </a>
+              </div>
+            `;
+          }
+          return `
+            <button
+              type="button"
+              class="rw-pill-btn rw-action-btn"
+              data-action="upload_image"
+              title="${esc(action.label || "Gửi ảnh")}"
+            >
+              <span class="rw-pill-text">${esc(action.label || "📷 Gửi ảnh")}</span>
+            </button>
+          `;
+        }).join("")}
+      </div>
+    `;
+  }
+
+  function appendBotSegment(data, segText, attachmentKeys, options) {
+    const { isFirst, isLast, visualResultType, visualResultLabel } = options;
+    const keys = new Set(attachmentKeys || []);
     const linkedMapUrls = new Set();
-    const text = renderMarkdown(replyMessage, linkedMapUrls);
-    const visualResultHtml = visualResultLabel
+    const text = renderMarkdown(segText, linkedMapUrls);
+    const visualResultHtml = isFirst && visualResultLabel
       ? `<div class="rw-visual-result rw-visual-result-${esc(visualResultType || "unavailable")}">${esc(visualResultLabel)}</div>`
       : "";
 
     let productsHtml = "";
     if (
+      keys.has("products") &&
       visualResultType !== "no_confident_match" &&
-      data.products &&
       Array.isArray(data.products) &&
       data.products.length > 0
     ) {
@@ -2596,7 +2849,7 @@
 
     let recommendationProductsHtml = "";
     if (
-      data.recommendation_products &&
+      keys.has("products") &&
       Array.isArray(data.recommendation_products) &&
       data.recommendation_products.length > 0
     ) {
@@ -2607,7 +2860,7 @@
       `;
     }
 
-    const knowledgeAssets = collectKnowledgeAssets(data.sources);
+    const knowledgeAssets = keys.has("knowledge_assets") ? collectKnowledgeAssets(data.sources) : [];
     let knowledgeAssetsHtml = "";
     if (knowledgeAssets.length > 0) {
       knowledgeAssetsHtml = `
@@ -2634,138 +2887,194 @@
       `;
     }
 
-    let inner = `
-      <div class="rw-bot-icon" aria-hidden="true">${buildMascotIconHTML(true)}</div>
-      <div class="rw-msg-content">
-        <div class="rw-msg-bubble">
-          ${visualResultHtml}
-          <div class="rw-message-text">${text}</div>
-          ${knowledgeAssetsHtml}
-          ${productsHtml}
-          ${recommendationProductsHtml}
-    `;
-
-    if (
-      Array.isArray(data.suggested_options) &&
-      data.suggested_options.length > 0
-    ) {
-      inner += `
+    let optionsHtml = "";
+    if (keys.has("suggested_options") && Array.isArray(data.suggested_options) && data.suggested_options.length > 0) {
+      optionsHtml = `
         <div class="rw-quick-replies">
-          ${data.suggested_options
-          .map((option) => {
+          ${data.suggested_options.map((option) => {
             const cleanText = option.replace(/\s*[\(\[](?:upcoming|sắp ra mắt)[\)\]]\s*/gi, "").trim();
             return `
-                <button
-                  type="button"
-                  class="rw-pill-btn"
-                  data-opt="${esc(cleanText)}"
-                  data-raw="${esc(option)}"
-                  title="${esc(cleanText)}"
-                >
-                  <span class="rw-pill-text">${esc(cleanText)}</span>
-                </button>
-              `;
-          })
-          .join("")}
+              <button
+                type="button"
+                class="rw-pill-btn"
+                data-opt="${esc(cleanText)}"
+                data-raw="${esc(option)}"
+                title="${esc(cleanText)}"
+              >
+                <span class="rw-pill-text">${esc(cleanText)}</span>
+              </button>
+            `;
+          }).join("")}
         </div>
       `;
     }
 
-    if (Array.isArray(data.actions) && data.actions.length > 0) {
-      const allowedActions = data.actions.filter((action) => action
-        && ["upload_image", "call_support", "open_map", "open_zalo"].includes(action.type)
-        && !(action.type === "open_map" && linkedMapUrls.has(String(action.url || ""))));
-      if (allowedActions.length > 0) {
-        inner += `
-          <div class="rw-quick-replies rw-message-actions">
-            ${allowedActions.map((action) => {
-              if (action.type === "call_support") {
-                const phone = String(action.phone || "").replace(/\D/g, "");
-                if (!phone) return "";
-                return `
-                  <a href="tel:${esc(phone)}" class="rw-contact-badge rw-phone-badge rw-support-phone-action" title="${esc(action.label || "Gọi hotline Rentzy")}">
-                    <span class="rw-contact-main rw-addr-main">
-                      <span class="rw-contact-text rw-addr-text">${esc(action.display_phone || action.phone)}</span>
-                    </span>
-                    <span class="rw-contact-hint rw-addr-hint">Gọi hotline Rentzy ↗</span>
-                  </a>
-                `;
-              }
-              if (action.type === "open_map") {
-                const mapUrl = String(action.url || "");
-                const isAllowedMapUrl = /^https:\/\/maps\.app\.goo\.gl\/[A-Za-z0-9_-]+$/.test(mapUrl);
-                if (!isAllowedMapUrl || !action.address) return "";
-                return `
-                  <a href="${esc(mapUrl)}" target="_blank" rel="noopener noreferrer" class="rw-contact-badge rw-address-badge" title="${esc(action.label || "Chỉ đường Google Maps")}">
-                    <span class="rw-contact-main rw-addr-main">
-                      <span class="rw-contact-text rw-addr-text">${esc(action.address)}</span>
-                    </span>
-                    <span class="rw-contact-hint rw-addr-hint">${esc(action.label || "Chỉ đường Google Maps")} ↗</span>
-                  </a>
-                `;
-              }
-              if (action.type === "open_zalo") {
-                const zaloUrl = String(action.url || "");
-                const isAllowedZaloUrl = /^https:\/\/zalo\.me\/[A-Za-z0-9_-]+$/.test(zaloUrl);
-                if (!isAllowedZaloUrl) return "";
-                return `
-                  <div class="rw-sales-banner">
-                    <div class="rw-sales-text">💬 Liên hệ Rentzy qua Zalo</div>
-                    <a href="${esc(zaloUrl)}" target="_blank" rel="noopener noreferrer" class="rw-sales-btn">
-                      ${esc(action.label || "Chat Zalo")}
-                    </a>
-                  </div>
-                `;
-              }
-              return `
-                <button
-                  type="button"
-                  class="rw-pill-btn rw-action-btn"
-                  data-action="upload_image"
-                  title="${esc(action.label || "Gửi ảnh")}"
-                >
-                  <span class="rw-pill-text">${esc(action.label || "📷 Gửi ảnh")}</span>
-                </button>
-              `;
-            }).join("")}
-          </div>
-        `;
-      }
-    }
+    const actionsHtml = keys.has("actions") ? buildBotActionsHTML(data.actions, linkedMapUrls) : "";
+    const iconHtml = isFirst
+      ? `<div class="rw-bot-icon" aria-hidden="true">${buildMascotIconHTML(true)}</div>`
+      : `<div class="rw-bot-icon-spacer" aria-hidden="true"></div>`;
+    const timeHtml = isLast ? `<span class="rw-msg-time">${now()}</span>` : "";
+    const groupedClass = isFirst ? "" : " rw-msg-grouped";
 
-    inner += `
-        </div>
-        <span class="rw-msg-time">${now()}</span>
-      </div>
-    `;
-
-    const hasVisibleResponse = Boolean(
-      replyMessage || visualResultType || knowledgeAssetsHtml || productsHtml || recommendationProductsHtml ||
-        (Array.isArray(data.actions) && data.actions.length) ||
-        (Array.isArray(data.suggested_options) && data.suggested_options.length)
+    const hasVisible = Boolean(
+      segText || visualResultHtml || knowledgeAssetsHtml || productsHtml || recommendationProductsHtml || optionsHtml || actionsHtml
     );
-    if (hasVisibleResponse) {
-      appendRenderedMessage(`<div class="rw-msg rw-msg-bot">${inner}</div>`);
-    }
-    if (data.reply_error && !hasVisibleResponse) appendServiceError();
+    if (!hasVisible) return false;
 
+    appendRenderedMessage(`
+      <div class="rw-msg rw-msg-bot${groupedClass}">
+        ${iconHtml}
+        <div class="rw-msg-content">
+          <div class="rw-msg-bubble">
+            ${visualResultHtml}
+            <div class="rw-message-text">${text}</div>
+            ${knowledgeAssetsHtml}
+            ${productsHtml}
+            ${recommendationProductsHtml}
+            ${optionsHtml}
+            ${actionsHtml}
+          </div>
+          ${timeHtml}
+        </div>
+      </div>
+    `);
+    return true;
+  }
+
+  function appendBotResponse(data) {
+    hideVisualProgress();
+    hideTyping();
+
+    if (!widgetRoot()) return;
+
+    const { visualResultType, visualResultLabel } = resolveVisualMeta(data);
+    const segments = resolveBotSegments(data, visualResultLabel);
+    const attachmentPlan = resolveSegmentAttachments(data, segments.length);
+
+    let anyRendered = false;
+    segments.forEach((segText, idx) => {
+      const rendered = appendBotSegment(data, segText, attachmentPlan[idx], {
+        isFirst: idx === 0,
+        isLast: idx === segments.length - 1,
+        visualResultType,
+        visualResultLabel,
+      });
+      if (rendered) anyRendered = true;
+    });
+    if (data.reply_error && !anyRendered) appendServiceError();
+  }
+
+  function computeSegmentDelayMs(segmentText) {
+    const length = String(segmentText || "").length;
+    return Math.min(SEGMENT_PACING_MAX_MS, Math.max(SEGMENT_PACING_MIN_MS, 450 + Math.round(length * 1.3)));
+  }
+
+  async function deliverBotResponsePaced(data) {
+    hideVisualProgress();
+    hideTyping();
+    if (!widgetRoot()) return;
+
+    const { visualResultType, visualResultLabel } = resolveVisualMeta(data);
+    const segments = resolveBotSegments(data, visualResultLabel);
+    if (segments.length <= 1) {
+      appendBotResponse(data);
+      return;
+    }
+    const attachmentPlan = resolveSegmentAttachments(data, segments.length);
+    let nextIndex = 0;
+    let flushed = false;
+    let pacingTimerId = null;
+    let resolveStep = null;
+
+    const renderRemaining = () => {
+      hideTyping();
+      let renderedAny = nextIndex > 0;
+      while (nextIndex < segments.length) {
+        const rendered = appendBotSegment(data, segments[nextIndex], attachmentPlan[nextIndex], {
+          isFirst: nextIndex === 0,
+          isLast: nextIndex === segments.length - 1,
+          visualResultType,
+          visualResultLabel,
+        });
+        if (rendered) renderedAny = true;
+        nextIndex++;
+      }
+      if (data.reply_error && !renderedAny) appendServiceError();
+    };
+
+    const controller = {
+      flush() {
+        if (flushed) return;
+        flushed = true;
+        if (pacingTimerId) {
+          clearTimeout(pacingTimerId);
+          pacingTimerId = null;
+        }
+        renderRemaining();
+        if (resolveStep) {
+          const done = resolveStep;
+          resolveStep = null;
+          done();
+        }
+      },
+    };
+    activeBotDelivery = controller;
+
+    try {
+      appendBotSegment(data, segments[0], attachmentPlan[0], {
+        isFirst: true,
+        isLast: false,
+        visualResultType,
+        visualResultLabel,
+      });
+      nextIndex = 1;
+
+      while (!flushed && nextIndex < segments.length) {
+        showTyping();
+        const delayMs = computeSegmentDelayMs(segments[nextIndex]);
+        await new Promise((resolve) => {
+          resolveStep = resolve;
+          pacingTimerId = window.setTimeout(() => {
+            pacingTimerId = null;
+            resolveStep = null;
+            resolve();
+          }, delayMs);
+        });
+        if (flushed) break;
+        hideTyping();
+        appendBotSegment(data, segments[nextIndex], attachmentPlan[nextIndex], {
+          isFirst: false,
+          isLast: nextIndex === segments.length - 1,
+          visualResultType,
+          visualResultLabel,
+        });
+        nextIndex++;
+      }
+    } finally {
+      if (activeBotDelivery === controller) activeBotDelivery = null;
+      hideTyping();
+    }
   }
 
   /* ============================================================
      SEND MESSAGE (TEXT) TO API
      ============================================================ */
 
-  async function sendChatRequest(payload, displayText) {
-    if (!displayText || isSending || widgetRoot()?.contactSubmitting) return;
+  async function executeChatRequest(payload, displayText, burstItems = null) {
+    if (!displayText || widgetRoot()?.contactSubmitting) return;
 
-    setSending(true);
-    let optimisticIndex = null;
+    const hasBurstItems = Array.isArray(burstItems) && burstItems.length > 0;
+    let optimisticIndices = hasBurstItems
+      ? burstItems.map((item) => item.optimisticIndex).filter((idx) => Number.isInteger(idx))
+      : [];
     let requestSent = false;
 
     try {
       await ensureSessionReady();
-      optimisticIndex = widgetRoot()?.messageItems.length;
-      appendUserMessage(displayText);
+      if (!hasBurstItems) {
+        const idx = appendUserMessage(displayText);
+        if (Number.isInteger(idx)) optimisticIndices = [idx];
+      }
       showTyping();
 
       requestSent = true;
@@ -2786,24 +3095,37 @@
         SESSION_ID = data.session_id;
         localStorage.setItem(STORAGE_KEY_SESSION, SESSION_ID);
       }
-      appendBotResponse(data);
-      if (payload.message) clearSubmittedDraft(payload.message);
+      await deliverBotResponsePaced(data);
+      if (!hasBurstItems && payload.message) clearSubmittedDraft(payload.message);
       if (data.identity_updated && widgetRoot()) widgetRoot().contactFormVisible = false;
       else if (data.offer_contact || data.require_contact_info) showContactForm();
     } catch (error) {
-      removeRejectedMessage(optimisticIndex, error);
+      removeRejectedMessages(optimisticIndices, error);
+      if (error?.httpStatus !== 401 && hasBurstItems) {
+        const input = document.getElementById("rw-input");
+        if (input && !input.value.trim()) {
+          input.value = burstItems.map((item) => item.text).join("\n");
+          autoResize(input);
+        }
+      }
       appendServiceError(sessionFailureMessage(error, requestSent
         ? "Chưa xác nhận được kết quả gửi tin. Nội dung vẫn được giữ; bạn kiểm tra hội thoại trước khi gửi lại nhé."
         : "Chưa kết nối được với phiên chat. Nội dung vẫn được giữ; bạn thử lại sau nhé."));
     } finally {
+      hideTyping();
       const currentRoot = widgetRoot();
       if (currentRoot) currentRoot.resetting = false;
-      setSending(false);
     }
   }
 
+  function sendChatRequest(payload, displayText) {
+    if (!displayText || widgetRoot()?.contactSubmitting) return Promise.resolve();
+    flushActiveBotDelivery();
+    return enqueueQueueJob(() => executeChatRequest(payload, displayText, null));
+  }
+
   function sendMessage(text) {
-    if (!text) return;
+    if (!text) return Promise.resolve();
     return sendChatRequest({ message: text }, text);
   }
 
@@ -2821,7 +3143,7 @@
 
   async function submitContactForm(form) {
     const root = widgetRoot();
-    if (!root || root.contactSubmitting || isSending) return;
+    if (!root || root.contactSubmitting || isSending || queueRunning) return;
     const fields = new FormData(form);
     const rawPhone = String(fields.get("phone") || "");
     const digits = rawPhone.replace(/\D/g, "");
@@ -2871,7 +3193,7 @@
   }
 
   function sendClientAction(actionName, displayText) {
-    if (!actionName) return;
+    if (!actionName) return Promise.resolve();
     return sendChatRequest({ client_action: actionName }, displayText);
   }
 
@@ -2879,17 +3201,8 @@
      SEND VISUAL SEARCH (MULTIPART IMAGE) TO API
      ============================================================ */
 
-  async function sendVisualSearch(file, text, dataUrl) {
-    if (!file || isSending || widgetRoot()?.contactSubmitting) return;
-
+  async function executeVisualSearch(file, text, dataUrl, savedPreview) {
     const root = widgetRoot();
-    const savedPreview = root?.attachmentPreview || (
-      (dataUrl || selectedImageDataUrl)
-        ? { url: dataUrl || selectedImageDataUrl, name: file.name }
-        : null
-    );
-    if (root) root.attachmentPreview = null;
-    setSending(true);
     let baselineMessageCount = null;
     let timeoutId = null;
     let previewObjectUrl = null;
@@ -2902,8 +3215,7 @@
 
       // Show the selected image immediately while the visual search runs.
       const previewSrc = dataUrl || (previewObjectUrl = URL.createObjectURL(file));
-      optimisticIndex = widgetRoot()?.messageItems.length;
-      appendUserMessage(text || null, previewSrc);
+      optimisticIndex = appendUserMessage(text || null, previewSrc);
       showVisualProgress();
 
       // Recover only the reply created by this request if its HTTP connection drops.
@@ -2930,7 +3242,7 @@
         SESSION_ID = data.session_id;
         localStorage.setItem(STORAGE_KEY_SESSION, SESSION_ID);
       }
-      appendBotResponse(data);
+      await deliverBotResponsePaced(data);
       clearSubmittedDraft(text, file);
       if (data.offer_contact || data.require_contact_info) showContactForm();
     } catch (err) {
@@ -2942,7 +3254,7 @@
       const canRecover = requestSent && !err?.code && (!err?.httpStatus || err.httpStatus === 504);
       const recoveredResponse = canRecover ? await recoverVisualSearchFromHistory(baselineMessageCount) : null;
       if (recoveredResponse) {
-        appendBotResponse(recoveredResponse);
+        await deliverBotResponsePaced(recoveredResponse);
         clearSubmittedDraft(text, file);
       } else {
         if (root && selectedImageFile === file) {
@@ -2967,8 +3279,22 @@
       clearTimeout(timeoutId);
       if (previewObjectUrl && !keepPreviewObjectUrl) URL.revokeObjectURL(previewObjectUrl);
       hideVisualProgress();
-      setSending(false);
     }
+  }
+
+  function sendVisualSearch(file, text, dataUrl) {
+    if (!file || widgetRoot()?.contactSubmitting) return Promise.resolve();
+    flushActiveBotDelivery();
+
+    const root = widgetRoot();
+    const savedPreview = root?.attachmentPreview || (
+      (dataUrl || selectedImageDataUrl)
+        ? { url: dataUrl || selectedImageDataUrl, name: file.name }
+        : null
+    );
+    if (root) root.attachmentPreview = null;
+
+    return enqueueQueueJob(() => executeVisualSearch(file, text, dataUrl, savedPreview));
   }
 
   /* ============================================================

@@ -2,7 +2,7 @@ import json
 import logging
 import re
 from copy import deepcopy
-from typing import Optional, Dict, Any, List
+from typing import Optional, Dict, Any, List, Sequence
 from redis import Redis
 from redis.backoff import NoBackoff
 from redis.retry import Retry
@@ -72,6 +72,8 @@ class SessionService:
                     asked_products = json.loads(asked_raw) if asked_raw else []
                     request_events_raw = hash_data.get("product_request_events")
                     product_request_events = json.loads(request_events_raw) if request_events_raw else []
+                    shown_assets_raw = hash_data.get("shown_knowledge_assets")
+                    shown_knowledge_assets = json.loads(shown_assets_raw) if shown_assets_raw else []
                     last_fact_raw = hash_data.get("last_product_fact_request")
                     profile_raw = hash_data.get("user_profile")
                     user_profile = json.loads(profile_raw) if profile_raw else None
@@ -95,6 +97,7 @@ class SessionService:
                         pending_visual_selection=json.loads(pending_visual_raw) if pending_visual_raw else [],
                         asked_products=asked_products,
                         product_request_events=product_request_events,
+                        shown_knowledge_assets=shown_knowledge_assets,
                         last_product_fact_request=json.loads(last_fact_raw) if last_fact_raw else None,
                         user_profile=user_profile,
                         contact_capture=contact_capture,
@@ -185,6 +188,7 @@ class SessionService:
             "pending_visual_selection": json.dumps(session.pending_visual_selection),
             "asked_products": json.dumps(session.asked_products, ensure_ascii=False),
             "product_request_events": json.dumps(session.product_request_events, ensure_ascii=False),
+            "shown_knowledge_assets": json.dumps(session.shown_knowledge_assets, ensure_ascii=False),
             "last_product_fact_request": json.dumps(session.last_product_fact_request, ensure_ascii=False) if session.last_product_fact_request else "",
             "user_profile": json.dumps(session.user_profile, ensure_ascii=False) if session.user_profile else "",
             "contact_capture": json.dumps(session.contact_capture, ensure_ascii=False),
@@ -210,11 +214,15 @@ class SessionService:
         role: str,
         content: str,
         intent: Optional[str] = None,
-        image_url: Optional[str] = None
+        image_url: Optional[str] = None,
+        segments: Optional[List[str]] = None,
     ) -> SessionState:
         """Thêm tin nhắn mới vào Chat History của phiên và cập nhật current_intent nếu có."""
         session = self.get_session(session_id)
-        session.messages.append(ChatMessage(role=role, content=content, image_url=image_url))
+        clean_segments = [s for s in (segments or []) if isinstance(s, str) and s.strip()] or None
+        session.messages.append(
+            ChatMessage(role=role, content=content, image_url=image_url, segments=clean_segments)
+        )
         if intent:
             session.current_intent = intent
         self.save_session(session)
@@ -268,6 +276,53 @@ class SessionService:
         session.consultation_requested = True
         session.pending_consultation_offer = None
         self.save_session(session)
+        return session
+
+    def record_shown_knowledge_assets(
+        self,
+        session_id: str,
+        sources: List[Dict[str, Any]],
+        *,
+        topics: Sequence[str] = (),
+    ) -> SessionState:
+        """Persist knowledge asset URLs already delivered to the user in this session."""
+        if not sources:
+            return self.get_session(session_id)
+        session = self.get_session(session_id)
+        existing_urls = {
+            str(entry.get("asset_url") or "").strip(): entry
+            for entry in (session.shown_knowledge_assets or [])
+            if isinstance(entry, dict) and str(entry.get("asset_url") or "").strip()
+        }
+        primary_topic = next((str(t).strip() for t in topics if str(t or "").strip()), "")
+        changed = False
+        for src in sources:
+            if not isinstance(src, dict):
+                continue
+            doc_id = str(src.get("document_id") or "").strip()
+            doc_title = str(src.get("document_title") or "Tài liệu Rentzy").strip()
+            src_topic = str(src.get("topic") or primary_topic or "").strip()
+            for raw_url in src.get("asset_urls") or []:
+                url = str(raw_url or "").strip()
+                if not url:
+                    continue
+                if url in existing_urls:
+                    entry = existing_urls[url]
+                    if src_topic and not entry.get("topic"):
+                        entry["topic"] = src_topic
+                        changed = True
+                    continue
+                record = {
+                    "asset_url": url,
+                    "document_id": doc_id,
+                    "document_title": doc_title,
+                    "topic": src_topic,
+                }
+                session.shown_knowledge_assets.append(record)
+                existing_urls[url] = record
+                changed = True
+        if changed:
+            self.save_session(session)
         return session
 
     def record_asked_products(
@@ -573,6 +628,18 @@ class SessionService:
                 new_session.last_product_fact_request = old_session.last_product_fact_request
             if not new_session.pending_visual_selection:
                 new_session.pending_visual_selection = list(old_session.pending_visual_selection)
+
+            merged_assets: List[Dict[str, Any]] = []
+            seen_asset_urls = set()
+            for entry in list(old_session.shown_knowledge_assets or []) + list(new_session.shown_knowledge_assets or []):
+                if not isinstance(entry, dict):
+                    continue
+                url = str(entry.get("asset_url") or "").strip()
+                if not url or url in seen_asset_urls:
+                    continue
+                seen_asset_urls.add(url)
+                merged_assets.append(dict(entry))
+            new_session.shown_knowledge_assets = merged_assets
 
         persisted_to_primary = self.save_session(new_session)
 

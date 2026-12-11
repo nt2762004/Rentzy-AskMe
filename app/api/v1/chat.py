@@ -454,9 +454,11 @@ def chat_with_askme(
         if identity_flow.resume_request:
             message_for_agent = identity_flow.resume_request
 
-        # 4. Ghi tin nhắn user nếu chưa được contact capture lưu trước đó.
+        # 4. Ghi từng tin nhắn user theo đúng thứ tự burst nếu chưa được contact capture lưu trước đó.
+        burst_list = list(req.burst_messages or [])
         if not user_message_saved:
-            session_service.add_message(active_session_id, role="user", content=message)
+            for user_part in (burst_list if burst_list else ([message] if message else [])):
+                session_service.add_message(active_session_id, role="user", content=user_part)
 
         # 5. Không đưa PII thô vào LLM.
         current_profile = session_service.get_session(active_session_id).user_profile
@@ -479,9 +481,32 @@ def chat_with_askme(
             reply = safe_reply_fallback()
             reply_error = reply_error or "reply_generation_failed"
             record_failure("reply_writer", "empty_or_missing_reply")
+        raw_segments = graph_output.get("reply_segments") or []
+        reply_segments = [str(seg).strip() for seg in raw_segments if str(seg or "").strip()]
+        if not reply_segments and reply:
+            reply_segments = [reply]
+        reply_segment_attachments = graph_output.get("reply_segment_attachments")
+        if not reply_segment_attachments and reply_segments:
+            from app.services.reply_writer import map_segment_attachments
+
+            reply_segment_attachments = map_segment_attachments(
+                reply_segments,
+                ["general"] * len(reply_segments),
+                has_products=bool(graph_output.get("products") or graph_output.get("recommendation_products")),
+                has_sources=bool(graph_output.get("sources")),
+                has_actions=bool(graph_output.get("actions")),
+                has_options=bool(graph_output.get("suggested_options")),
+                require_contact=bool(graph_output.get("require_contact_info", False)),
+            )
         # 7. Ghi tin nhắn assistant vào Session Store và cập nhật current_intent
         if reply:
-            session_service.add_message(active_session_id, role="assistant", content=reply, intent=intent_code)
+            session_service.add_message(
+                active_session_id,
+                role="assistant",
+                content=reply,
+                intent=intent_code,
+                segments=reply_segments or None,
+            )
         try:
             enqueue_update(active_session_id)
         except SessionError:
@@ -503,6 +528,8 @@ def chat_with_askme(
             intent_title=intent_title,
             confidence=round(float(graph_output.get("confidence", 1.0)), 2),
             reply_message=reply,
+            reply_segments=reply_segments or None,
+            reply_segment_attachments=reply_segment_attachments,
             reply_error=reply_error,
             visual_result_type=graph_output.get("visual_result_type"),
             need_clarification=bool(graph_output.get("need_clarification", False)),

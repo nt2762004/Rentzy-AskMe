@@ -253,7 +253,13 @@ def visual_product_search(
             record_asked=session_service.record_asked_products,
         )
         reply_message = turn_output["reply_message"]
+        raw_segments = turn_output.get("reply_segments") or []
+        reply_segments = [str(seg).strip() for seg in raw_segments if str(seg or "").strip()]
+        if not reply_segments and reply_message:
+            reply_segments = [reply_message]
         response.reply_message = reply_message
+        response.reply_segments = reply_segments or None
+        response.reply_segment_attachments = turn_output.get("reply_segment_attachments")
         response.reply_error = turn_output.get("reply_error")
         response.actions = turn_output.get("actions") or []
         response.require_contact_info = bool(turn_output.get("require_contact_info"))
@@ -273,7 +279,11 @@ def visual_product_search(
 
         if reply_message:
             session_service.add_message(
-                session_id, role="assistant", content=reply_message, intent="product_search",
+                session_id,
+                role="assistant",
+                content=reply_message,
+                intent="product_search",
+                segments=reply_segments or None,
             )
 
         if session_service.get_session(session_id).consultation_requested:

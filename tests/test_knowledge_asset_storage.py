@@ -431,3 +431,130 @@ def test_build_rag_facts_and_sources_handles_image_asset_safely(monkeypatch, iso
     inactive_facts, inactive_sources = build_rag_facts_and_sources([item])
     assert inactive_facts == []
     assert inactive_sources == []
+
+
+def test_is_knowledge_image_request_distinguishes_topics_and_products():
+    from app.core.intents import is_policy_question
+    from app.services.knowledge_media_policy import is_knowledge_image_request
+
+    assert is_knowledge_image_request("Cho mình xem ảnh gói thành viên với") is True
+    assert is_knowledge_image_request("Gửi lại hình bảng giá ship đi tỉnh") is True
+    assert is_knowledge_image_request("Có ảnh minh họa gói ưu đãi không?") is True
+    assert is_knowledge_image_request("Gửi lại ảnh lúc nãy giúp mình") is True
+    assert is_policy_question("Cho xem ảnh phí ship", sub_intent="general") is True
+
+    assert is_knowledge_image_request("Đơn đầu tiên gói 4.900.000 áp dụng thế nào?") is False
+    assert is_knowledge_image_request("Cho xem lại ảnh mẫu váy đỏ lúc nãy") is False
+    assert is_knowledge_image_request("Tìm đầm giống qua ảnh này giúp mình") is False
+
+
+def test_knowledge_media_policy_deduplicates_per_session_and_replays_active_assets(monkeypatch, isolated_db):
+    from app.schemas.chat import SessionState
+    from app.services.knowledge_media_policy import (
+        POLICY_ON_REQUEST,
+        TOPIC_MEDIA_POLICIES,
+        apply_knowledge_media_policy,
+    )
+
+    db, Session = isolated_db
+    qdrant = _FakeQdrant()
+    service = IngestionService(qdrant)
+    monkeypatch.setattr(
+        "app.services.ingestion.embedding_service.generate_embeddings_batch",
+        lambda texts, **_: [[1.0, 0.0, 0.0] for _ in texts],
+    )
+    asset = optimize_image_for_storage(_image_bytes((400, 300)), filename="ship.png")
+    doc = service.ingest_document(
+        db,
+        DocumentCreate(
+            title="Bảng phí ship Rentzy",
+            content="Ship nội thành và đi tỉnh",
+            metadata=DocumentMetadata(
+                record_id="IMG-SHIP-1",
+                topic="Shipping",
+                updated_at="2026-12-10",
+                approver="Rentzy QA",
+                source_url="https://rentzy.vn",
+            ),
+        ),
+        assets=[asset],
+    )
+    asset_url = IngestionService.list_active_asset_urls_by_document_ids(db, [doc.id])[doc.id][0]
+
+    source = {
+        "chunk_id": "chk-ship-1",
+        "document_id": doc.id,
+        "document_title": doc.title,
+        "topic": doc.topic,
+        "asset_urls": [asset_url],
+    }
+    evidence = [{
+        "kind": "overview",
+        "sub_intent": "receive_and_return",
+        "knowledge_chunks": [
+            "[Hình ảnh tham khảo: Bảng phí ship Rentzy] Tài liệu này chỉ cung cấp hình ảnh minh họa đính kèm bên dưới; "
+            "hãy giới thiệu ngắn gọn để bạn xem ảnh, không tự suy đoán nội dung chữ không có trong ảnh."
+        ],
+        "sources": [dict(source)],
+    }]
+
+    # Already shown in session -> suppressed when user asks a follow-up question without requesting the image
+    session = SessionState(
+        session_id="s-policy",
+        shown_knowledge_assets=[{
+            "asset_url": asset_url,
+            "document_id": doc.id,
+            "document_title": doc.title,
+            "topic": doc.topic,
+        }],
+    )
+    filtered_sources, updated_evidence, newly_shown = apply_knowledge_media_policy(
+        "Ship hỏa tốc tính phí thế nào?",
+        [source],
+        evidence,
+        session,
+        sub_intents=["receive_and_return"],
+        db_session_factory=Session,
+    )
+    assert filtered_sources[0]["asset_urls"] == []
+    assert newly_shown == []
+    assert "knowledge_media_note" in updated_evidence[0]
+    assert "đính kèm bên dưới" not in updated_evidence[0]["knowledge_chunks"][0]
+
+    # Explicit replay without RAG returning assets -> restores active URL from DB
+    replay_sources, replay_evidence, _ = apply_knowledge_media_policy(
+        "Cho xem lại ảnh bảng phí ship",
+        [],
+        [{"kind": "overview", "sub_intent": "receive_and_return", "sources": []}],
+        session,
+        sub_intents=["receive_and_return"],
+        db_session_factory=Session,
+    )
+    assert replay_sources[0]["asset_urls"] == [asset_url]
+    assert any(item.get("kind") == "knowledge_image_replay" for item in replay_evidence)
+
+    # Once marked inactive in DB, replay refuses stale asset URL
+    service.update_document_status(db, doc.id, "inactive")
+    blocked_sources, _, _ = apply_knowledge_media_policy(
+        "Cho xem lại ảnh bảng phí ship",
+        [],
+        [{"kind": "overview", "sub_intent": "receive_and_return", "sources": []}],
+        session,
+        sub_intents=["receive_and_return"],
+        db_session_factory=Session,
+    )
+    assert blocked_sources == []
+
+    # Topic configured as on_request suppresses turn 1 unless user asks for image
+    monkeypatch.setitem(TOPIC_MEDIA_POLICIES, "receive_and_return", POLICY_ON_REQUEST)
+    fresh_session = SessionState(session_id="s-on-request")
+    on_req_sources, _, on_req_new = apply_knowledge_media_policy(
+        "Phí ship tính sao?",
+        [source],
+        evidence,
+        fresh_session,
+        sub_intents=["receive_and_return"],
+        db_session_factory=Session,
+    )
+    assert on_req_sources[0]["asset_urls"] == []
+    assert on_req_new == []

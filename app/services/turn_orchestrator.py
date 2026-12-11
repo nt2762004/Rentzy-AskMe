@@ -311,7 +311,12 @@ def run_turn_tasks(
         evidence.append({"kind": "consultation_offer", "status": "available", "reasons": missing})
         if not session.has_contact_info:
             suggested_options.extend(["Đồng ý tư vấn", "Chưa cần"])
-    from app.services.reply_writer import ReplyWriterError, safe_reply_fallback, write_reply
+    from app.services.reply_writer import (
+        ReplyWriterError,
+        map_segment_attachments,
+        safe_reply_fallback,
+        write_segmented_reply,
+    )
     agents = {str(item.get("handled_by") or "") for item in outputs}
     agent_map = {
         "product_agent": "product", "overview_agent": "overview",
@@ -327,34 +332,89 @@ def run_turn_tasks(
         agent = "product"
     if extra_evidence and outputs:
         agent = "general"
+    from app.services.knowledge_media_policy import apply_knowledge_media_policy
+
+    turn_sub_intents = [str(item.get("sub_intent") or "").strip() for item in outputs if item.get("sub_intent")]
+    sources, evidence, newly_shown_sources = apply_knowledge_media_policy(
+        message,
+        sources,
+        evidence,
+        session,
+        sub_intents=turn_sub_intents,
+    )
+    has_products = bool(products or recommendations)
+    has_sources = any(isinstance(item, Mapping) and bool(item.get("asset_urls")) for item in sources)
+    has_actions = bool(actions)
+    has_options = bool(suggested_options)
+    require_contact = auto_require_contact_info or any(bool(item.get("require_contact_info")) for item in outputs)
     reply_error = None
     writer_error_code = None
     writer_started = time.perf_counter()
     try:
-        reply = write_reply(message, evidence, agent=agent, profile=profile)
+        reply, reply_segments, reply_segment_attachments = write_segmented_reply(
+            message,
+            evidence,
+            agent=agent,
+            profile=profile,
+            has_products=has_products,
+            has_sources=has_sources,
+            has_actions=has_actions,
+            has_options=has_options,
+            require_contact=require_contact,
+        )
     except ReplyWriterError as exc:
         reply = safe_reply_fallback()
+        reply_segments = [reply]
+        reply_segment_attachments = map_segment_attachments(
+            reply_segments,
+            ["general"],
+            has_products=has_products,
+            has_sources=has_sources,
+            has_actions=has_actions,
+            has_options=has_options,
+            require_contact=require_contact,
+        )
         reply_error = exc.code
         writer_error_code = exc.detail
     except Exception as exc:
         logger.error("[TurnOrchestrator:ReplyError] type=%s", type(exc).__name__)
         record_failure("reply_writer", "unexpected_error")
         reply = safe_reply_fallback()
+        reply_segments = [reply]
+        reply_segment_attachments = map_segment_attachments(
+            reply_segments,
+            ["general"],
+            has_products=has_products,
+            has_sources=has_sources,
+            has_actions=has_actions,
+            has_options=has_options,
+            require_contact=require_contact,
+        )
         reply_error = "reply_generation_failed"
         writer_error_code = "unexpected_error"
     if missing:
         session_service.set_consultation_offer(session_id, new_consultation_offer(missing))
+    if not reply_error and newly_shown_sources:
+        try:
+            session_service.record_shown_knowledge_assets(
+                session_id, newly_shown_sources, topics=turn_sub_intents,
+            )
+        except Exception as exc:
+            logger.warning("[TurnOrchestrator:RecordShownAssetsFailed] type=%s", type(exc).__name__)
     log_agent_event(
         logger, "writer", "reply_composed",
         writer=agent, task_count=len(tasks),
         evidence=[item.get("kind") for item in evidence],
-        reply_chars=len(reply), result_status="failed" if reply_error else "success",
+        reply_chars=len(reply), reply_segments=len(reply_segments),
+        result_status="failed" if reply_error else "success",
         error_code=writer_error_code,
         duration_ms=round((time.perf_counter() - writer_started) * 1000, 2),
     )
     result = dict(outputs[-1]) if outputs else {}
     result.update({
         "reply_message": reply,
+        "reply_segments": reply_segments,
+        "reply_segment_attachments": reply_segment_attachments,
         "reply_error": reply_error,
         "reply_evidence": evidence,
         "actions": actions,
@@ -364,7 +424,7 @@ def run_turn_tasks(
         "suggested_options": suggested_options or None,
         "suggest_sales": any(bool(item.get("suggest_sales")) for item in outputs),
         "need_clarification": any(bool(item.get("need_clarification")) for item in outputs),
-        "require_contact_info": auto_require_contact_info or any(bool(item.get("require_contact_info")) for item in outputs),
+        "require_contact_info": require_contact,
         "offer_contact": any(bool(item.get("offer_contact")) for item in outputs),
         "handled_by": "turn_orchestrator" if len(outputs) > 1 or visual_search_completed else result.get("handled_by"),
     })
