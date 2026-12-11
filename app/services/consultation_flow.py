@@ -14,7 +14,8 @@ _ACCEPT = re.compile(
     r"^(?:(?:da|vang|ok|oke|duoc|dong y|uh|u|yes|co)\s+)?"
     r"(?:dong y|tu van(?: (?:giup|cho) (?:toi|minh|em)| tiep| di| voi)?|"
     r"nho (?:nhan vien )?tu van|lien he(?: (?:giup )?(?:toi|minh|em))?|"
-    r"duoc|ok|oke|co|vang|da)(?: a|nhe|nha)?$"
+    r"(?:(?:toi|minh|em)\s+)?(?:cho\s+)?(?:xin|gui|mo)\s+(?:bieu\s+mau|form)(?:\s+(?:lien\s+he|tu\s+van|dang\s+ky))?|"
+    r"duoc|ok|oke|co|vang|da)(?:\s+(?:a|nhe|nha))?$"
 )
 _DECLINE = re.compile(
     r"^(?:khong|khong can|chua can|thoi|de sau|khong can tu van|chua can tu van|"

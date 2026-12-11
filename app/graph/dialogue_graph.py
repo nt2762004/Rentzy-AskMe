@@ -85,6 +85,7 @@ class AgentState(TypedDict):
     reference_reason: Optional[str]
     fact_followup_sub_intent: Optional[str]
     product_history_request: Optional[bool]
+    has_pending_consultation_offer: Optional[bool]
     contact_verified: Optional[bool]
     collect_evidence: Optional[bool]
     reply_evidence: Optional[Dict[str, Any]]
@@ -214,6 +215,9 @@ def classify_intent_node(state: AgentState) -> Dict[str, Any]:
         "latest_visual_product_count": len(visual_groups[-1]["products"]) if visual_groups else 0,
         "latest_product_context_source": session.product_contexts[-1].get("source") if session.product_contexts else None,
         "has_contact_info": session.has_contact_info,
+        "has_pending_consultation_offer": bool(
+            state.get("has_pending_consultation_offer") or session.pending_consultation_offer
+        ),
     }
     classifier_history = chat_history_dicts + [{
         "role": "backend_context",
@@ -309,11 +313,25 @@ def classify_intent_node(state: AgentState) -> Dict[str, Any]:
         if first_proposal else dict(result.action_arguments or {})
     )
     normalized_consultation = normalize_text(state["message"])
-    asks_for_consultation = "tu van" in normalized_consultation or "lien he" in normalized_consultation
+    asks_for_consultation = any(
+        token in normalized_consultation
+        for token in ("tu van", "lien he", "bieu mau", "form")
+    )
+    has_product_detail_overlap = is_product_detail_request(state["message"]) and bool(
+        state.get("referenced_products") or state.get("ambiguous_products")
+    )
+    llm_support_consultation = (
+        result.classification_status == "success"
+        and not result.is_compound
+        and result.intent == IntentEnum.SUPPORT.value
+        and action_name == "request_consultation"
+        and not has_product_detail_overlap
+    )
     consultation_request = (
         is_direct_support_request(state["message"])
         or (consultation_decision(state["message"]) == "accepted"
             and is_standalone_interest(state["message"]))
+        or llm_support_consultation
         or (action_name in {"offer_visual_contact", "request_consultation"}
             and asks_for_consultation and is_standalone_interest(state["message"]))
     )
@@ -394,6 +412,8 @@ def classify_intent_node(state: AgentState) -> Dict[str, Any]:
         # product association optional; the transcript remains available for handoff.
         action_name = "request_consultation"
         action_arguments = {}
+        result.need_clarification = False
+        result.suggested_options = None
         clarification_prompt = None
     else:
         if pending_ids and result.intent != "product":
