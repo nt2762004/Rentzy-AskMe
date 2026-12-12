@@ -102,7 +102,7 @@
      CSS INJECTION (LINK + INLINE CRITICAL FALLBACK)
      ============================================================ */
 
-  const cssHref = `${assetBaseUrl}/static/css/rentzy-widget.css?v=7.44`;
+  const cssHref = `${assetBaseUrl}/static/css/rentzy-widget.css?v=7.45`;
 
   if (!document.querySelector(`link[data-rentzy-widget-css="true"]`) && !document.querySelector(`link[href*="rentzy-widget.css"]`)) {
     const link = document.createElement("link");
@@ -1000,6 +1000,55 @@
         height: 1px !important;
         flex: 0 0 26px !important;
       }
+      .rw-md-table-wrap {
+        margin: 8px 0 !important;
+        max-width: 100% !important;
+        overflow-x: auto !important;
+        -webkit-overflow-scrolling: touch !important;
+        border: 1px solid #eadad2 !important;
+        border-radius: 10px !important;
+        background: #fffdfb !important;
+      }
+      .rw-md-table {
+        width: 100% !important;
+        border-collapse: collapse !important;
+        font-size: 11.5px !important;
+        line-height: 1.45 !important;
+        word-break: normal !important;
+        overflow-wrap: normal !important;
+      }
+      .rw-md-table th,
+      .rw-md-table td {
+        padding: 6px 8px !important;
+        border-bottom: 1px solid #efe4dc !important;
+        border-right: 1px solid #efe4dc !important;
+        text-align: left !important;
+        vertical-align: top !important;
+        word-break: normal !important;
+        overflow-wrap: break-word !important;
+      }
+      .rw-md-table thead th {
+        background: #fdf3ee !important;
+        color: #6b2b39 !important;
+        font-weight: 700 !important;
+        white-space: nowrap !important;
+      }
+      .rw-md-table td {
+        min-width: 88px !important;
+      }
+      .rw-md-table td:first-child {
+        font-weight: 600 !important;
+        color: #2d1b22 !important;
+      }
+      .rw-md-table th:last-child,
+      .rw-md-table td:last-child {
+        border-right: 0 !important;
+      }
+      .rw-md-table tr:last-child td {
+        border-bottom: 0 !important;
+      }
+      .rw-md-table .rw-td-center { text-align: center !important; }
+      .rw-md-table .rw-td-right { text-align: right !important; }
       .rw-knowledge-assets {
         margin-top: 10px !important;
         display: grid !important;
@@ -1312,10 +1361,111 @@
      MINIMAL MARKDOWN PARSER & ENTITY HIGHLIGHTER
      ============================================================ */
 
+  function isMarkdownTableSeparator(line) {
+    const trimmed = String(line || "").trim();
+    if (!trimmed.includes("-") || !trimmed.includes("|")) return false;
+    return /^\|?(?:\s*:?-{2,}:?\s*\|)+\s*(?::?-{2,}:?\s*\|?)?$/.test(trimmed);
+  }
+
+  function splitMarkdownTableRow(line) {
+    const trimmed = String(line || "").trim().replace(/^\|/, "").replace(/\|$/, "");
+    return trimmed
+      .replace(/\\\|/g, "\x00PIPE\x00")
+      .split("|")
+      .map((cell) => cell.replace(/\x00PIPE\x00/g, "|").trim());
+  }
+
+  function parseMarkdownTableAlignments(separatorLine) {
+    return splitMarkdownTableRow(separatorLine).map((cell) => {
+      const clean = cell.trim();
+      if (clean.startsWith(":") && clean.endsWith(":")) return "center";
+      if (clean.endsWith(":")) return "right";
+      return "left";
+    });
+  }
+
+  function renderMarkdownTable(headers, alignments, bodyRows) {
+    const alignClass = (idx) => {
+      const align = alignments[idx];
+      if (align === "center") return ' class="rw-td-center"';
+      if (align === "right") return ' class="rw-td-right"';
+      return "";
+    };
+    const headHtml = `<tr>${headers.map((h, idx) => `<th${alignClass(idx)}>${h}</th>`).join("")}</tr>`;
+    const bodyHtml = bodyRows.map((cells) => {
+      const normalized = headers.map((_, idx) => cells[idx] ?? "");
+      return `<tr>${normalized.map((c, idx) => `<td${alignClass(idx)}>${c}</td>`).join("")}</tr>`;
+    }).join("");
+    return `<div class="rw-md-table-wrap"><table class="md-table rw-md-table"><thead>${headHtml}</thead><tbody>${bodyHtml}</tbody></table></div>`;
+  }
+
+  function renderMarkdownLine(line) {
+    const trimmed = line.trim();
+    if (!trimmed) return "";
+
+    // 1. Markdown Heading: ### Title or ## Title
+    const hMatch = trimmed.match(/^#{1,3}\s+(.+)/);
+    if (hMatch) {
+      return `<div class="rw-section-header"><span class="rw-sec-title">${hMatch[1]}</span></div>`;
+    }
+
+    // 2. Note / Callout Box (Lưu ý / Ghi chú) - Tối giản, thanh lịch, KHÔNG icon đèn
+    const noteMatch = line.match(/^\s*(?:[-•*]\s*)?(?:<em>|<strong>)?(Lưu ý|Ghi chú)(?:<\/strong>|<\/em>)?:?\s*(.+)/i);
+    if (noteMatch) {
+      return `<div class="rw-note-box"><span class="rw-note-label">${noteMatch[1]}:</span><span class="rw-note-content">${noteMatch[2]}</span></div>`;
+    }
+
+    // 3. Section Headers (Ý chính / Tiêu đề mục lớn / Tên các gói hội viên)
+    // Dạng A: "1. <strong>Về hình thức đặt cọc:</strong> ..." hoặc "1. **Gói 2.990.000đ**"
+    const numSecMatch = line.match(/^\s*(\d+)\.\s+(?:<strong>)?((?:Về|Chính sách|Bảng giá|Quy trình|Thời gian|Quyền lợi|Hình thức|Gói|GÓI)[^:<]+)(?:<\/strong>)?:?\s*(.*)$/i);
+    if (numSecMatch) {
+      const badge = numSecMatch[1];
+      const title = numSecMatch[2];
+      const rest = numSecMatch[3] ? `<span class="rw-sec-desc">${numSecMatch[3]}</span>` : "";
+      const isPkg = /^gói/i.test(title);
+      return `<div class="rw-section-header ${isPkg ? 'rw-package-header' : ''}"><span class="rw-sec-badge">${badge}</span><span class="rw-sec-title">${title}</span>${rest}</div>`;
+    }
+
+    // Dạng B: "• Về hình thức đặt cọc: ..." hoặc "**Nhóm Gói Bạn Thân**"
+    const topicSecMatch = line.match(/^\s*(?:[-•*]\s+)?(?:<strong>)?((?:Về\s+(?:hình thức|chính sách|giá|bảng giá|quy trình|thời gian|gói)|Nhóm\s+Gói|Nhóm\s+gói)[^:<]+)(?:<\/strong>)?:?\s*(.*)$/i);
+    if (topicSecMatch) {
+      const title = topicSecMatch[1];
+      const rest = topicSecMatch[2] ? `<span class="rw-sec-desc">${topicSecMatch[2]}</span>` : "";
+      return `<div class="rw-section-header rw-group-header"><span class="rw-sec-title">${title}</span>${rest}</div>`;
+    }
+
+    // 4. Sub-items / Sub-options (Tiểu mục / Ý con thụt lề hoặc các phương án)
+    // Dạng A: Dòng bắt đầu bằng Cách 1/2, Bước 1/2, Phương án 1/2
+    const optMatch = line.match(/^\s*(?:[-•*]\s+)?((?:Cách|Bước|Phương án|Tùy chọn)\s*\d+[^:]*:\s*)(.+)/i);
+    if (optMatch) {
+      return `<div class="rw-sub-bullet-item"><span class="rw-sub-bullet-dot">›</span><span class="rw-sub-bullet-text"><strong class="rw-sub-opt-title">${optMatch[1]}</strong>${optMatch[2]}</span></div>`;
+    }
+
+    // Dạng B: Dòng có thụt lề 2+ khoảng trắng trước dấu gạch đầu dòng (indented sub-bullet)
+    const indentedBulletMatch = line.match(/^\s{2,}[-•*]\s+(.+)/);
+    if (indentedBulletMatch) {
+      return `<div class="rw-sub-bullet-item"><span class="rw-sub-bullet-dot">›</span><span class="rw-sub-bullet-text">${indentedBulletMatch[1]}</span></div>`;
+    }
+
+    // 5. Standard Numbered List item
+    const numMatch = line.match(/^\s*(\d+)\.\s+(.+)/);
+    if (numMatch) {
+      return `<div class="rw-num-item"><span class="rw-num-idx">${numMatch[1]}.</span><span class="rw-num-text">${numMatch[2]}</span></div>`;
+    }
+
+    // 6. Standard Bullet List item
+    const bulletMatch = line.match(/^\s*[-•*]\s+(.+)/);
+    if (bulletMatch) {
+      return `<div class="rw-bullet-item"><span class="rw-bullet-dot">•</span><span class="rw-bullet-text">${bulletMatch[1]}</span></div>`;
+    }
+
+    return line;
+  }
+
   function renderMarkdown(raw, linkedMapUrls = new Set()) {
     if (!raw) return "";
 
-    let text = esc(raw);
+    let text = esc(String(raw).replace(/\r\n?/g, "\n"));
 
     // 1. Detect and strip membership link so we can render it as a luxury CTA button
     let hasMembershipLink = false;
@@ -1380,68 +1530,28 @@
     text = text.replace(/(?<!\*)\*(?!\*)([^*]+)\*(?!\*)/g, "<em>$1</em>");
 
     const lines = text.split(/\n/);
-    const htmlLines = lines.map((line) => {
-      const trimmed = line.trim();
-      if (!trimmed) return "";
-
-      // 1. Markdown Heading: ### Title or ## Title
-      const hMatch = trimmed.match(/^#{1,3}\s+(.+)/);
-      if (hMatch) {
-        return `<div class="rw-section-header"><span class="rw-sec-title">${hMatch[1]}</span></div>`;
+    const htmlLines = [];
+    let i = 0;
+    while (i < lines.length) {
+      const rawLine = lines[i];
+      const trimmed = rawLine.trim();
+      if (trimmed.includes("|") && i + 1 < lines.length && isMarkdownTableSeparator(lines[i + 1])) {
+        const headers = splitMarkdownTableRow(rawLine);
+        const alignments = parseMarkdownTableAlignments(lines[i + 1]);
+        i += 2;
+        const bodyRows = [];
+        while (i < lines.length) {
+          const rowTrim = lines[i].trim();
+          if (!rowTrim || !rowTrim.includes("|") || isMarkdownTableSeparator(rowTrim)) break;
+          bodyRows.push(splitMarkdownTableRow(lines[i]));
+          i++;
+        }
+        htmlLines.push(renderMarkdownTable(headers, alignments, bodyRows));
+        continue;
       }
-
-      // 2. Note / Callout Box (Lưu ý / Ghi chú) - Tối giản, thanh lịch, KHÔNG icon đèn
-      const noteMatch = line.match(/^\s*(?:[-•*]\s*)?(?:<em>|<strong>)?(Lưu ý|Ghi chú)(?:<\/strong>|<\/em>)?:?\s*(.+)/i);
-      if (noteMatch) {
-        return `<div class="rw-note-box"><span class="rw-note-label">${noteMatch[1]}:</span><span class="rw-note-content">${noteMatch[2]}</span></div>`;
-      }
-
-      // 3. Section Headers (Ý chính / Tiêu đề mục lớn / Tên các gói hội viên)
-      // Dạng A: "1. <strong>Về hình thức đặt cọc:</strong> ..." hoặc "1. **Gói 2.990.000đ**"
-      const numSecMatch = line.match(/^\s*(\d+)\.\s+(?:<strong>)?((?:Về|Chính sách|Bảng giá|Quy trình|Thời gian|Quyền lợi|Hình thức|Gói|GÓI)[^:<]+)(?:<\/strong>)?:?\s*(.*)$/i);
-      if (numSecMatch) {
-        const badge = numSecMatch[1];
-        const title = numSecMatch[2];
-        const rest = numSecMatch[3] ? `<span class="rw-sec-desc">${numSecMatch[3]}</span>` : "";
-        const isPkg = /^gói/i.test(title);
-        return `<div class="rw-section-header ${isPkg ? 'rw-package-header' : ''}"><span class="rw-sec-badge">${badge}</span><span class="rw-sec-title">${title}</span>${rest}</div>`;
-      }
-
-      // Dạng B: "• Về hình thức đặt cọc: ..." hoặc "**Nhóm Gói Bạn Thân**"
-      const topicSecMatch = line.match(/^\s*(?:[-•*]\s+)?(?:<strong>)?((?:Về\s+(?:hình thức|chính sách|giá|bảng giá|quy trình|thời gian|gói)|Nhóm\s+Gói|Nhóm\s+gói)[^:<]+)(?:<\/strong>)?:?\s*(.*)$/i);
-      if (topicSecMatch) {
-        const title = topicSecMatch[1];
-        const rest = topicSecMatch[2] ? `<span class="rw-sec-desc">${topicSecMatch[2]}</span>` : "";
-        return `<div class="rw-section-header rw-group-header"><span class="rw-sec-title">${title}</span>${rest}</div>`;
-      }
-
-      // 4. Sub-items / Sub-options (Tiểu mục / Ý con thụt lề hoặc các phương án)
-      // Dạng A: Dòng bắt đầu bằng Cách 1/2, Bước 1/2, Phương án 1/2
-      const optMatch = line.match(/^\s*(?:[-•*]\s+)?((?:Cách|Bước|Phương án|Tùy chọn)\s*\d+[^:]*:\s*)(.+)/i);
-      if (optMatch) {
-        return `<div class="rw-sub-bullet-item"><span class="rw-sub-bullet-dot">›</span><span class="rw-sub-bullet-text"><strong class="rw-sub-opt-title">${optMatch[1]}</strong>${optMatch[2]}</span></div>`;
-      }
-
-      // Dạng B: Dòng có thụt lề 2+ khoảng trắng trước dấu gạch đầu dòng (indented sub-bullet)
-      const indentedBulletMatch = line.match(/^\s{2,}[-•*]\s+(.+)/);
-      if (indentedBulletMatch) {
-        return `<div class="rw-sub-bullet-item"><span class="rw-sub-bullet-dot">›</span><span class="rw-sub-bullet-text">${indentedBulletMatch[1]}</span></div>`;
-      }
-
-      // 5. Standard Numbered List item
-      const numMatch = line.match(/^\s*(\d+)\.\s+(.+)/);
-      if (numMatch) {
-        return `<div class="rw-num-item"><span class="rw-num-idx">${numMatch[1]}.</span><span class="rw-num-text">${numMatch[2]}</span></div>`;
-      }
-
-      // 6. Standard Bullet List item
-      const bulletMatch = line.match(/^\s*[-•*]\s+(.+)/);
-      if (bulletMatch) {
-        return `<div class="rw-bullet-item"><span class="rw-bullet-dot">•</span><span class="rw-bullet-text">${bulletMatch[1]}</span></div>`;
-      }
-
-      return line;
-    });
+      htmlLines.push(renderMarkdownLine(rawLine));
+      i++;
+    }
 
     let joined = htmlLines.join("\n");
     joined = joined.replace(/\n\s*\n/g, '<div class="rw-para-gap"></div>');

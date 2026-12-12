@@ -583,3 +583,75 @@ window.fetch = async (url) => {
         "/static/css/rentzy-widget.css": ((root / "static/css/rentzy-widget.css").read_bytes(), "text/css"),
     }
     run_browser_page(tmp_path, routes)
+
+
+def test_widget_renders_markdown_tables_and_prevents_xss(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    source = (root / "static/js/rentzy-widget.js").read_text(encoding="utf-8")
+    source = source.replace("import(litCdnUrl)", "import(litLocalUrl)")
+    source = source.replace("  async function initialize() {", r'''
+  window.widgetProbe = {
+    appendBotResponse,
+    get root() { return widgetRoot(); }
+  };
+  async function initialize() {''')
+    bootstrap = r'''
+window.RENTZY_API_URL = location.origin;
+window.fetch = async (url) => {
+  const path = new URL(url, location.href).pathname;
+  if (path.endsWith("/ready")) return new Response(JSON.stringify({status: "ready"}));
+  if (path.endsWith("/session")) return new Response(JSON.stringify({session_id: "s-tbl", session_token: "t-tbl"}));
+  if (path.endsWith("/history/s-tbl")) return new Response(JSON.stringify({chat_history: []}));
+  return new Response(JSON.stringify({chat_history: []}));
+};
+'''
+    checks = r'''
+(async () => {
+  function check(condition, message) { if (!condition) throw new Error(message); }
+  while (!window.widgetProbe || !widgetProbe.root) await new Promise(resolve => setTimeout(resolve, 5));
+  const p = widgetProbe;
+  await p.root.updateComplete;
+  try {
+    p.root.chatOpen = true;
+    p.appendBotResponse({
+      reply_message: [
+        "Dạ, Rentzy hiện có các gói Membership thành viên sau đây:",
+        "| Tên gói | Hạn mức đơn đầu tiên | Giảm giá | Voucher sinh nhật |",
+        "| :--- | :---: | ---: | :--- |",
+        "| **Gói 3.900.000đ** | Tối đa 2.500.000đ | 10% | Không có |",
+        "| Gói 4.900.000đ | Tối đa 3.500.000đ | 20% | 300.000đ <img src=x onerror=\"window.tableXss=true\"> |",
+        "Lưu ý: Thời hạn sử dụng gói là 2 năm."
+      ].join("\n")
+    });
+    await p.root.updateComplete;
+
+    const wrap = document.querySelector(".rw-md-table-wrap");
+    const table = wrap?.querySelector("table.rw-md-table");
+    check(wrap !== null && table !== null, "Markdown table wrapper and table element must render");
+    const ths = [...table.querySelectorAll("thead th")];
+    const rows = [...table.querySelectorAll("tbody tr")];
+    check(ths.length === 4, "Expected 4 table headers, got " + ths.length);
+    check(rows.length === 2, "Expected 2 table body rows, got " + rows.length);
+    check(ths[1].classList.contains("rw-td-center"), "Center separator should apply rw-td-center");
+    check(ths[2].classList.contains("rw-td-right"), "Right separator should apply rw-td-right");
+    check(rows[0].querySelector("td strong")?.textContent === "Gói 3.900.000đ", "Inline bold inside cell should render");
+    check(table.querySelector("br") === null, "Table markup must not contain injected <br> tags");
+    check(!document.body.innerText.includes(":---"), "Raw separator text should not leak into DOM");
+    check(!window.tableXss && table.querySelector("img") === null, "XSS payload inside table cell must stay escaped");
+    check(document.querySelector(".rw-note-box") !== null, "Trailing note callout should still render below table");
+
+    document.getElementById("result").textContent = "PASS";
+  } catch (error) { document.getElementById("result").textContent = "FAIL: " + error.stack; }
+})();
+'''
+    routes = {
+        "/": ('<!doctype html><meta charset="utf-8"><pre id="result">PENDING</pre>'
+               '<script src="/bootstrap.js"></script><script src="/static/js/rentzy-widget.js"></script>'
+               '<script src="/checks.js"></script>', "text/html; charset=utf-8"),
+        "/bootstrap.js": (bootstrap, "text/javascript; charset=utf-8"),
+        "/checks.js": (checks, "text/javascript; charset=utf-8"),
+        "/static/js/rentzy-widget.js": (source, "text/javascript; charset=utf-8"),
+        "/static/vendor/lit-all.min.js": ((root / "static/vendor/lit-all.min.js").read_bytes(), "text/javascript"),
+        "/static/css/rentzy-widget.css": ((root / "static/css/rentzy-widget.css").read_bytes(), "text/css"),
+    }
+    run_browser_page(tmp_path, routes)
