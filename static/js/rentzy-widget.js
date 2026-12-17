@@ -1164,7 +1164,7 @@
   const STORAGE_KEY_SESSION = "rentzy_askme_session_id";
   const STORAGE_KEY_SESSION_TOKEN = "rentzy_askme_session_token";
   const STORAGE_KEY_PROFILE = "rentzy_user_profile";
-  const DEFAULT_INPUT_PLACEHOLDER = "Nhập câu hỏi hoặc tải ảnh tìm đồ...";
+  const DEFAULT_INPUT_PLACEHOLDER = "Nhập câu hỏi hoặc tải ảnh";
   // Customer identity is backend-owned. Remove legacy raw profile data that
   // older widget versions stored in the browser.
   localStorage.removeItem(STORAGE_KEY_PROFILE);
