@@ -6,6 +6,7 @@ Tự động chuyển đổi mượt mà khi gặp lỗi 503 UNAVAILABLE, high d
 
 import logging
 import re
+from threading import Lock
 import time
 from importlib.metadata import PackageNotFoundError, version
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
@@ -57,6 +58,90 @@ class LLMService:
 
     def __init__(self):
         self._client: Optional[genai.Client] = None
+        self._cooldown_lock = Lock()
+        self._model_cooldown_until: dict[str, float] = {}
+        self.cooldown_skip_count: int = 0
+        self.rate_limit_wait_count: int = 0
+        self.rate_limit_wait_seconds: float = 0.0
+
+    def clear_model_cooldowns(self) -> None:
+        """Reset rate-limit cooldown state (primarily for tests or manual resets)."""
+        with self._cooldown_lock:
+            self._model_cooldown_until.clear()
+            self.cooldown_skip_count = 0
+            self.rate_limit_wait_count = 0
+            self.rate_limit_wait_seconds = 0.0
+
+    @staticmethod
+    def _extract_retry_after_seconds(exc: Exception) -> Optional[float]:
+        """Parse provider retry delay hints when present without trusting free text."""
+        retry_after = getattr(exc, "retry_after", None)
+        if isinstance(retry_after, (int, float)) and retry_after > 0:
+            return float(retry_after)
+        match = re.search(r"retry\s*(?:in|after)?\s*(\d+(?:\.\d+)?)\s*s", str(exc).lower())
+        if match:
+            try:
+                value = float(match.group(1))
+                if value > 0:
+                    return min(value, 120.0)
+            except ValueError:
+                return None
+        return None
+
+    def _mark_model_rate_limited(self, model_name: str, exc: Exception) -> None:
+        """Put a rate-limited model on temporary cooldown so consecutive turns skip it."""
+        if self._error_reason(exc) != "rate_limited":
+            return
+        configured = max(0.0, float(settings.LLM_RATE_LIMIT_COOLDOWN_SECONDS))
+        hinted = self._extract_retry_after_seconds(exc) or 0.0
+        duration = max(configured, hinted)
+        if duration <= 0:
+            return
+        until = time.monotonic() + duration
+        with self._cooldown_lock:
+            prev = self._model_cooldown_until.get(model_name, 0.0)
+            if until > prev:
+                self._model_cooldown_until[model_name] = until
+
+    def _prioritize_and_wait_pool(self, models: List[str]) -> List[str]:
+        """Return ready models first; wait briefly if all are cooled and waiting is enabled."""
+        if not models:
+            return models
+        now = time.monotonic()
+        with self._cooldown_lock:
+            ready = [m for m in models if self._model_cooldown_until.get(m, 0.0) <= now]
+            cooled = [
+                (self._model_cooldown_until.get(m, 0.0), m)
+                for m in models
+                if self._model_cooldown_until.get(m, 0.0) > now
+            ]
+        if ready:
+            if cooled:
+                with self._cooldown_lock:
+                    self.cooldown_skip_count += len(cooled)
+                return ready + [m for _, m in sorted(cooled, key=lambda item: item[0])]
+            return ready
+
+        cooled.sort(key=lambda item: item[0])
+        soonest_remaining = max(0.0, cooled[0][0] - now)
+        max_wait = max(0.0, float(settings.LLM_RATE_LIMIT_WAIT_SECONDS))
+        if max_wait > 0.0 and soonest_remaining > 0.0:
+            sleep_for = min(soonest_remaining, max_wait)
+            logger.warning(
+                "  [LLMService:RateLimitWait] all_models_cooled=true wait_s=%.2f soonest_model=%s",
+                sleep_for,
+                cooled[0][1],
+            )
+            time.sleep(sleep_for)
+            with self._cooldown_lock:
+                self.rate_limit_wait_count += 1
+                self.rate_limit_wait_seconds += sleep_for
+            now_after = time.monotonic()
+            with self._cooldown_lock:
+                ready_after = [m for _, m in cooled if self._model_cooldown_until.get(m, 0.0) <= now_after]
+                still_cooled = [m for _, m in cooled if self._model_cooldown_until.get(m, 0.0) > now_after]
+            return ready_after + still_cooled
+        return [m for _, m in cooled]
 
     @property
     def client(self) -> genai.Client:
@@ -262,7 +347,9 @@ class LLMService:
         """
         Gọi generate_content với timeout riêng cho model chính và từng model dự phòng.
         """
-        models = self.get_model_pool(primary_model, fallback_models)
+        models = self._prioritize_and_wait_pool(
+            self.get_model_pool(primary_model, fallback_models)
+        )
         last_error = None
 
         for idx, model_name in enumerate(models):
@@ -303,6 +390,7 @@ class LLMService:
                 continue
             except Exception as exc:
                 last_error = exc
+                self._mark_model_rate_limited(model_name, exc)
                 self._log_provider_error(exc, model_name, operation="generate_content")
                 if self._is_recoverable_error(exc):
                     if idx < len(models) - 1:
@@ -340,7 +428,9 @@ class LLMService:
         """
         Gửi tin nhắn chat kèm Agentic Tool Calling (AFC) với pool model theo tác vụ.
         """
-        models = self.get_model_pool(primary_model, fallback_models)
+        models = self._prioritize_and_wait_pool(
+            self.get_model_pool(primary_model, fallback_models)
+        )
         last_error = None
 
         for idx, model_name in enumerate(models):
@@ -384,6 +474,7 @@ class LLMService:
 
             except Exception as exc:
                 last_error = exc
+                self._mark_model_rate_limited(model_name, exc)
                 self._log_provider_error(exc, model_name, operation="chat")
                 if fallback_timeout is not None and time.monotonic() - started >= fallback_timeout:
                     logger.warning(

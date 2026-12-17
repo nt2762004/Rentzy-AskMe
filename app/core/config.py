@@ -19,6 +19,8 @@ class Settings(BaseSettings):
     POSTGRES_PORT: int = 5432
     POSTGRES_DB: str = "rentzy_kb"
     DATABASE_URL: str = "postgresql+psycopg2://postgres:postgres@localhost:5432/rentzy_kb"
+    DB_POOL_SIZE: int = Field(default=5, ge=1)
+    DB_MAX_OVERFLOW: int = Field(default=10, ge=0)
     DB_POOL_RECYCLE_SECONDS: int = 300
     SQLITE_FALLBACK_PATH: str = "./db/rentzy_kb.db"
 
@@ -57,6 +59,8 @@ class Settings(BaseSettings):
     ]
     VISUAL_LLM_EMERGENCY_FALLBACK_MODEL: str = "gemini-3.5-flash-lite"
     LLM_FALLBACK_TIMEOUT_SECONDS: float = Field(default=30.0, gt=0)
+    LLM_RATE_LIMIT_COOLDOWN_SECONDS: float = Field(default=30.0, ge=0.0)
+    LLM_RATE_LIMIT_WAIT_SECONDS: float = Field(default=0.0, ge=0.0)
     EMBEDDING_MODEL_NAME: str = "gemini-embedding-2"
     EMBEDDING_DIMENSION: int = 3072
     GEMINI_EMBEDDING_RPM_LIMIT: int = 100
