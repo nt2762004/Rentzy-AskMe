@@ -49,13 +49,16 @@ try:
             "keepalives_count": 5,
         })
 
-    engine = create_engine(
-        db_url,
-        connect_args=connect_args,
-        pool_pre_ping=True,
-        pool_recycle=max(60, settings.DB_POOL_RECYCLE_SECONDS),
-        echo=False
-    )
+    engine_kwargs = {
+        "connect_args": connect_args,
+        "pool_pre_ping": True,
+        "pool_recycle": max(60, settings.DB_POOL_RECYCLE_SECONDS),
+        "echo": False,
+    }
+    if "postgresql" in db_url:
+        engine_kwargs["pool_size"] = settings.DB_POOL_SIZE
+        engine_kwargs["max_overflow"] = settings.DB_MAX_OVERFLOW
+    engine = create_engine(db_url, **engine_kwargs)
     # Test connection
     if not settings.is_production:
         with engine.connect():
