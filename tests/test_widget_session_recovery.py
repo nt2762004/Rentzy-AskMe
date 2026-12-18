@@ -655,3 +655,122 @@ window.fetch = async (url) => {
         "/static/css/rentzy-widget.css": ((root / "static/css/rentzy-widget.css").read_bytes(), "text/css"),
     }
     run_browser_page(tmp_path, routes)
+
+
+def test_widget_locks_all_inputs_when_session_expired_without_auto_reset(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    source = (root / "static/js/rentzy-widget.js").read_text(encoding="utf-8")
+    source = source.replace("import(litCdnUrl)", "import(litLocalUrl)")
+    source = source.replace("  async function initialize() {", r'''
+  window.widgetProbe = {
+    get state() { return { SESSION_ID, SESSION_TOKEN, sessionExpired, selectedImageFile }; },
+    set image(file) {
+      selectedImageFile = file;
+      selectedImageDataUrl = "data:image/png;base64,aA==";
+      const root = widgetRoot();
+      if (root) root.attachmentPreview = { url: selectedImageDataUrl, name: file.name };
+    },
+    appendBotResponse,
+    sendMessage,
+    sendVisualSearch,
+    resetChat,
+    get root() { return widgetRoot(); }
+  };
+  async function initialize() {''')
+    bootstrap = r'''
+window.RENTZY_API_URL = location.origin;
+window.apiCalls = [];
+window.expireNext = false;
+window.fetch = async (url, options = {}) => {
+  const path = new URL(url, location.href).pathname;
+  apiCalls.push({ path, options });
+  if (path.endsWith("/ready")) return new Response(JSON.stringify({status: "ready"}));
+  if (path.endsWith("/session")) {
+    const idx = apiCalls.filter(c => c.path.endsWith("/session")).length;
+    return new Response(JSON.stringify({session_id: `sess-${idx}`, session_token: `tok-${idx}`}));
+  }
+  if (path.includes("/history/")) return new Response(JSON.stringify({chat_history: []}));
+  if (window.expireNext) {
+    return new Response(JSON.stringify({code: "session_invalid"}), {status: 401, headers: {"Content-Type": "application/json"}});
+  }
+  return new Response(JSON.stringify({reply_message: "ok", suggested_options: ["Đồng ý tư vấn"], offer_contact: true}));
+};
+'''
+    checks = r'''
+(async () => {
+  function check(condition, message) { if (!condition) throw new Error(message); }
+  while (!window.widgetProbe || !widgetProbe.root || widgetProbe.root.historyPending) await new Promise(resolve => setTimeout(resolve, 5));
+  const p = widgetProbe;
+  await p.root.updateComplete;
+  try {
+    p.root.chatOpen = true;
+    await p.sendMessage("xin chào");
+    await p.root.updateComplete;
+
+    const input = document.getElementById("rw-input");
+    const phone = document.getElementById("rw-contact-phone");
+    const image = new File(["img"], "look.png", {type: "image/png"});
+    input.value = "câu hỏi dở";
+    phone.value = "0901234567";
+    p.image = image;
+    await p.root.updateComplete;
+
+    window.expireNext = true;
+    await p.sendMessage("kích hoạt hết hạn");
+    await p.root.updateComplete;
+
+    check(p.state.sessionExpired === true && p.root.sessionExpired === true, "Session should be marked expired");
+    const chatWindow = document.getElementById("rw-window");
+    check(chatWindow.classList.contains("rw-session-expired"), "Window should carry rw-session-expired class");
+    check(input.disabled === true, "Input box must be disabled on expiry");
+    check(input.value === "câu hỏi dở", "Draft text must be preserved when locked");
+    check(document.getElementById("rw-send").disabled === true, "Send button must be disabled");
+    check(document.getElementById("rw-attach-btn").disabled === true, "Attach button must be disabled");
+    check(document.getElementById("rw-quick-toggle-mobile").disabled === true, "Quick actions toggle must be disabled");
+    check(document.getElementById("rw-attachment-remove").disabled === true, "Attachment remove button must be disabled");
+    check(phone.disabled === true && phone.value === "0901234567", "Contact phone input must be disabled and preserve value");
+    check(document.getElementById("rw-contact-later").disabled === true, "Contact dismiss button must be disabled");
+    check(document.querySelector("#rw-contact-form button[type='submit']").disabled === true, "Contact submit button must be disabled");
+    check(document.getElementById("rw-session-new").disabled === false, "Explicit restart button must stay enabled");
+
+    const callsBefore = apiCalls.length;
+    const msgCountBefore = p.root.messageItems.length;
+    input.dispatchEvent(new KeyboardEvent("keydown", {key: "Enter", bubbles: true}));
+    document.getElementById("rw-quick-toggle-mobile").click();
+    document.querySelector(".rw-pill-btn")?.click();
+    document.getElementById("rw-welcome-upload-hero")?.click();
+    document.getElementById("rw-attachment-remove")?.click();
+    await p.sendMessage("thử gửi tiếp");
+    await p.sendVisualSearch(image, "thử ảnh", "data:image/png;base64,aA==");
+    document.getElementById("rw-contact-form")?.dispatchEvent(new Event("submit", {bubbles: true, cancelable: true}));
+    await p.root.updateComplete;
+
+    check(apiCalls.length === callsBefore, "No chat, visual-search, contact, or session calls allowed while expired");
+    check(p.root.messageItems.length === msgCountBefore, "No new user or error messages should appear while locked");
+    check(p.state.selectedImageFile === image, "Attachment must remain intact until explicit reset");
+    check(!p.root.quickActionsOpen, "Quick actions must remain closed while expired");
+
+    window.expireNext = false;
+    document.getElementById("rw-session-new").click();
+    while (p.state.sessionExpired || p.root.resetting) await new Promise(resolve => setTimeout(resolve, 10));
+    await p.root.updateComplete;
+
+    check(input.disabled === false, "Input box must unlock after explicit reset");
+    check(document.getElementById("rw-attach-btn").disabled === false, "Attach button must unlock after reset");
+    check(document.getElementById("rw-quick-toggle-mobile").disabled === false, "Quick toggle must unlock after reset");
+
+    document.getElementById("result").textContent = "PASS";
+  } catch (error) { document.getElementById("result").textContent = "FAIL: " + error.stack; }
+})();
+'''
+    routes = {
+        "/": ('<!doctype html><meta charset="utf-8"><pre id="result">PENDING</pre>'
+               '<script src="/bootstrap.js"></script><script src="/static/js/rentzy-widget.js"></script>'
+               '<script src="/checks.js"></script>', "text/html; charset=utf-8"),
+        "/bootstrap.js": (bootstrap, "text/javascript; charset=utf-8"),
+        "/checks.js": (checks, "text/javascript; charset=utf-8"),
+        "/static/js/rentzy-widget.js": (source, "text/javascript; charset=utf-8"),
+        "/static/vendor/lit-all.min.js": ((root / "static/vendor/lit-all.min.js").read_bytes(), "text/javascript"),
+        "/static/css/rentzy-widget.css": ((root / "static/css/rentzy-widget.css").read_bytes(), "text/css"),
+    }
+    run_browser_page(tmp_path, routes)
