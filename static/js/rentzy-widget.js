@@ -959,6 +959,27 @@
         opacity: 0.88 !important;
         cursor: wait !important;
       }
+      .rw-input-box:disabled,
+      .rw-attach-btn:disabled,
+      .rw-quick-toggle:disabled,
+      .rw-quick-action:disabled,
+      .rw-send-btn:disabled,
+      .rw-attachment-remove-btn:disabled,
+      .rw-contact-card input:disabled,
+      .rw-contact-dismiss:disabled,
+      .rw-contact-actions button:disabled {
+        opacity: 0.55 !important;
+        cursor: not-allowed !important;
+        transform: none !important;
+      }
+      .rw-chat-window.rw-session-expired .rw-pill-btn,
+      .rw-chat-window.rw-session-expired .rw-welcome-upload {
+        opacity: 0.55 !important;
+        cursor: not-allowed !important;
+        pointer-events: none !important;
+        transform: none !important;
+        box-shadow: none !important;
+      }
       .rw-btn-spinner {
         width: 13px !important;
         height: 13px !important;
@@ -1215,6 +1236,9 @@
   function sessionFailureMessage(error, fallback) {
     if (error?.code === "session_invalid" || error?.httpStatus === 401) {
       sessionExpired = true;
+      flushActiveBotDelivery();
+      clearPendingBurst();
+      closeQuickActions();
       const root = widgetRoot();
       if (root) {
         root.sessionExpired = true;
@@ -1774,7 +1798,7 @@
           data-action=${item.action || nothing}
           data-query=${item.query || nothing}
           data-display-text=${item.displayText || nothing}
-          ?disabled=${this.sending || this.historyPending}>
+          ?disabled=${this.sending || this.historyPending || this.sessionExpired}>
           ${item.label}
         </button>
       `);
@@ -1788,21 +1812,22 @@
             <div><strong>Để Rentzy hỗ trợ bạn tiếp nhé</strong>
               <p>Để lại số điện thoại để bộ phận chăm sóc khách hàng xem nhu cầu bạn vừa trao đổi và liên hệ lại. Bạn vẫn có thể tiếp tục chat.</p>
             </div>
-            <button type="button" class="rw-contact-dismiss" id="rw-contact-dismiss" aria-label="Bỏ qua lời mời">×</button>
+            <button type="button" class="rw-contact-dismiss" id="rw-contact-dismiss" aria-label="Bỏ qua lời mời"
+              ?disabled=${this.contactSubmitting || this.sessionExpired}>×</button>
           </div>
           <label class="rw-contact-label" for="rw-contact-phone">Số điện thoại <span aria-hidden="true">*</span></label>
           <input id="rw-contact-phone" name="phone" type="tel" inputmode="tel" autocomplete="tel"
-            required placeholder="09xx xxx xxx" ?disabled=${this.contactSubmitting} />
+            required placeholder="09xx xxx xxx" ?disabled=${this.contactSubmitting || this.sessionExpired} />
           <div class="rw-contact-optional">
             <div><label class="rw-contact-label" for="rw-contact-name">Tên (tùy chọn)</label>
-              <input id="rw-contact-name" name="name" type="text" autocomplete="name" maxlength="80" placeholder="Tên của bạn" ?disabled=${this.contactSubmitting} /></div>
+              <input id="rw-contact-name" name="name" type="text" autocomplete="name" maxlength="80" placeholder="Tên của bạn" ?disabled=${this.contactSubmitting || this.sessionExpired} /></div>
             <div><label class="rw-contact-label" for="rw-contact-email">Email (tùy chọn)</label>
-              <input id="rw-contact-email" name="email" type="email" autocomplete="email" placeholder="Email" ?disabled=${this.contactSubmitting} /></div>
+              <input id="rw-contact-email" name="email" type="email" autocomplete="email" placeholder="Email" ?disabled=${this.contactSubmitting || this.sessionExpired} /></div>
           </div>
           ${this.contactError ? html`<p class="rw-contact-error" role="alert">${this.contactError}</p>` : nothing}
           <div class="rw-contact-actions">
-            <button type="button" id="rw-contact-later">Để sau</button>
-            <button type="submit" ?disabled=${this.contactSubmitting}>${this.contactSubmitting ? "Đang ghi nhận..." : "Gửi thông tin"}</button>
+            <button type="button" id="rw-contact-later" ?disabled=${this.contactSubmitting || this.sessionExpired}>Để sau</button>
+            <button type="submit" ?disabled=${this.contactSubmitting || this.sessionExpired}>${this.contactSubmitting ? "Đang ghi nhận..." : "Gửi thông tin"}</button>
           </div>
         </form>`;
     }
@@ -1826,7 +1851,10 @@
           aria-label="Mở ${ASSISTANT_DISPLAY_NAME}" aria-expanded=${String(this.chatOpen)}>
           ${unsafeHTML(buildMascotIconHTML())}
         </button>
-        <section class=${this.chatOpen ? "rw-chat-window rw-open" : "rw-chat-window"}
+        <section class=${[
+          this.chatOpen ? "rw-chat-window rw-open" : "rw-chat-window",
+          this.sessionExpired ? "rw-session-expired" : ""
+        ].filter(Boolean).join(" ")}
           id="rw-window" role="dialog" aria-modal="false"
           aria-label=${ASSISTANT_DISPLAY_NAME} aria-hidden=${String(!this.chatOpen)}>
           <div class="rw-quick-actions-region" id="rw-quick-actions-region">
@@ -1897,18 +1925,20 @@
                   <span class="rw-attachment-tag">Ảnh mẫu của bạn</span>
                 </div>
                 <button class="rw-attachment-remove-btn" id="rw-attachment-remove" type="button"
-                  aria-label="Xóa ảnh">×</button>
+                  aria-label="Xóa ảnh" ?disabled=${this.historyPending || this.sending || this.sessionExpired}>×</button>
               </div>` : nothing}
             <div class="rw-footer">
               <input type="file" id="rw-file-input" accept="image/png,image/jpeg,image/webp,image/jpg" hidden />
               <button class="rw-quick-toggle" id="rw-quick-toggle-mobile"
                 type="button" aria-label=${this.quickActionsOpen ? "Đóng thao tác nhanh" : "Mở thao tác nhanh"}
-                aria-expanded=${String(this.quickActionsOpen)} aria-controls="rw-quick-actions-panel">
+                aria-expanded=${String(this.quickActionsOpen)} aria-controls="rw-quick-actions-panel"
+                ?disabled=${this.historyPending || this.contactSubmitting || this.sessionExpired}>
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
                   stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 14 6-6 6 6"/></svg>
               </button>
               <button class="rw-attach-btn" id="rw-attach-btn" type="button"
-                aria-label="Đính kèm ảnh trang phục" title="Gửi ảnh mẫu">
+                aria-label="Đính kèm ảnh trang phục" title="Gửi ảnh mẫu"
+                ?disabled=${this.historyPending || this.contactSubmitting || this.sessionExpired}>
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
                   stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path>
@@ -1916,9 +1946,9 @@
                 </svg>
               </button>
               <textarea class="rw-input-box" id="rw-input" rows="1" autocomplete="off"
-                placeholder=${this.historyPending ? "Đang khôi phục cuộc trò chuyện..." : DEFAULT_INPUT_PLACEHOLDER}
+                placeholder=${this.historyPending ? "Đang khôi phục cuộc trò chuyện..." : this.sessionExpired ? "Phiên đã hết hạn — bấm Bắt đầu cuộc trò chuyện mới" : DEFAULT_INPUT_PLACEHOLDER}
                 aria-label="Nhập câu hỏi cho ${ASSISTANT_DISPLAY_NAME}"
-                ?disabled=${this.historyPending}></textarea>
+                ?disabled=${this.historyPending || this.sessionExpired}></textarea>
               <button class="rw-send-btn" id="rw-send" type="button" aria-label="Gửi tin nhắn"
                 ?disabled=${this.historyPending || this.contactSubmitting || this.sessionExpired}>
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/></svg>
@@ -2116,9 +2146,14 @@
     }
   }
 
+  function isInteractionLocked() {
+    const root = widgetRoot();
+    return Boolean(sessionExpired || root?.sessionExpired || root?.historyPending);
+  }
+
   function openQuickActions() {
     const root = widgetRoot();
-    if (!root) return;
+    if (!root || isInteractionLocked()) return;
     root.quickActionsOpen = true;
   }
 
@@ -2129,6 +2164,7 @@
       closeQuickActions();
       return;
     }
+    if (isInteractionLocked()) return;
     openQuickActions();
   }
 
@@ -2168,7 +2204,10 @@
     if (sendBtn) sendBtn.addEventListener("click", handleSend);
 
     if (attachBtn && fileInput) {
-      attachBtn.addEventListener("click", () => fileInput.click());
+      attachBtn.addEventListener("click", () => {
+        if (isInteractionLocked() || widgetRoot()?.contactSubmitting) return;
+        fileInput.click();
+      });
       fileInput.addEventListener("change", handleFileSelected);
     }
 
@@ -2193,7 +2232,9 @@
           handleQuickActionClick(quickAction);
           return;
         }
-        if (event.target.closest("#rw-attachment-remove")) clearSelectedImage();
+        if (event.target.closest("#rw-attachment-remove")) {
+          if (!isInteractionLocked() && !widgetRoot()?.sending) clearSelectedImage();
+        }
       });
       root.addEventListener("submit", (event) => {
         if (event.target.id === "rw-contact-form") {
@@ -2236,6 +2277,7 @@
 
       // Cho phép paste ảnh trực tiếp từ clipboard vào ô chat hoặc bất kỳ đâu trong khung chat
       function handleClipboardPaste(event) {
+        if (isInteractionLocked() || widgetRoot()?.contactSubmitting) return;
         const items = (event.clipboardData || window.clipboardData)?.items;
         if (items) {
           for (let i = 0; i < items.length; i++) {
@@ -2313,6 +2355,7 @@
 
     const uploadHero = event.target.closest("#rw-welcome-upload-hero");
     if (uploadHero) {
+      if (isInteractionLocked() || widgetRoot()?.contactSubmitting) return;
       const fileInput = document.getElementById("rw-file-input");
       if (fileInput) fileInput.click();
       return;
@@ -2320,6 +2363,7 @@
 
     const pillBtn = event.target.closest(".rw-pill-btn");
     if (pillBtn && !isSending) {
+      if (isInteractionLocked() || widgetRoot()?.contactSubmitting) return;
       if (pillBtn.dataset.action === "upload_image") {
         const fileInput = document.getElementById("rw-file-input");
         if (fileInput) fileInput.click();
@@ -2345,6 +2389,7 @@
   }
 
   function processImageFile(file) {
+    if (isInteractionLocked() || widgetRoot()?.contactSubmitting) return;
     if (!file.type || !["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
       alert("Vui lòng chọn tệp hình ảnh hợp lệ (PNG, JPG, WEBP).");
       return;
@@ -2561,7 +2606,11 @@
     hideTooltip();
     window.setTimeout(() => {
       const input = document.getElementById("rw-input");
-      input?.focus();
+      if (input && !input.disabled) {
+        input.focus();
+      } else if (sessionExpired || root.sessionExpired) {
+        document.getElementById("rw-session-new")?.focus();
+      }
     }, 180);
   }
 
@@ -3171,7 +3220,7 @@
      ============================================================ */
 
   async function executeChatRequest(payload, displayText, burstItems = null) {
-    if (!displayText || widgetRoot()?.contactSubmitting) return;
+    if (!displayText || sessionExpired || widgetRoot()?.sessionExpired || widgetRoot()?.contactSubmitting) return;
 
     const hasBurstItems = Array.isArray(burstItems) && burstItems.length > 0;
     let optimisticIndices = hasBurstItems
@@ -3229,7 +3278,7 @@
   }
 
   function sendChatRequest(payload, displayText) {
-    if (!displayText || widgetRoot()?.contactSubmitting) return Promise.resolve();
+    if (!displayText || sessionExpired || widgetRoot()?.sessionExpired || widgetRoot()?.contactSubmitting) return Promise.resolve();
     flushActiveBotDelivery();
     return enqueueQueueJob(() => executeChatRequest(payload, displayText, null));
   }
@@ -3241,19 +3290,20 @@
 
   function showContactForm() {
     const root = widgetRoot();
-    if (!root || !SESSION_ID) return;
+    if (!root || !SESSION_ID || sessionExpired || root.sessionExpired) return;
     root.contactFormVisible = true;
     root.updateComplete.then(scrollToBottom);
   }
 
   function dismissContactForm() {
     const root = widgetRoot();
-    if (root) root.contactFormVisible = false;
+    if (!root || sessionExpired || root.sessionExpired) return;
+    root.contactFormVisible = false;
   }
 
   async function submitContactForm(form) {
     const root = widgetRoot();
-    if (!root || root.contactSubmitting || isSending || queueRunning) return;
+    if (!root || root.contactSubmitting || sessionExpired || root.sessionExpired || isSending || queueRunning) return;
     const fields = new FormData(form);
     const rawPhone = String(fields.get("phone") || "");
     const digits = rawPhone.replace(/\D/g, "");
@@ -3393,7 +3443,7 @@
   }
 
   function sendVisualSearch(file, text, dataUrl) {
-    if (!file || widgetRoot()?.contactSubmitting) return Promise.resolve();
+    if (!file || sessionExpired || widgetRoot()?.sessionExpired || widgetRoot()?.contactSubmitting) return Promise.resolve();
     flushActiveBotDelivery();
 
     const root = widgetRoot();

@@ -1794,6 +1794,12 @@
   box-shadow: 0 0 0 3px rgba(238, 124, 85, 0.14);
 }
 
+.rw-input-box:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+  background: var(--rw-surface);
+}
+
 .rw-send-btn {
   width: 36px;
   height: 36px;
@@ -1936,11 +1942,30 @@
   transition: all 0.15s ease;
 }
 
-.rw-attach-btn:hover {
+.rw-attach-btn:hover:not(:disabled) {
   border-color: var(--rw-rose);
   color: var(--rw-rose);
   background: var(--rw-rose-light);
   transform: scale(1.05);
+}
+
+.rw-attach-btn:disabled,
+.rw-quick-toggle:disabled,
+.rw-attachment-remove-btn:disabled,
+.rw-contact-card input:disabled,
+.rw-contact-dismiss:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.rw-chat-window.rw-session-expired .rw-pill-btn,
+.rw-chat-window.rw-session-expired .rw-welcome-upload {
+  opacity: 0.55;
+  cursor: not-allowed;
+  pointer-events: none;
+  transform: none;
+  box-shadow: none;
 }
 
 .rw-attach-btn svg {
