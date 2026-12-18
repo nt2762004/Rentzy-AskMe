@@ -79,6 +79,7 @@ codegraph/
 
 # AI Assistant & IDE Agent Metadata
 AGENTS.md
+GEMINI.md
 .agents/
 .cursor/
 .claude/
